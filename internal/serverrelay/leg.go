@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -26,14 +27,15 @@ const maxGrants = relayproto.MaxGrantsPerServer
 // the relay's own stream-open timeout.
 const DefaultHandshakeBound = 10 * time.Second
 
-// noProgressGrace is how long one half of a piped stream may keep the other
-// half alive: a half-finished request keeps its response only this long, the
-// relay's own no-progress close in miniature.
+// noProgressGrace is how long one direction may keep the pipe open after the
+// other direction has already finished: a half-finished request keeps its
+// response only this long, the relay's own no-progress close in miniature.
+// It never bounds a live pipe where neither direction has finished.
 const noProgressGrace = 30 * time.Second
 
-// controlIdleBound is how long the control connection may stay silent before
-// the leg considers it dead: four heartbeats of the relay's liveness.
-const controlIdleBound = relayproto.ControlHeartbeatMS * 4 * time.Millisecond
+// defaultControlHeartbeat matches the relay's documented control ping
+// interval; four heartbeats bound the control's liveness silence window.
+const defaultControlHeartbeat = relayproto.ControlHeartbeatMS * time.Millisecond
 
 // Options configure one relay leg.
 type Options struct {
@@ -68,6 +70,9 @@ type Options struct {
 	HandshakeBound time.Duration
 	// OnState reports every leg state change, for the daemon's log.
 	OnState func(from, to State)
+	// controlHeartbeat overrides the relay heartbeat interval in tests.
+	// Zero uses relayproto.ControlHeartbeatMS.
+	controlHeartbeat time.Duration
 }
 
 // State is the documented state of the server's relay leg.
@@ -88,6 +93,7 @@ type Leg struct {
 	logger    *slog.Logger
 	sched     *schedule
 	handshake time.Duration
+	heartbeat time.Duration
 
 	mu      sync.Mutex
 	state   State
@@ -136,12 +142,17 @@ func Start(ctx context.Context, opts Options) (*Leg, error) {
 	if handshake <= 0 {
 		handshake = DefaultHandshakeBound
 	}
+	heartbeat := opts.controlHeartbeat
+	if heartbeat <= 0 {
+		heartbeat = defaultControlHeartbeat
+	}
 	runCtx, cancel := context.WithCancel(context.Background())
 	leg := &Leg{
 		opts:        opts,
 		logger:      logger,
 		sched:       newSchedule(opts.BackoffBase, opts.BackoffMax),
 		handshake:   handshake,
+		heartbeat:   heartbeat,
 		cancel:      cancel,
 		state:       StateConnecting,
 		published:   make(map[string]relayproto.Grant),
@@ -456,7 +467,8 @@ func (l *Leg) connectOnce(ctx context.Context) error {
 		return fmt.Errorf("serverrelay: read grants: %w", err)
 	}
 
-	control, _, err := l.dial(ctx, relayproto.PathServer)
+	activity := &controlActivity{ch: make(chan struct{}, 1)}
+	control, _, err := l.dialControl(ctx, activity)
 	if err != nil {
 		return fmt.Errorf("serverrelay: dial control: %w", err)
 	}
@@ -498,7 +510,7 @@ func (l *Leg) connectOnce(ctx context.Context) error {
 		"relay_id", l.opts.RelayID, "grants", len(grants))
 
 	done := make(chan error, 2)
-	go l.controlRead(control, done)
+	go l.controlRead(control, activity, done)
 	go l.acceptLoop(session, done)
 
 	var endErr error
@@ -570,24 +582,74 @@ func (l *Leg) awaitHelloOK(ctx context.Context, control *websocket.Conn) (*relay
 	return message.HelloOK, nil
 }
 
-// controlRead reads JSON control messages until the connection dies. Reading
-// is also the liveness: pings are answered only while a read is in flight, so
-// the loop bounds each read by the relay's silence window.
-func (l *Leg) controlRead(control *websocket.Conn, done chan<- error) {
+// controlActivity carries liveness evidence from the WebSocket callbacks
+// (invoked synchronously inside control.Read) to the watchdog.
+type controlActivity struct {
+	ch chan struct{}
+}
+
+func (a *controlActivity) touch() {
+	select {
+	case a.ch <- struct{}{}:
+	default:
+	}
+}
+
+// watchControlLiveness closes the control socket after four heartbeats with
+// neither relay pings nor text messages. It never writes to done itself;
+// controlRead unblocks from Read and reports the single error for this path,
+// so no goroutine can block sending to done after connectOnce returns.
+func (l *Leg) watchControlLiveness(control *websocket.Conn, activity *controlActivity, stop <-chan struct{}, idleClosed *atomic.Bool) {
+	heartbeat := l.heartbeat
+	if heartbeat <= 0 {
+		heartbeat = defaultControlHeartbeat
+	}
+	bound := 4 * heartbeat
+	timer := time.NewTimer(bound)
+	defer timer.Stop()
 	for {
-		readCtx, cancel := context.WithTimeout(context.Background(), controlIdleBound)
-		kind, data, err := control.Read(readCtx)
-		cancel()
-		if err != nil {
-			if !errors.Is(err, context.DeadlineExceeded) {
-				done <- err
-				return
+		select {
+		case <-stop:
+			return
+		case <-activity.ch:
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
 			}
-			// No frame within four heartbeats: the connection is dead.
-			_ = control.Close(websocket.StatusCode(1000), "idle")
-			done <- errors.New("serverrelay: control idle past four heartbeats")
+			timer.Reset(bound)
+		case <-timer.C:
+			idleClosed.Store(true)
+			// CloseNow closes TCP at once; Close would wait up to 5s for a
+			// close echo from the very peer that already went silent.
+			_ = control.CloseNow()
 			return
 		}
+	}
+}
+
+// controlRead reads JSON control messages until the connection dies. Ping and
+// pong frames are consumed inside coder/websocket and never returned by
+// Read, so liveness counts text messages plus OnPingReceived/OnPongReceived
+// signals rather than expecting Read to return on heartbeat frames.
+func (l *Leg) controlRead(control *websocket.Conn, activity *controlActivity, done chan<- error) {
+	stop := make(chan struct{})
+	defer close(stop)
+	var idleClosed atomic.Bool
+	go l.watchControlLiveness(control, activity, stop, &idleClosed)
+
+	for {
+		kind, data, err := control.Read(context.Background())
+		if err != nil {
+			if idleClosed.Load() {
+				done <- errors.New("serverrelay: control idle past four heartbeats")
+			} else {
+				done <- err
+			}
+			return
+		}
+		activity.touch()
 		if kind != websocket.MessageText {
 			_ = control.Close(websocket.StatusCode(1003), "binary_on_control")
 			done <- errors.New("serverrelay: binary frame on the control path")
@@ -654,6 +716,10 @@ func (l *Leg) serveStream(stream *smux.Stream) {
 // torn down. A clean end half-closes the destination so the peer sees an end
 // of stream; both halves closing together tears the pipe down.
 func pipeStream(stream *smux.Stream, local net.Conn) {
+	pipeStreamWithGrace(stream, local, noProgressGrace)
+}
+
+func pipeStreamWithGrace(stream *smux.Stream, local net.Conn, grace time.Duration) {
 	var once sync.Once
 	end := func() {
 		once.Do(func() {
@@ -682,12 +748,12 @@ func pipeStream(stream *smux.Stream, local net.Conn) {
 	}()
 	die := stream.GetDieCh()
 	go func() {
+		// While both directions are still open — including an idle SSE feed
+		// between heartbeats — the pipe stays up regardless of how long it
+		// has lived. Only an external teardown closes it early.
 		select {
 		case <-done:
 		case <-die:
-			end()
-			return
-		case <-time.After(noProgressGrace):
 			end()
 			return
 		}
@@ -695,7 +761,7 @@ func pipeStream(stream *smux.Stream, local net.Conn) {
 		select {
 		case <-done:
 		case <-die:
-		case <-time.After(noProgressGrace):
+		case <-time.After(grace):
 		}
 		end()
 	}()
@@ -714,6 +780,29 @@ func (l *Leg) closeLeg() {
 	if control != nil {
 		_ = control.Close(websocket.StatusCode(1000), "")
 	}
+}
+
+// dialControl opens the control WebSocket with liveness hooks for pongs and
+// the relay's pings. OnPingReceived returns true so coder/websocket still
+// sends the automatic pong reply. Tunnels dial with l.dial and rely on smux
+// keepalives instead.
+func (l *Leg) dialControl(ctx context.Context, activity *controlActivity) (*websocket.Conn, *http.Response, error) {
+	dialCtx, cancel := context.WithTimeout(ctx, l.handshake)
+	defer cancel()
+	header := http.Header{}
+	header.Set("Authorization", "Bearer "+l.opts.Token)
+	header.Set(relayproto.HeaderRelayID, l.opts.RelayID)
+	header.Set(relayproto.HeaderVersion, "1")
+	return websocket.Dial(dialCtx, trimURL(l.opts.URL)+relayproto.PathServer, &websocket.DialOptions{
+		HTTPHeader:      header,
+		Subprotocols:    []string{relayproto.Subprotocol},
+		CompressionMode: websocket.CompressionDisabled,
+		OnPongReceived:  func(_ context.Context, _ []byte) { activity.touch() },
+		OnPingReceived: func(_ context.Context, _ []byte) bool {
+			activity.touch()
+			return true
+		},
+	})
 }
 
 // dial opens one relay WebSocket with the leg's credentials.

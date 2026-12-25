@@ -21,7 +21,10 @@ type controlConn struct {
 	conn    *websocket.Conn
 
 	closeOnce sync.Once
-	writeMu   sync.Mutex // orders control messages and pings
+	writeMu   sync.Mutex    // orders control messages and pings
+	done      chan struct{} // closed once close runs; stops ping and watchdog loops
+	activity  chan struct{} // cap 1: text reads and pongs signal peer liveness
+	heartbeat time.Duration
 }
 
 // serveControl handles GET /v1/server.
@@ -34,7 +37,8 @@ func (s *Service) serveControl(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	conn, err := acceptRelayWebSocket(w, r)
+	activity := make(chan struct{}, 1)
+	conn, err := acceptControlWebSocket(w, r, activity)
 	if err != nil {
 		s.logger.Debug("relay: control accept failed", "error", err)
 		return
@@ -43,7 +47,14 @@ func (s *Service) serveControl(w http.ResponseWriter, r *http.Request) {
 	// default): coder's own default is 32 KiB, which would refuse a full
 	// authoritative hello before it could be read.
 	conn.SetReadLimit(int64(s.limits.MaxControlBytes))
-	created := &controlConn{service: s, relayID: state.relayID, conn: conn}
+	heartbeat := s.controlHeartbeat
+	if heartbeat <= 0 {
+		heartbeat = relayproto.ControlHeartbeatMS * time.Millisecond
+	}
+	created := &controlConn{
+		service: s, relayID: state.relayID, conn: conn,
+		done: make(chan struct{}), activity: activity, heartbeat: heartbeat,
+	}
 	created.replaceOn(state)
 
 	s.logger.Info("relay: server control registered",
@@ -53,6 +64,7 @@ func (s *Service) serveControl(w http.ResponseWriter, r *http.Request) {
 	// The handler returns after the upgrade; the read loop owns the
 	// connection from here and outlives the request's context.
 	go created.pingLoop()
+	go created.watchLiveness()
 	go created.readLoop(context.Background())
 }
 
@@ -75,19 +87,22 @@ func (c *controlConn) replaceOn(state *serverState) {
 // readLoop reads JSON control messages until the connection dies.
 func (c *controlConn) readLoop(ctx context.Context) {
 	defer func() {
-		c.close(1000, "")
+		// Mark offline before any graceful socket close so internal state
+		// teardown never queues behind a peer's close-frame handshake.
 		c.service.controlClosed(c)
+		c.close(1000, "")
 	}()
-	// Liveness: a control connection is closed when no frame — a message, a
-	// pong, any traffic — arrives within four heartbeats.
-	deadline := relayproto.ControlHeartbeatMS * 4 * time.Millisecond
+	// Liveness is enforced by watchLiveness over text reads and OnPongReceived
+	// signals: coder/websocket consumes ping/pong frames internally and never
+	// returns them from Read, so a per-Read timer cannot see pongs. Reads stay
+	// continuous so incoming pongs are processed at once; closing the socket
+	// (c.close) unblocks Read.
 	for {
-		readCtx, cancel := context.WithTimeout(ctx, deadline)
-		kind, data, err := c.conn.Read(readCtx)
-		cancel()
+		kind, data, err := c.conn.Read(ctx)
 		if err != nil {
 			return
 		}
+		c.touch()
 		if kind == websocket.MessageBinary {
 			// The control path is JSON text only.
 			c.close(1003, "binary_on_control")
@@ -120,19 +135,66 @@ func (c *controlConn) readLoop(ctx context.Context) {
 	}
 }
 
-// pingLoop sends a WebSocket ping every heartbeat; the pong is consumed by
-// the read loop. A connection that stops answering is closed by the read
-// deadline.
+// touch records peer liveness evidence (a text read or a pong) for the
+// watchdog. It never blocks.
+func (c *controlConn) touch() {
+	select {
+	case c.activity <- struct{}{}:
+	default:
+	}
+}
+
+// watchLiveness closes the control after four heartbeats without a text
+// message or pong. It only closes the socket; readLoop's defer performs the
+// single controlClosed bookkeeping.
+func (c *controlConn) watchLiveness() {
+	heartbeat := c.heartbeat
+	if heartbeat <= 0 {
+		heartbeat = relayproto.ControlHeartbeatMS * time.Millisecond
+	}
+	bound := 4 * heartbeat
+	timer := time.NewTimer(bound)
+	defer timer.Stop()
+	for {
+		select {
+		case <-c.done:
+			return
+		case <-c.activity:
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			timer.Reset(bound)
+		case <-timer.C:
+			c.service.logger.Warn("relay: control idle past four heartbeats; closing",
+				"relay_id", c.relayID)
+			c.closeNow()
+			return
+		}
+	}
+}
+
+// pingLoop sends a WebSocket ping every heartbeat. coder/websocket delivers
+// the peer's pong to readLoop (which is always inside Read) and to the
+// OnPongReceived hook; a ping that gets no pong closes the connection.
 func (c *controlConn) pingLoop() {
-	interval := relayproto.ControlHeartbeatMS * time.Millisecond
+	interval := c.heartbeat
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
-	for range ticker.C {
+	for {
+		select {
+		case <-c.done:
+			return
+		case <-ticker.C:
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), interval*3)
 		err := c.conn.Ping(ctx)
 		cancel()
 		if err != nil {
 			c.service.logger.Debug("relay: control ping failed", "relay_id", c.relayID, "error", err)
+			c.closeNow()
 			return
 		}
 	}
@@ -248,10 +310,23 @@ func (c *controlConn) sendGoAway(body []byte) {
 	_ = c.sendText(ctx, body)
 }
 
-// close performs the close handshake best-effort. The first code wins.
+// close performs the close handshake best-effort. The first close wins and
+// closes done immediately so background ping/watchdog loops stop at once.
 func (c *controlConn) close(code int, reason string) {
 	c.closeOnce.Do(func() {
+		close(c.done)
 		_ = c.conn.Close(websocket.StatusCode(code), reason)
+	})
+}
+
+// closeNow tears down the socket without waiting for a close-frame echo. It
+// is for unresponsive peers (liveness timeout or failed ping): websocket.Close
+// would hold the read lock and leave Read blocked for up to five seconds
+// before closing TCP.
+func (c *controlConn) closeNow() {
+	c.closeOnce.Do(func() {
+		close(c.done)
+		_ = c.conn.CloseNow()
 	})
 }
 
@@ -316,6 +391,21 @@ func offersSubprotocol(r *http.Request) bool {
 
 // acceptRelayWebSocket completes the upgrade with the relay's subprotocol.
 // Compression stays disabled: the carried bytes are TLS ciphertext.
+// acceptControlWebSocket upgrades /v1/server and reports every pong into
+// activity. Pongs are consumed inside coder/websocket's handleControl and
+// never returned by Conn.Read, so they must be counted through this hook.
+func acceptControlWebSocket(w http.ResponseWriter, r *http.Request, activity chan<- struct{}) (*websocket.Conn, error) {
+	return websocket.Accept(w, r, &websocket.AcceptOptions{
+		Subprotocols: []string{relayproto.Subprotocol},
+		OnPongReceived: func(_ context.Context, _ []byte) {
+			select {
+			case activity <- struct{}{}:
+			default:
+			}
+		},
+	})
+}
+
 func acceptRelayWebSocket(w http.ResponseWriter, r *http.Request) (*websocket.Conn, error) {
 	return websocket.Accept(w, r, &websocket.AcceptOptions{
 		Subprotocols: []string{relayproto.Subprotocol},

@@ -201,6 +201,9 @@ check:
 
 check-deps: test-fast snapshot-check gen-check fmt-check lint test-i18n designlint build
 
+# Host platform key shared by ripgrep_dev.py and searchbin's dev-pins.json.
+HOST_PLATFORM := $(shell $(GO) env GOOS)-$(shell $(GO) env GOARCH)
+
 build: snapshot-check
 	$(announce)
 	@mkdir -p $(BIN)
@@ -208,6 +211,7 @@ build: snapshot-check
 		echo "building $(BIN)/$$binary"; \
 		CGO_ENABLED=0 $(GO) build -trimpath -ldflags '$(BUILD_LDFLAGS)' -o "$(BIN)/$$binary" ./cmd/$$binary || exit 1; \
 	done
+	@python3 scripts/ripgrep_dev.py --cache-only --platform "$(HOST_PLATFORM)" --out-dir "$(BIN)"
 
 # app assembles the macOS bundle from the built binaries: the client in
 # Contents/MacOS, the managed server and app icon in Contents/Resources, and
@@ -231,6 +235,8 @@ app: snapshot-check
 	@cp "$(APP_DIR)/artemisd" "$(APP_DIR)/Artemis.app/Contents/Resources/artemisd"
 	@sed 's|<string>0\.0\.0</string>|<string>$(VERSION_CORE)</string>|' scripts/darwin/Info.plist > "$(APP_DIR)/Artemis.app/Contents/Info.plist"
 	@cp resources/icon.icns "$(APP_DIR)/Artemis.app/Contents/Resources/Artemis.icns"
+	@python3 scripts/ripgrep_dev.py --platform "$(HOST_PLATFORM)" --out-dir "$(APP_DIR)"
+	@python3 scripts/ripgrep_dev.py --cache-only --platform "$(HOST_PLATFORM)" --out-dir "$(APP_DIR)/Artemis.app/Contents/Resources"
 	@if [ "$$(uname)" = "Darwin" ]; then \
 		codesign --force --sign - "$(APP_DIR)/Artemis.app" || exit 1; \
 	fi

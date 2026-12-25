@@ -28,11 +28,12 @@ type Options struct {
 // from live control connections, their grants by ticket hash, and their data
 // tunnels. It never holds a database or a payload.
 type Service struct {
-	cfg    *Config
-	limits Limits
-	logger *slog.Logger
-	now    func() time.Time
-	ipNets []*net.IPNet
+	cfg              *Config
+	limits           Limits
+	logger           *slog.Logger
+	now              func() time.Time
+	ipNets           []*net.IPNet
+	controlHeartbeat time.Duration
 
 	limiter *rateLimiter
 	metrics *metrics
@@ -112,16 +113,17 @@ func New(opts Options) (*Service, error) {
 		return nil, err
 	}
 	s := &Service{
-		cfg:        opts.Config,
-		limits:     opts.Config.Limits,
-		logger:     logger,
-		now:        now,
-		ipNets:     ipNets,
-		limiter:    newRateLimiter(opts.Config.Limits.ConnectsPerMinute, opts.Config.Limits.ConnectBurst),
-		metrics:    newMetrics(nil),
-		enrolled:   make(map[string]*enrolledServer, len(opts.Config.Servers)),
-		registered: make(map[string]*serverState),
-		byHash:     make(map[[32]byte]*grantRef),
+		cfg:              opts.Config,
+		limits:           opts.Config.Limits,
+		logger:           logger,
+		now:              now,
+		ipNets:           ipNets,
+		controlHeartbeat: relayproto.ControlHeartbeatMS * time.Millisecond,
+		limiter:          newRateLimiter(opts.Config.Limits.ConnectsPerMinute, opts.Config.Limits.ConnectBurst),
+		metrics:          newMetrics(nil),
+		enrolled:         make(map[string]*enrolledServer, len(opts.Config.Servers)),
+		registered:       make(map[string]*serverState),
+		byHash:           make(map[[32]byte]*grantRef),
 	}
 	for i := range opts.Config.Servers {
 		entry := opts.Config.Servers[i]

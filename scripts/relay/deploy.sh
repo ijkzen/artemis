@@ -260,6 +260,7 @@ doc = {
     "public_url": public_url,
     "servers": servers,
     "trusted_proxies": ["127.0.0.1/32", "::1/128"],
+    "limits": {"connects_per_minute": 600, "connect_burst": 60},
     "metrics": {"listen": f"127.0.0.1:{metrics_port}"},
     "log": {"level": "info", "format": "json"},
 }

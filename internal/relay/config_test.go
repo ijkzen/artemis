@@ -56,8 +56,8 @@ func TestLoadFullConfig(t *testing.T) {
 		t.Fatalf("per-server limit: %d", cfg.Limits.MaxStreamsPerServer)
 	}
 	if cfg.Limits.MaxStreamsPerGrant != 16 || cfg.Limits.MaxStreams != 512 ||
-		cfg.Limits.MaxPendingConnects != 128 || cfg.Limits.ConnectsPerMinute != 60 ||
-		cfg.Limits.ConnectBurst != 10 || cfg.Limits.MaxGrantsPerServer != 256 ||
+		cfg.Limits.MaxPendingConnects != 128 || cfg.Limits.ConnectsPerMinute != 600 ||
+		cfg.Limits.ConnectBurst != 60 || cfg.Limits.MaxGrantsPerServer != 256 ||
 		cfg.Limits.MaxControlBytes != 64<<10 || cfg.Limits.MaxClientMessageBytes != 1<<20 ||
 		cfg.Limits.HandshakeTimeout != 10*time.Second || cfg.Limits.NoProgressTimeout != 30*time.Second {
 		t.Fatalf("limits: %+v", cfg.Limits)

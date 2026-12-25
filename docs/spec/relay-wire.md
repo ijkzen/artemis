@@ -57,6 +57,11 @@ service lives in `internal/relay`.
   - Unknown fields and unknown types are ignored. A duplicated registration
     replaces the older connection, which is closed with `1012
     server_replaced`.
+  - Liveness: the relay sends a WebSocket ping every `heartbeatMs` (20 s
+    default). Four heartbeats without any frame — text message, ping, or
+    pong — close the control leg and its data tunnel on both ends. Pings and
+    pongs count toward liveness; closing an unresponsive peer closes TCP
+    immediately rather than waiting for a close-frame echo.
 - `GET /v1/tunnel` — the server's data tunnel, opened only after `hello_ok`,
   same credentials. The relay wraps the WSS in a `net.Conn` and runs smux v2
   as the client; the server runs smux.Server and accepts streams. One tunnel
@@ -88,13 +93,15 @@ grant means the device was deleted. Both are terminal for the client. A
 carried `Origin` header means a browser, and the relay serves native clients
 only: `relay_origin_refused` is terminal too, and the refused request carries
 no ticket, so grant semantics must not be implied. 404, 429, 503, and network
-errors retry with backoff and honor `Retry-After`.
+errors retry with backoff and honor `Retry-After` (`Retry-After` is a
+minimum wait; clients add positive jitter so refused streams do not all
+retry on one exact tick).
 
 ## Limits
 
 Documented defaults, all configurable under `limits`: 64 streams per server,
-16 per grant, 512 global, 128 pending connects, 60 connect attempts per
-minute per IP with burst 10, 256 grants per server, 64 KiB control messages,
+16 per grant, 512 global, 128 pending connects, 600 connect attempts per
+minute per IP with burst 60, 256 grants per server, 64 KiB control messages,
 1 MiB client messages, 10-second handshake and pending timeouts, 30-second
 no-progress close.
 
@@ -124,4 +131,7 @@ no-progress close.
 The server reconnects control and tunnel with exponential backoff and re-syncs
 grants in `hello`. Relay restart closes all streams; clients reconnect and the
 servers re-register. There is no stream resumption: recovery belongs to HTTP
-retries, SSE/log `after`, and PTY reattach, above the relay.
+retries, SSE/log `after`, and PTY reattach, above the relay. A stream pipe on
+the leg stays open while both directions are open (so long-lived SSE streams
+are not bounded by a fixed lifetime); the 30-second no-progress grace bounds
+only the remaining direction after one direction has already ended.

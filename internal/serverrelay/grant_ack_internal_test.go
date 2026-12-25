@@ -57,7 +57,7 @@ func newAckTestLeg(t *testing.T, ackTimeout time.Duration) (*Leg, *websocket.Con
 	l.mu.Unlock()
 
 	done := make(chan error, 1)
-	go l.controlRead(client, done)
+	go l.controlRead(client, &controlActivity{ch: make(chan struct{}, 1)}, done)
 	t.Cleanup(func() {
 		_ = client.CloseNow()
 		_ = serverSide.CloseNow()

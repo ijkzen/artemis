@@ -845,11 +845,7 @@ func (c *Connection) nextRetryDelay(res attemptResult) time.Duration {
 	if reset {
 		c.schedule.Reset()
 	}
-	delay := c.schedule.Next()
-	if res.retryAfter > delay {
-		delay = res.retryAfter
-	}
-	return delay
+	return c.schedule.NextAfter(res.retryAfter)
 }
 
 // attempt runs the documented connect sequence: /meta, capability and version
@@ -1049,6 +1045,14 @@ func (c *Connection) sessionEnded(oc connOutcome) *attemptResult {
 			return &attemptResult{state: StateIncompatible, err: oc.err, terminal: true}
 		}
 	}
+	var relayErr *RelayError
+	if errors.As(oc.err, &relayErr) {
+		// A revoked or spent relay ticket parks the whole connection in
+		// relay_denied rather than marking one session stale and retrying.
+		if state, terminal, _ := classifyFailure(oc.err, c.cfg.Link, c.cfg.Classify); terminal {
+			return &attemptResult{state: state, err: oc.err, terminal: true}
+		}
+	}
 	// Anything else means the session cannot be followed safely from here.
 	c.deliverStale(oc.id, oc.err)
 	return nil
@@ -1219,10 +1223,11 @@ func (c *Connection) runFeed(gen uint64, epochCtx context.Context, backoff *Back
 				backoff.Reset()
 			}
 			attached = time.Time{}
-			if _, terminal, _ := classifyFailure(err, link, classify); terminal {
+			_, terminal, retryAfter := classifyFailure(err, link, classify)
+			if terminal {
 				return // the owner parks the connection
 			}
-			if !backoff.Wait(epochCtx, backoff.Next()) && epochCtx.Err() != nil {
+			if !backoff.Wait(epochCtx, backoff.NextAfter(retryAfter)) && epochCtx.Err() != nil {
 				return
 			}
 			continue
@@ -1238,10 +1243,11 @@ func (c *Connection) runFeed(gen uint64, epochCtx context.Context, backoff *Back
 					return
 				}
 				c.outcomes <- connOutcome{kind: outcomeFeedEnded, gen: gen, err: nextErr}
-				if _, terminal, _ := classifyFailure(nextErr, link, classify); terminal {
+				_, terminal, retryAfter := classifyFailure(nextErr, link, classify)
+				if terminal {
 					return
 				}
-				if !backoff.Wait(epochCtx, backoff.Next()) && epochCtx.Err() != nil {
+				if !backoff.Wait(epochCtx, backoff.NextAfter(retryAfter)) && epochCtx.Err() != nil {
 					return
 				}
 				break

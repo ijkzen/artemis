@@ -291,10 +291,11 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 	} else if len(orphans) > 0 {
 		logger.Warn("daemon: worktree reconciliation found orphans", "count", len(orphans))
 	}
-	// The shell PATH includes the pinned search binary only when this build
-	// carries one and its digest verifies. A tampered binary is never used.
+	// The shell PATH includes the pinned search binary only when its digest
+	// verifies: embedded in release builds, or staged beside artemisd from
+	// dev-pins.json in development builds. A tampered binary is never used.
 	searchBinDir := ""
-	if binDir, err := searchbin.Default().Ensure(dir); err != nil {
+	if binDir, err := searchbin.EnsureDaemon(dir); err != nil {
 		logger.Warn("daemon: bundled search unavailable", "error", err)
 	} else {
 		searchBinDir = binDir

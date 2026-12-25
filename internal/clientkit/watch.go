@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"net/http"
 	"time"
 
 	"github.com/ijkzen/artemis/protocol"
@@ -63,10 +64,7 @@ func (w *Watcher) Watch(ctx context.Context) iter.Seq2[protocol.EventEnvelope, e
 		var retryAfter time.Duration
 		for attempt := 0; ; attempt++ {
 			if attempt > 0 {
-				delay := backoff.Next()
-				if retryAfter > delay {
-					delay = retryAfter
-				}
+				delay := backoff.NextAfter(retryAfter)
 				// A cut by the owner ends the wait while ctx lives, and the
 				// reconnect happens at once instead of on the schedule.
 				if !backoff.Wait(ctx, delay) && ctx.Err() != nil {
@@ -171,6 +169,7 @@ func (w *Watcher) over(ctx context.Context, err error, yield func(protocol.Event
 		return true
 	}
 	var api *APIError
+	var relayErr *RelayError
 	switch {
 	case errors.Is(err, ErrMalformedEvent):
 		yield(protocol.EventEnvelope{}, err)
@@ -178,11 +177,31 @@ func (w *Watcher) over(ctx context.Context, err error, yield func(protocol.Event
 	case errors.As(err, &api) && !api.Retryable():
 		yield(protocol.EventEnvelope{}, err)
 		return true
+	case errors.As(err, &relayErr) && relayErrorStopsRetries(relayErr):
+		// Relay credential refusal (401/403) or protocol mismatch (426): no
+		// retry of the same stream can succeed; hand it to the connection
+		// owner, which classifies and parks it.
+		yield(protocol.EventEnvelope{}, err)
+		return true
 	}
 	if api != nil && api.RetryAfter > *retryAfter {
 		*retryAfter = api.RetryAfter
 	}
+	if relayErr != nil && relayErr.RetryAfter > *retryAfter {
+		*retryAfter = relayErr.RetryAfter
+	}
 	return false
+}
+
+// relayErrorStopsRetries mirrors classifyFailure's terminal relay statuses
+// for the Watcher's inner retry loop.
+func relayErrorStopsRetries(err *RelayError) bool {
+	if err == nil {
+		return false
+	}
+	return err.Status == http.StatusUnauthorized ||
+		err.Status == http.StatusForbidden ||
+		err.Status == http.StatusUpgradeRequired
 }
 
 // logWatermark reads the sequence a log.synced event reports.

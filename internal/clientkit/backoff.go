@@ -61,6 +61,22 @@ func (b *Backoff) Next() time.Duration {
 	return delay/2 + time.Duration(rand.Float64()*float64(delay/2))
 }
 
+// NextAfter returns the next delay, never shorter than retryAfter. When
+// retryAfter dominates the jittered schedule it still spreads the wait by
+// up to a fifth (never below retryAfter), so clients rate limited together
+// do not all wake on one exact Retry-After tick.
+func (b *Backoff) NextAfter(retryAfter time.Duration) time.Duration {
+	delay := b.Next()
+	if retryAfter > delay {
+		spread := retryAfter / 5
+		if spread <= 0 {
+			return retryAfter
+		}
+		return retryAfter + time.Duration(rand.Float64()*float64(spread))
+	}
+	return delay
+}
+
 // exponential is the unjittered delay for the current attempt.
 func (b *Backoff) exponential() time.Duration {
 	value := float64(b.base)

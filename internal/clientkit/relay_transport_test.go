@@ -18,6 +18,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -53,15 +54,16 @@ func transportGrant(ticket string) relayproto.Grant {
 // pinned-TLS HTTP server, and the pinned certificate the transport must
 // verify.
 type transportHarness struct {
-	t         *testing.T
-	relay     *relay.Service
-	http      *httptest.Server
-	leg       *serverrelay.Leg
-	pin       [32]byte
-	inner     string // https://inner.test, the host the transport requests
-	local     net.Addr
-	grantsMu  sync.Mutex
-	grantsNow []relayproto.Grant
+	t            *testing.T
+	relay        *relay.Service
+	http         *httptest.Server
+	leg          *serverrelay.Leg
+	pin          [32]byte
+	inner        string // https://inner.test, the host the transport requests
+	local        net.Addr
+	grantsMu     sync.Mutex
+	grantsNow    []relayproto.Grant
+	connectDials atomic.Int64
 }
 
 func newTransportHarness(t *testing.T) *transportHarness {
@@ -83,7 +85,13 @@ func newTransportHarness(t *testing.T) *transportHarness {
 		t.Fatalf("relay.New: %v", err)
 	}
 	h.relay = service
-	h.http = httptest.NewServer(service.Handler())
+	handler := service.Handler()
+	h.http = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == relayproto.PathConnect {
+			h.connectDials.Add(1)
+		}
+		handler.ServeHTTP(w, r)
+	}))
 	t.Cleanup(h.http.Close)
 	service.SetReady(true)
 
@@ -100,6 +108,12 @@ func newTransportHarness(t *testing.T) *transportHarness {
 		}
 		body, _ := io.ReadAll(r.Body)
 		_, _ = w.Write([]byte(`{"seen":"` + string(body) + `"}`))
+	})
+	mux.HandleFunc("/pool-burst", func(w http.ResponseWriter, _ *http.Request) {
+		// Hold each response briefly so parallel client requests overlap on
+		// distinct inner connections rather than serializing on one.
+		time.Sleep(25 * time.Millisecond)
+		_, _ = w.Write([]byte("ok"))
 	})
 	inner := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	go func() {

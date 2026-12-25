@@ -97,6 +97,13 @@ func NewRelayTransport(cfg RelayTransportConfig) (*RelayTransport, error) {
 	transport.inner = &http.Transport{
 		DialTLSContext:    transport.dialInner,
 		ForceAttemptHTTP2: false,
+		// Inner HTTP/1.1 gives every long-lived feed its own connection. Keep
+		// idle connections warm for parallel request bursts instead of the
+		// Go default of 2 idle conns per host, which closes extras and forces
+		// a fresh /v1/connect dial (and rate-limit token) on the next request.
+		MaxIdleConns:        32,
+		MaxIdleConnsPerHost: 16,
+		IdleConnTimeout:     90 * time.Second,
 	}
 	return transport, nil
 }

@@ -1,0 +1,25 @@
+{
+  "version": "16.0.0",
+  "platforms": {
+    "darwin-arm64": {
+      "asset": "ripgrep-16.0.0-aarch64-apple-darwin.tar.gz",
+      "tarSha256": "5a145656d5067144001bfce6648767fd3254599aa736f1ffdb7fb907760b8ca1",
+      "binarySha256": "de3a7aa933fb5f2ddfcbf6043b4276fe59d0df08bc91d9003e64050e834e4b24"
+    },
+    "darwin-amd64": {
+      "asset": "ripgrep-16.0.0-x86_64-apple-darwin.tar.gz",
+      "tarSha256": "aa9183b0e0bfac03c5818895ad18b75001c402d230063898abfe5a58cd413caa",
+      "binarySha256": "dabb6baa856f1c84690d87485618f536d13412fab097057390cce46988832cb4"
+    },
+    "linux-amd64": {
+      "asset": "ripgrep-16.0.0-x86_64-unknown-linux-gnu.tar.gz",
+      "tarSha256": "165451eaf35f977c0bd6cff1fb93e4fcce0ebd87e90a4b5e976507baf50f4a03",
+      "binarySha256": "a2c6a7a2f19cb267c2f61de8599c025e0f401d3eeb804c595143ba92507b7892"
+    },
+    "linux-arm64": {
+      "asset": "ripgrep-16.0.0-aarch64-unknown-linux-gnu.tar.gz",
+      "tarSha256": "0b0bddcfaf42be1f3c56bf929d70defd1a2d96f2577aecbd7029a3734ddb4740",
+      "binarySha256": "f27e3e91d65cb9c31bbc607444a9d315ad5657ac4f2794991832d5d1f9e8b2f7"
+    }
+  }
+}
