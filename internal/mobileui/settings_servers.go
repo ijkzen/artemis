@@ -441,7 +441,9 @@ func (m *Mobile) probePaste(payload clientkit.PairingPayload) {
 	m.pasteStage = "probing"
 	m.pasteErr = ""
 	m.mu.Unlock()
-	m.onMain(func() {})
+	// No synchronous m.onMain here: UI button callers run inside the build
+	// pass (click schedules its own repaint and a nested headless onMain
+	// would deadlock on viewMu), and the worker below repaints on landing.
 	go func() {
 		probe, err := clientkit.ProbePairIdentity(payload)
 		m.onMain(func() {
@@ -471,7 +473,8 @@ func (m *Mobile) claimPaste() {
 	}
 	m.pasteStage = "claiming"
 	m.mu.Unlock()
-	m.onMain(func() {})
+	// Same no-synchronous-onMain rule as probePaste (safe from button build
+	// callbacks); worker outcome frames below repaint via m.onMain.
 	go func() {
 		claim, err := clientkit.ClaimPair(payload, clientkit.LocalDeviceInfo(clientkit.KindMobile))
 		if err != nil {

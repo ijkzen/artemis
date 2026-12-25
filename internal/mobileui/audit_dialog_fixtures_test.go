@@ -1,6 +1,7 @@
 package mobileui
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -57,6 +58,13 @@ func mobileDialogAuditFixtures() []mobileDialogFixture {
 		attachTestServer(t, h)
 		h.fake.setRoute("GET", "/api/v1/devices", http.StatusOK, `{"items":[]}`)
 		return openMCPCard(t, h)
+	}
+
+	scannerWithBackend := func(t *testing.T, b *fakeScannerBackend) (*mobileHarness, *ui.Tester) {
+		h := newMobileHarness(t)
+		h.openWorkspacesPage()
+		installFakeScanner(t, h.m, b)
+		return h, h.tt
 	}
 
 	return []mobileDialogFixture{
@@ -168,6 +176,46 @@ func mobileDialogAuditFixtures() []mobileDialogFixture {
 			h.tt.FingerUp(cx, cy)
 			overlaySettle(h.tt)
 			return mustMobileDialogOpen(t, h.tt, 390, 844, auditMotionPrefs, "Delete session")
+		}},
+		{name: "scanner preview", w: 390, h: 844, open: func(t *testing.T) *ui.Tester {
+			b := newFakeScannerBackend()
+			b.setChecks(permGranted)
+			h, tt := scannerWithBackend(t, b)
+			h.m.openServerScanner()
+			awaitMobile(t, tt, func(*ui.Tester) bool { return scanStageOf(h.m) == scanStageReady }, "audit scanner preview ready")
+			return mustMobileDialogOpen(t, tt, 390, 844, auditMotionPrefs, "Point the camera")
+		}},
+		{name: "scanner denied", w: 390, h: 844, open: func(t *testing.T) *ui.Tester {
+			b := newFakeScannerBackend()
+			b.setChecks(permDenied)
+			h, tt := scannerWithBackend(t, b)
+			h.m.openServerScanner()
+			awaitMobile(t, tt, func(*ui.Tester) bool { return scanStageOf(h.m) == scanStageDenied }, "audit scanner denied")
+			return mustMobileDialogOpen(t, tt, 390, 844, auditMotionPrefs, "Camera access is off")
+		}},
+		{name: "scanner denied 200% text", w: 320, h: 844, open: func(t *testing.T) *ui.Tester {
+			b := newFakeScannerBackend()
+			b.setChecks(permDenied)
+			h, tt := scannerWithBackend(t, b)
+			h.m.openServerScanner()
+			awaitMobile(t, tt, func(*ui.Tester) bool { return scanStageOf(h.m) == scanStageDenied }, "audit scanner denied 200%")
+			return mustMobileDialogOpen(t, tt, 320, 844, auditTextScalePrefs, "Camera access is off")
+		}},
+		{name: "scanner unsupported", w: 390, h: 844, open: func(t *testing.T) *ui.Tester {
+			b := newFakeScannerBackend()
+			b.previewErr = errors.ErrUnsupported
+			h, tt := scannerWithBackend(t, b)
+			h.m.openServerScanner()
+			awaitMobile(t, tt, func(*ui.Tester) bool { return scanStageOf(h.m) == scanStageUnsupported }, "audit scanner unsupported")
+			return mustMobileDialogOpen(t, tt, 390, 844, auditMotionPrefs, "cannot use the camera")
+		}},
+		{name: "scanner unsupported 200% text", w: 320, h: 844, open: func(t *testing.T) *ui.Tester {
+			b := newFakeScannerBackend()
+			b.previewErr = errors.ErrUnsupported
+			h, tt := scannerWithBackend(t, b)
+			h.m.openServerScanner()
+			awaitMobile(t, tt, func(*ui.Tester) bool { return scanStageOf(h.m) == scanStageUnsupported }, "audit scanner unsupported 200%")
+			return mustMobileDialogOpen(t, tt, 320, 844, auditTextScalePrefs, "cannot use the camera")
 		}},
 	}
 }

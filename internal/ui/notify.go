@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
-	"github.com/egoist/mygo/transfer"
 
 	"github.com/ijkzen/artemis/internal/clientcore"
 )
@@ -216,12 +215,4 @@ func notifyBodyKey(kind clientcore.AttentionKind) string {
 		return "connectionRestored"
 	}
 	return ""
-}
-
-// copyText puts one value on the clipboard: a pairing link, or the code
-// beside it.
-func copyText(text string) {
-	_ = mygo.Clipboard.Write(transfer.New(transfer.NewItem(
-		transfer.Bytes(transfer.Text, []byte(text)),
-	)))
 }

@@ -448,7 +448,7 @@ func (mf *mobileFixture) waitServerAttached(timeout time.Duration) {
 	// switcher but no workspace list. With no workspaces the Tasks card and
 	// Projects section still render.
 	mf.waitTree(timeout, "the paired server to sync its workspace page", func(s *treeSnapshot) bool {
-		return s.byKey("tasks-row") != nil && s.byKey("workspaces-add") != nil
+		return s.byKey("tasks-row") != nil && s.byKey("workspaces-more") != nil
 	})
 }
 
@@ -477,7 +477,7 @@ func (mf *mobileFixture) pairViaUI(pairLink string) {
 	// Leave the settings stack back on the Sessions tab's workspace page.
 	mf.goSessionsRoot()
 	mf.waitTree(10*time.Second, "the paired server after UI pairing", func(s *treeSnapshot) bool {
-		return s.byKey("tasks-row") != nil && s.byKey("workspaces-add") != nil
+		return s.byKey("tasks-row") != nil && s.byKey("workspaces-more") != nil
 	})
 }
 
@@ -537,7 +537,7 @@ popLoop:
 	mf.selectBottomTab("Sessions")
 	for i := 0; i < 3; i++ {
 		s := mf.client.tree(mf.winID)
-		if s.byKey("workspaces-switch") != nil {
+		if s.byKey("workspaces-more") != nil {
 			return
 		}
 		if s.byKey("sessions-back") != nil {
@@ -547,7 +547,7 @@ popLoop:
 		}
 	}
 	mf.waitTree(10*time.Second, "the workspace list root", func(s *treeSnapshot) bool {
-		return s.byKey("workspaces-switch") != nil
+		return s.byKey("workspaces-more") != nil
 	})
 }
 

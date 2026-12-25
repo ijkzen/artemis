@@ -144,26 +144,48 @@ func dialogAuditFixtures() []auditFixture {
 		add(raw[i], pages[i])
 	}
 
-	// Invite dialog with a long pairing link and code populated.
-	add(entry{
-		name: "dialog servers invite populated", w: 1280, h: 820, prefs: prefs,
-		prepare: func(t *testing.T, h *desktopHarness, _ *ui.Tester) string {
+	// Invite dialog with a canonical minted pair link, QR, and code: direct,
+	// long relay link, and 200% text scale. Opened through the real mint route.
+	openInviteAudit := func(t *testing.T, h *desktopHarness, tt *ui.Tester, relay bool) string {
+		t.Helper()
+		link, code := inviteFixturePairLink(t, relay)
+		kind := "direct"
+		if relay {
+			kind = "relay"
+		}
+		h.fake.setRoute("POST", "/api/v1/pair", 200, pairGrantJSONBody(t, link, code, kind))
+		if relay {
 			server, _, ok := h.d.activeServer()
 			if !ok {
 				t.Fatal("invite fixture has no active server")
 			}
-			h.d.mu.Lock()
-			if h.d.pairLinks == nil {
-				h.d.pairLinks = map[string]string{}
-			}
-			if h.d.pairCodes == nil {
-				h.d.pairCodes = map[string]string{}
-			}
-			h.d.pairLinks[server.ID()] = "artemis://pair?endpoint=wss%3A%2F%2Frelay.example.com&ticket=0123456789abcdef"
-			h.d.pairCodes[server.ID()] = "PAIR-4821-CONFIRM-9902"
-			h.d.inviteOpen = true
-			h.d.mu.Unlock()
-			return "Pairing code"
+			h.d.mintPairing(server, "relay")
+			tt.Frame()
+		} else {
+			openInviteDialogMenu(t, tt, "Direct")
+		}
+		awaitInviteReady(t, tt)
+		if _, ok := tt.AccessByRole(ui.RoleTextField, "Pairing code"); !ok {
+			t.Fatal("invite audit fixture missing read-only pairing code field")
+		}
+		return "Pairing code"
+	}
+	add(entry{
+		name: "dialog servers invite populated", w: 1280, h: 820, prefs: prefs,
+		prepare: func(t *testing.T, h *desktopHarness, tt *ui.Tester) string {
+			return openInviteAudit(t, h, tt, false)
+		},
+	}, serversPage)
+	add(entry{
+		name: "dialog servers invite relay link", w: 1280, h: 820, prefs: prefs,
+		prepare: func(t *testing.T, h *desktopHarness, tt *ui.Tester) string {
+			return openInviteAudit(t, h, tt, true)
+		},
+	}, serversPage)
+	add(entry{
+		name: "dialog servers invite 200% text", w: 1280, h: 900, prefs: auditTextScalePrefs,
+		prepare: func(t *testing.T, h *desktopHarness, tt *ui.Tester) string {
+			return openInviteAudit(t, h, tt, false)
 		},
 	}, serversPage)
 

@@ -492,6 +492,20 @@ type Desktop struct {
 	pairCodes     map[string]string
 	pairBusy      bool
 	pairErr       string
+	pairKind      string // flavor ("direct" or "relay") of the current invite mint
+	// Invite dialog QR cache and copy feedback: mint sequences guard worker
+	// results; copy times live on the Context clock (c.Now()).
+	pairMintSeq      uint64
+	inviteQRSrc      string
+	inviteQR         [][]bool
+	inviteQRErr      string
+	inviteCopyLinkAt time.Time
+	inviteCopyCodeAt time.Time
+	inviteCopyLinkSq uint64
+	inviteCopyCodeSq uint64
+	inviteCopyErr    string
+	inviteLinkSeed   string
+	inviteCodeSeed   string
 
 	// providers: the redacted list, the split view's selection, the open
 	// editor's document, the provider's models, and the notes the workers

@@ -5,6 +5,7 @@ package mobileui
 // the process alive and only the core's foreground flag drops so background
 // intents can fire. With notifications off, streams suspend as before.
 func (m *Mobile) onAppInactive() {
+	m.pauseServerScanner()
 	m.flushComposerDraft()
 	if m.notificationsEnabled() {
 		m.core.SetForeground(false)
@@ -14,6 +15,7 @@ func (m *Mobile) onAppInactive() {
 }
 
 func (m *Mobile) onAppActive() {
+	m.resumeServerScanner()
 	m.Resume()
 }
 
@@ -75,6 +77,7 @@ func (m *Mobile) MemoryPressure() {
 // Close detaches the core and forgets nothing durable. The app calls it on
 // quit.
 func (m *Mobile) Close() {
+	m.closeServerScanner()
 	if m.notifyStop != nil {
 		m.notifyStop()
 		m.notifyStop = nil

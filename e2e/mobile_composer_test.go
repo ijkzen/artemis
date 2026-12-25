@@ -465,7 +465,7 @@ func TestMobileDraftPersistsToDiskAcrossRelaunch(t *testing.T) {
 
 	mf.relaunchApp("")
 	mf.waitTree(25*time.Second, "relaunched session or workspace page", func(s *treeSnapshot) bool {
-		return s.byKey("sessions-new") != nil || s.byKey("workspaces-switch") != nil
+		return s.byKey("sessions-new") != nil || s.byKey("workspaces-more") != nil
 	})
 	if mf.client.tree(mf.winID).byKey("sessions-new") == nil {
 		mf.openWorkspaceByName(mf.primary.workspace.Name)

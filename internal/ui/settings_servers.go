@@ -2,9 +2,12 @@ package ui
 
 import (
 	"context"
+	"math"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/ui"
+	qrcode "github.com/skip2/go-qrcode"
 
 	"github.com/ijkzen/artemis/internal/clientcore"
 	"github.com/ijkzen/artemis/internal/clientkit"
@@ -533,13 +536,23 @@ func (d *Desktop) pastePairDialog(c *ui.Context) {
 	panel.Width(480).Label(msg(c, "settings.servers.pasteTitle", nil))
 }
 
-// inviteDialog shows the minted pairing: the artemis://pair link and the
-// code beside it, each with its copy. The mint runs when the dialog opens;
-// the busy state and any failure show in its place.
+// Invite dialog metrics: outer dialog width on the 4-DIP grid, and a 240-DIP
+// QR paper card holding a 224-DIP module canvas (8 DIP white margin around it).
+const (
+	inviteDialogWidth float32 = 440
+	inviteQRSize      float32 = 240
+	inviteQRCanvas    float32 = 224
+)
+
+// inviteCopyFeedback is how long a copied icon button shows its check mark.
+const inviteCopyFeedback = 2 * time.Second
+
+// inviteDialog shows the minted pairing as a QR of its artemis://pair link on
+// top and two read-only inputs (pairing link, pairing code), each with its own
+// copy icon button on the right. There is deliberately no close button: the
+// modal closes on a backdrop click or Escape (dismissed).
 func (d *Desktop) inviteDialog(c *ui.Context) {
 	t := c.Theme()
-	// The active server is read without d.mu held: activeServer locks the
-	// same mutex, and the shell's mutex is not reentrant.
 	server, _, ok := d.activeServer()
 	serverID := ""
 	if ok {
@@ -551,62 +564,303 @@ func (d *Desktop) inviteDialog(c *ui.Context) {
 	code := d.pairCodes[serverID]
 	busy := d.pairBusy
 	pairErr := d.pairErr
+	copyErr := d.inviteCopyErr
 	d.mu.Unlock()
 	if !open {
 		return
 	}
 
+	var matrix [][]bool
+	qrErr := ""
+	if !busy && pairErr == "" {
+		if strings.TrimSpace(link) == "" {
+			pairErr = msgNow("settings.servers.noLink", nil)
+		} else {
+			matrix, qrErr = d.inviteQRMatrix(link)
+		}
+	}
+
 	panel, dismissed := clientui.Modal(c, "servers-invite", open, func() {
 		settingsDialogFrame(c, func() {
 			ui.Text(c, msg(c, "settings.servers.inviteTitle", nil)).Bold().FontSize(clientui.SettingsTitleSize - 6)
-			ui.Text(c, msg(c, "settings.servers.inviteHint", nil)).
-				FontSize(clientui.SettingsIntroSize).TextColor(t.TextMuted).LineHeight(24.0 / 14.0)
+			ui.Text(c, msg(c, "settings.servers.inviteQrHint", nil)).
+				FontSize(13).TextColor(t.TextMuted).LineHeight(1.5)
 			switch {
-			case pairErr != "":
-				settingsError(c, pairErr)
 			case busy:
-				ui.Row(c).Gap(clientui.Space8).AlignItems(ui.Center).Children(func() {
-					ui.Spinner(c).Label(msg(c, "settings.servers.pairing", nil))
-					ui.Text(c, msg(c, "settings.servers.pairing", nil)).
-						FontSize(clientui.SettingsIntroSize).TextColor(t.TextMuted)
+				inviteBusySkeleton(c)
+			case pairErr != "" || qrErr != "":
+				text := pairErr
+				if text == "" {
+					text = qrErr
+				}
+				settingsError(c, text)
+				ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
+					if ok && ui.Button(c, msg(c, "settings.servers.inviteRetry", nil)).Clicked() {
+						d.mintPairing(server, d.inviteKind())
+					}
 				})
 			default:
-				inviteRow(c, "invite-link", msg(c, "settings.servers.pairing", nil), link,
-					msg(c, "settings.servers.copy", nil))
-				inviteRow(c, "invite-code", msg(c, "settings.servers.inviteCode", nil), code,
-					msg(c, "settings.servers.copyCode", nil))
-			}
-			ui.Row(c).Gap(clientui.Space8).Children(func() {
-				ui.Spacer(c)
-				if ui.Button(c, msg(c, "common.close", nil)).Clicked() {
-					d.mu.Lock()
-					d.inviteOpen = false
-					d.mu.Unlock()
+				ui.Row(c).FillWidth().Justify(ui.Center).Children(func() {
+					inviteQRCard(c, matrix, msg(c, "settings.servers.inviteQrAlt", nil))
+				})
+				d.inviteCopyField(c, "invite-link", "link", msg(c, "settings.servers.pairing", nil),
+					link, msg(c, "settings.servers.copy", nil))
+				d.inviteCopyField(c, "invite-code", "code", msg(c, "settings.servers.inviteCode", nil),
+					code, msg(c, "settings.servers.copyCode", nil))
+				if copyErr != "" {
+					settingsError(c, msg(c, "sidebar.copyFailed", map[string]any{"error": copyErr}))
 				}
-			})
+			}
 		})
 	})
 	if dismissed {
-		d.mu.Lock()
-		d.inviteOpen = false
-		d.mu.Unlock()
+		d.closeInviteDialog()
 	}
-	panel.Width(520).Label(msg(c, "settings.servers.inviteTitle", nil))
+	panel.Width(inviteDialogWidth).Label(msg(c, "settings.servers.inviteTitle", nil))
 }
 
-// inviteRow is one value with its copy action: the link, or the code
-// beside it.
-func inviteRow(c *ui.Context, key, label, value, copy string) {
+// inviteQRCard draws the minted pair link as black modules on a white
+// quiet-zone field inside a fixed paper card in both light and dark themes.
+// Horizontal runs of dark modules merge into physical-pixel-aligned rects so
+// edges never blur or seam.
+//
+// designlint:allow raw-color: 二维码黑白码点固定配色以保证深浅主题下摄像头可识别
+func inviteQRCard(c *ui.Context, matrix [][]bool, alt string) {
 	t := c.Theme()
-	ui.Column(c).FillWidth().Gap(clientui.SettingsLabelToDescription).Children(func() {
-		ui.Text(c, label).FontSize(12).TextColor(t.TextMuted)
-		ui.Row(c).FillWidth().Gap(clientui.Space8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, value).FontSize(12).Grow(1).SingleLine()
-			if ui.Button(c, copy).Clicked() {
-				copyText(value)
+	paper := ui.RGB(255, 255, 255)
+	ink := ui.RGB(0, 0, 0)
+	ui.Box(c.Key("invite-qr")).Width(inviteQRSize).Height(inviteQRSize).
+		Padding(clientui.Space8).Radius(8).Border(clientui.Hairline, t.Border).
+		Background(paper).Children(func() {
+		box := ui.Box(c.Key("invite-qr-matrix")).Width(inviteQRCanvas).Height(inviteQRCanvas).
+			Role(ui.RoleImage).Label(alt)
+		box.Draw(func(p *ui.Painter, r ui.Rect) {
+			p.Fill(r, paper, 0)
+			n := len(matrix)
+			if n == 0 {
+				return
+			}
+			scale := p.Scale()
+			if scale <= 0 {
+				scale = 1
+			}
+			snap := func(v float32) float32 {
+				return float32(math.Round(float64(v*scale))) / scale
+			}
+			xEdges := make([]float32, n+1)
+			yEdges := make([]float32, n+1)
+			for i := 0; i <= n; i++ {
+				xEdges[i] = snap(r.X + r.W*float32(i)/float32(n))
+				yEdges[i] = snap(r.Y + r.H*float32(i)/float32(n))
+			}
+			for y := 0; y < n; y++ {
+				row := matrix[y]
+				limit := min(n, len(row))
+				for x := 0; x < limit; x++ {
+					if !row[x] {
+						continue
+					}
+					start := x
+					for x+1 < limit && row[x+1] {
+						x++
+					}
+					p.Fill(ui.Rect{
+						X: xEdges[start], Y: yEdges[y],
+						W: xEdges[x+1] - xEdges[start], H: yEdges[y+1] - yEdges[y],
+					}, ink, 0)
+				}
 			}
 		})
 	})
+}
+
+// inviteBusySkeleton mirrors the ready body footprint (QR card box plus two
+// labelled 32-DIP field boxes) so minting never shifts the panel height.
+func inviteBusySkeleton(c *ui.Context) {
+	t := c.Theme()
+	ui.Row(c).FillWidth().Justify(ui.Center).Children(func() {
+		ui.Box(c).Width(inviteQRSize).Height(inviteQRSize).Radius(8).
+			Background(t.Surface).Center().Label(msg(c, "settings.servers.pairing", nil)).
+			Children(func() {
+				ui.Spinner(c).Label(msg(c, "settings.servers.pairing", nil))
+			})
+	})
+	for _, labelKey := range []string{"settings.servers.pairing", "settings.servers.inviteCode"} {
+		clientui.SettingsField(c, msg(c, labelKey, nil), func() {
+			ui.Box(c).FillWidth().Height(clientui.ControlHeight).Radius(6).Background(t.Surface)
+		})
+	}
+}
+
+// inviteCopyField renders one labelled read-only TextInput with a quiet copy
+// icon button beside it on the outside right. Copy feedback swaps the icon to
+// a check for inviteCopyFeedback and keeps the accessible name stable so the
+// two buttons never share a label.
+func (d *Desktop) inviteCopyField(c *ui.Context, inputKey, which, label, value, copyLabel string) {
+	t := c.Theme()
+	binding := value
+	d.mu.Lock()
+	var at time.Time
+	seed := d.inviteLinkSeed
+	if which == "code" {
+		at = d.inviteCopyCodeAt
+		seed = d.inviteCodeSeed
+	} else {
+		at = d.inviteCopyLinkAt
+	}
+	d.mu.Unlock()
+	seedStart := seed != value
+
+	remaining := inviteCopyFeedback - c.Now().Sub(at)
+	copied := !at.IsZero() && remaining > 0
+	if copied {
+		c.After(remaining)
+	}
+	tooltip := copyLabel
+	icon := icons.Copy
+	iconColor := t.TextMuted
+	if copied {
+		tooltip = msg(c, "transcript.copied", nil)
+		icon = icons.Check
+		iconColor = t.Success
+	}
+
+	clientui.SettingsField(c, label, func() {
+		ui.Row(c).FillWidth().Gap(clientui.Space8).AlignItems(ui.Center).Children(func() {
+			in := ui.TextInput(c.Key(inputKey), &binding).
+				Label(label).ReadOnly(true).Grow(1).Height(clientui.ControlHeight)
+			if seedStart {
+				// MyGo seeds a new editor's caret at buf.n, and the modal's
+				// focus scope focuses this first input, revealing the link's
+				// tail. Put the caret at 0 once per value so the initial view
+				// starts on artemis://pair?…, then leave selection/scroll free.
+				in.SetTextSelection(0, 0)
+				d.mu.Lock()
+				if which == "code" {
+					d.inviteCodeSeed = value
+				} else {
+					d.inviteLinkSeed = value
+				}
+				d.mu.Unlock()
+			}
+			btn := ui.ButtonBase(c.Key(inputKey + "-copy")).
+				Width(clientui.IconControlSize).Height(clientui.IconControlSize).
+				Radius(6).Center().Label(copyLabel)
+			clientui.Tooltip(c, btn, tooltip)
+			switch {
+			case btn.Pressed():
+				btn.Background(t.SurfacePressed)
+			case btn.Hovered():
+				btn.Background(t.SurfaceHover)
+			}
+			btn.Children(func() {
+				ui.Icon(c, icon).FontSize(14).TextColor(iconColor)
+			})
+			if btn.Clicked() {
+				d.copyInviteValue(c, which, value)
+			}
+		})
+	})
+}
+
+// copyInviteValue writes one invite value through MyGo's clipboard and
+// records its outcome for the icon button (WriteClipboardThen's callback runs
+// on the UI thread and schedules its own repaint).
+func (d *Desktop) copyInviteValue(c *ui.Context, which, value string) {
+	if value == "" {
+		return
+	}
+	at := c.Now()
+	d.mu.Lock()
+	if which == "code" {
+		d.inviteCopyCodeSq++
+	} else {
+		d.inviteCopyLinkSq++
+	}
+	seq := d.inviteCopyLinkSq
+	if which == "code" {
+		seq = d.inviteCopyCodeSq
+	}
+	d.mu.Unlock()
+
+	c.WriteClipboardThen(value, func(err error) {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		cur := d.inviteCopyLinkSq
+		if which == "code" {
+			cur = d.inviteCopyCodeSq
+		}
+		if cur != seq || !d.inviteOpen {
+			return
+		}
+		if err != nil {
+			d.inviteCopyErr = err.Error()
+			if which == "code" {
+				d.inviteCopyCodeAt = time.Time{}
+			} else {
+				d.inviteCopyLinkAt = time.Time{}
+			}
+			return
+		}
+		d.inviteCopyErr = ""
+		if which == "code" {
+			d.inviteCopyCodeAt = at
+		} else {
+			d.inviteCopyLinkAt = at
+		}
+	})
+}
+
+func (d *Desktop) inviteQRMatrix(link string) ([][]bool, string) {
+	d.mu.Lock()
+	if d.inviteQRSrc == link && (d.inviteQR != nil || d.inviteQRErr != "") {
+		m, e := d.inviteQR, d.inviteQRErr
+		d.mu.Unlock()
+		return m, e
+	}
+	d.mu.Unlock()
+
+	qr, err := qrcode.New(strings.TrimSpace(link), qrcode.Medium)
+	var bm [][]bool
+	errText := ""
+	if err != nil {
+		errText = err.Error()
+	} else {
+		bm = qr.Bitmap() // includes the 4-module quiet zone on every side
+	}
+	d.mu.Lock()
+	d.inviteQRSrc = link
+	d.inviteQR = bm
+	d.inviteQRErr = errText
+	d.mu.Unlock()
+	return bm, errText
+}
+
+func (d *Desktop) inviteKind() string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.pairKind == "" {
+		return "direct"
+	}
+	return d.pairKind
+}
+
+func (d *Desktop) closeInviteDialog() {
+	d.mu.Lock()
+	d.inviteOpen = false
+	d.pairBusy = false
+	d.pairMintSeq++
+	d.inviteQRSrc = ""
+	d.inviteQR = nil
+	d.inviteQRErr = ""
+	d.inviteCopyErr = ""
+	d.inviteCopyLinkAt = time.Time{}
+	d.inviteCopyCodeAt = time.Time{}
+	d.inviteCopyLinkSq++
+	d.inviteCopyCodeSq++
+	d.inviteLinkSeed = ""
+	d.inviteCodeSeed = ""
+	d.mu.Unlock()
 }
 
 // renameDialog renames a server entry or a paired device. The target and
@@ -824,19 +1078,36 @@ func (d *Desktop) removeDeviceDialog(c *ui.Context) {
 
 // mintPairing mints one pairing code of the requested flavor and its
 // artemis://pair link, then opens the invite dialog. It runs off the UI
-// thread; the link, the code, and any failure land under the shell's lock.
+// thread; a sequence token discards a result whose dialog has since closed
+// or started a newer mint.
 func (d *Desktop) mintPairing(server *clientcore.ServerCore, kind string) {
 	serverID := server.ID()
 	d.mu.Lock()
+	d.pairMintSeq++
+	seq := d.pairMintSeq
 	d.pairBusy = true
 	d.pairErr = ""
+	d.pairKind = kind
 	d.inviteOpen = true
+	d.inviteQRSrc = ""
+	d.inviteQR = nil
+	d.inviteQRErr = ""
+	d.inviteCopyErr = ""
+	d.inviteCopyLinkAt = time.Time{}
+	d.inviteCopyCodeAt = time.Time{}
+	d.inviteCopyLinkSq++
+	d.inviteCopyCodeSq++
+	d.inviteLinkSeed = ""
+	d.inviteCodeSeed = ""
 	d.mu.Unlock()
 	go func() {
 		grant, err := server.Connection().PairWithKind(context.Background(), kind)
 		d.onMain(func() {
 			d.mu.Lock()
 			defer d.mu.Unlock()
+			if seq != d.pairMintSeq || !d.inviteOpen {
+				return
+			}
 			d.pairBusy = false
 			if err != nil {
 				d.pairErr = err.Error()

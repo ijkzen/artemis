@@ -14,58 +14,77 @@ import (
 )
 
 // The workspaces page: the Sessions tab's root. The platform top bar carries
-// the page title and the two icon actions — the server switcher and adding a
-// project — and the list is the platform's grouped rows, one per project
-// plus the loose-task entry. The server switcher is a bottom sheet.
+// the page title and a single trailing More menu holding the server switcher,
+// add-project, and QR scan actions; the list is the platform's grouped rows,
+// one per project plus the loose-task entry. The server switcher is a bottom
+// sheet.
 
 // workspacesView builds the workspace list page.
 func (m *Mobile) workspacesView(c *ui.Context) {
 	t := c.Theme()
+	server, _, ok := m.activeServer()
 	ui.Column(c.Key("workspaces-page")).Fill().Background(t.Background).Children(func() {
 		m.workspacesBar(c)
-		ui.Scroll(c).Grow(1).FillWidth().Children(func() {
-			// SPC-03: the page's own margin is 16 on mobile; SPC-04 keeps the
-			// sections 12 apart under one scroll.
-			ui.Column(c).Padding(4, 0, 24, 0).Gap(12).FillWidth().Children(func() {
-				server, _, ok := m.activeServer()
-				if !ok {
-					ui.Text(c, msg(c, "shell.noServer", nil)).TextColor(t.TextMuted)
-					return
-				}
-				counts := clientui.PendingBySession(server, m.core)
-				m.tasksRow(c, server, counts)
-				mobile.Section(c, msg(c, "mobile.workspaces.projects", nil), func() {
-					workspaces := server.Workspaces()
-					for _, workspace := range workspaces {
-						workspace := workspace
-						m.workspaceRow(c, server, counts, workspace)
-					}
-					if len(workspaces) == 0 {
-						m.workspacesEmpty(c)
-					}
+		if !ok {
+			// With no server attached, center the single prompt horizontally
+			// and vertically in the whole content area between the bars.
+			ui.Box(c.Key("workspaces-no-server")).Grow(1).FillWidth().Padding(24).Center().Children(func() {
+				ui.Text(c, msg(c, "shell.noServer", nil)).TextColor(t.TextMuted).TextAlign(ui.Center)
+			})
+		} else {
+			ui.Scroll(c).Grow(1).FillWidth().Children(func() {
+				// SPC-03: the page's own margin is 16 on mobile; SPC-04 keeps the
+				// sections 12 apart under one scroll.
+				ui.Column(c).Padding(4, 0, 24, 0).Gap(12).FillWidth().Children(func() {
+					counts := clientui.PendingBySession(server, m.core)
+					m.tasksRow(c, server, counts)
+					mobile.Section(c, msg(c, "mobile.workspaces.projects", nil), func() {
+						workspaces := server.Workspaces()
+						for _, workspace := range workspaces {
+							workspace := workspace
+							m.workspaceRow(c, server, counts, workspace)
+						}
+						if len(workspaces) == 0 {
+							m.workspacesEmpty(c)
+						}
+					})
 				})
 			})
-		})
+		}
 		m.switcherSheet(c)
 		m.workspaceActionSheet(c)
 		m.workspaceManagementSheet(c)
 	})
 }
 
-// workspacesBar is the page's platform top bar: the title and the switcher
-// and add-project actions at its trailing edge.
+// workspacesBar is the page's top bar: the title and a single trailing More
+// action. Its menu carries Switch server and Add project while a server is
+// attached, plus QR scanning in every state.
 func (m *Mobile) workspacesBar(c *ui.Context) {
 	switchLabel := msg(c, "mobile.workspaces.switchServer", nil)
 	addLabel := msg(c, "shell.addProject", nil)
+	moreLabel := msg(c, "mobile.workspaces.more", nil)
+	scanLabel := msg(c, "mobile.scan.menu", nil)
+	_, _, hasServer := m.activeServer()
 	m.pageTitleBar(c, msg(c, "mobile.tab.sessions", nil), nil, func() {
-		if clientui.QuietIcon(c, "workspaces-switch", switchLabel, switchLabel, icons.Server,
-			clientui.QuietIconOptions{Density: clientui.DensityComfortable}).Clicked() {
-			m.switcherOpen = true
-		}
-		if clientui.QuietIcon(c, "workspaces-add", addLabel, addLabel, icons.Plus,
-			clientui.QuietIconOptions{Density: clientui.DensityComfortable}).Clicked() {
-			m.openWorkspaceEditor("register", clientcore.Workspace{})
-		}
+		more := clientui.QuietIcon(c, "workspaces-more", moreLabel, moreLabel, icons.Ellipsis,
+			clientui.QuietIconOptions{Density: clientui.DensityComfortable})
+		more.PopoverMenuButton(func(menu *ui.Menu) {
+			if hasServer {
+				if menu.Item(switchLabel).ID("workspaces-switch").Chosen() {
+					m.switcherOpen = true
+				}
+				if menu.Item(addLabel).ID("workspaces-add").Chosen() {
+					m.openWorkspaceEditor("register", clientcore.Workspace{})
+				}
+			}
+			if menu.Item(scanLabel).ID("workspaces-more-scan").Chosen() {
+				m.openServerScanner()
+			}
+		}, ui.PopoverMenuButtonOptions{Panel: func(panel ui.Element) {
+			clientui.MenuPanel(c.Theme(), panel)
+			panel.Padding(clientui.Space4)
+		}})
 	})
 }
 

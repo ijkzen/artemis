@@ -88,6 +88,14 @@ func TestAuditMobileScreenInvariantsOnEveryFixture(t *testing.T) {
 			auditSettle(h.tt, auditMotionPrefs)
 			return h.tt
 		}},
+		{name: "workspaces unconnected", w: 390, h: 844, open: func(t *testing.T) *ui.Tester {
+			h := newMobileHarness(t)
+			h.m.core.Detach("wire")
+			h.m.finishRemoveServer("wire")
+			h.openWorkspacesPage()
+			auditSettle(h.tt, auditMotionPrefs)
+			return h.tt
+		}},
 		{name: "settings", w: 390, h: 844, open: func(t *testing.T) *ui.Tester {
 			h := newMobileHarness(t)
 			tt := openAuditSettings(t, h)
@@ -167,9 +175,7 @@ func TestAuditMobileScreenInvariantsOnEveryFixture(t *testing.T) {
 			h := newMobileHarness(t)
 			h.tt.SetSize(768, 1024)
 			h.openWorkspacesPage()
-			if err := h.tt.Click("Add project"); err != nil {
-				t.Fatalf("open Add project: %v", err)
-			}
+			chooseHomeMoreAction(t, h.tt, "Add project")
 			auditSettle(h.tt, auditMotionPrefs)
 			return h.tt
 		}},
@@ -177,9 +183,7 @@ func TestAuditMobileScreenInvariantsOnEveryFixture(t *testing.T) {
 			h := newMobileHarness(t)
 			h.tt.SetSize(320, 1360)
 			h.openWorkspacesPage()
-			if err := h.tt.Click("Add project"); err != nil {
-				t.Fatalf("open Add project: %v", err)
-			}
+			chooseHomeMoreAction(t, h.tt, "Add project")
 			auditSettle(h.tt, auditTextScalePrefs)
 			return h.tt
 		}},

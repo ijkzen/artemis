@@ -78,6 +78,7 @@ func (m *Mobile) view(c *ui.Context) {
 	m.pasteSheet(c)
 	m.renameSessionSheet(c)
 	m.removeSessionSheet(c)
+	m.serverScannerView(c)
 }
 
 // phoneView is the phone shell: the page under the platform's bottom
@@ -87,9 +88,10 @@ func (m *Mobile) view(c *ui.Context) {
 // under the keyboard while it shows.
 func (m *Mobile) phoneView(c *ui.Context) {
 	t := c.Theme()
-	top, _, _, _ := c.SafeArea()
+	// MyGo's root padInsets already applies SafeArea top on iOS/Android;
+	// adding c.SafeArea().top here again double-counts the status bar height.
 	ui.Column(c).Fill().Background(t.Background).Children(func() {
-		ui.Column(c).Grow(1).FillWidth().Padding(top, 0, 0, 0).Children(func() {
+		ui.Column(c).Grow(1).FillWidth().Children(func() {
 			m.tabPage(c)
 		})
 		if m.tabBarVisible() {

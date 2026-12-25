@@ -43,12 +43,26 @@ func (m *Mobile) handlePairDeepLink(link string) {
 	}
 	m.lastPairLink = link
 	m.lastPairAt = time.Now()
-	m.pasteLink = link
-	m.pasteClaimed = ""
-	m.pasteOpen = true
 	m.mu.Unlock()
 	if m.win != nil {
 		m.win.Show()
 	}
+	m.beginPairLinkConfirmation(link, payload)
+}
+
+// beginPairLinkConfirmation opens the shared probe/confirm sheet on a
+// validated pair link, discarding any earlier dismissed sheet's leftovers.
+// Both deep links and the QR scanner enter the claim pipeline here; deep-link
+// re-delivery dedup stays with handlePairDeepLink.
+func (m *Mobile) beginPairLinkConfirmation(link string, payload clientkit.PairingPayload) {
+	m.mu.Lock()
+	m.pasteLink = link
+	m.pasteClaimed = ""
+	m.pasteErr = ""
+	m.pasteStage = ""
+	m.pastePayload = clientkit.PairingPayload{}
+	m.pasteProbe = clientkit.PairProbe{}
+	m.pasteOpen = true
+	m.mu.Unlock()
 	m.probePaste(payload)
 }

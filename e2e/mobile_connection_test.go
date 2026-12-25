@@ -24,7 +24,22 @@ func TestMobilePairViaPasteLinkAndFirstPrompt(t *testing.T) {
 		workspaceFiles: map[string]string{"README.md": "# mobile e2e\n"},
 	})
 	mf.waitTree(15*time.Second, "the unpaired workspace root", func(s *treeSnapshot) bool {
-		return s.byKey("workspaces-add") != nil && s.hasText("No server attached")
+		return s.byKey("workspaces-more") != nil && s.byKey("workspaces-add") == nil && s.hasText("No server attached")
+	})
+	// Without a server the More menu offers only Scan, never Switch server
+	// or Add project.
+	mf.press("workspaces-more")
+	mf.waitTree(5*time.Second, "the unconnected More menu with Scan", func(s *treeSnapshot) bool {
+		return nearestMenuItem(s, 0, 0, "Scan") != nil
+	})
+	unconnectedMenu := mf.client.tree(mf.winID)
+	if nearestMenuItem(unconnectedMenu, 0, 0, "Switch server") != nil ||
+		nearestMenuItem(unconnectedMenu, 0, 0, "Add project") != nil {
+		t.Fatalf("unconnected More menu still lists Switch server or Add project")
+	}
+	mf.pressEscape()
+	mf.waitTree(5*time.Second, "the unconnected More menu to close on Escape", func(s *treeSnapshot) bool {
+		return nearestMenuItem(s, 0, 0, "Scan") == nil
 	})
 	mf.pairViaUI(mintDirectPairLink(t, mf.primary.api))
 
@@ -162,7 +177,7 @@ func TestMobileMultiServerSwitcherAndWorkspaceIsolation(t *testing.T) {
 
 	switchTo := func(serverID string) {
 		mf.goSessionsRoot()
-		mf.press("workspaces-switch")
+		mf.pressMenuButton("workspaces-more", "Switch server")
 		mf.waitTree(10*time.Second, "the server switcher sheet", func(s *treeSnapshot) bool {
 			row := s.byKey("switch-" + serverID)
 			return row != nil && strings.Contains(row.Label, "direct ·")
@@ -430,4 +445,80 @@ func listDaemonDevices(t *testing.T, api *daemonAPI) []deviceInfoRow {
 		out = append(out, row)
 	}
 	return out
+}
+
+// TestMobileScanMenuFallbackAndRealPairing drives the home More -> Scan menu
+// item on a real window. On the macOS test window the camera plugin reports
+// unsupported, so the scanner offers a clear paste-link fallback and Cancel;
+// following the fallback pairs a second live daemon and switches to it.
+func TestMobileScanMenuFallbackAndRealPairing(t *testing.T) {
+	t.Parallel()
+
+	mf := startMobile(t, mobileOptions{})
+	mf.goSessionsRoot()
+
+	// Cancel path: scanner opens and closes without touching the paste sheet.
+	mf.pressMenuButton("workspaces-more", "Scan")
+	mf.waitTree(10*time.Second, "the scanner overlay", func(s *treeSnapshot) bool {
+		return s.byKey("server-scanner-panel") != nil
+	})
+	mf.waitTree(10*time.Second, "the camera fallback actions", func(s *treeSnapshot) bool {
+		return s.byKey("scan-paste-link") != nil && s.byKey("scan-cancel") != nil &&
+			s.hasText("cannot use the camera")
+	})
+	mf.press("scan-cancel")
+	mf.waitTree(5*time.Second, "the scanner overlay to close on Cancel", func(s *treeSnapshot) bool {
+		return s.byKey("server-scanner-panel") == nil
+	})
+	if s := mf.client.tree(mf.winID); s.byKey("paste-link") != nil {
+		t.Fatal("plain Cancel on scanner opened the paste-link sheet")
+	}
+
+	// Fallback path: scanner -> Paste a pairing link -> real pairing with a peer.
+	mf.pressMenuButton("workspaces-more", "Scan")
+	mf.waitTree(10*time.Second, "the scanner overlay again", func(s *treeSnapshot) bool {
+		return s.byKey("scan-paste-link") != nil
+	})
+	mf.press("scan-paste-link")
+	mf.waitTree(10*time.Second, "the paste sheet after scanner fallback", func(s *treeSnapshot) bool {
+		return s.byKey("server-scanner-panel") == nil && s.byKey("paste-link") != nil
+	})
+
+	peerDir := mf.dir + "/scan-peer-workspace"
+	if err := writeFiles(peerDir, map[string]string{"README.md": "# scanned" + "\n"}); err != nil {
+		t.Fatal(err)
+	}
+	peer := mf.peerDaemon(nil)
+	peer.workspace = peer.api.createWorkspace(peerDir)
+	peerLink := mintDirectPairLink(t, peer.api)
+	peerPayload, err := clientkit.ParsePairLink(peerLink)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mf.typeInto("paste-link", peerLink)
+	mf.press("paste-connect")
+	mf.waitTree(15*time.Second, "the peer probe confirm step", func(s *treeSnapshot) bool {
+		return s.byKey("paste-confirm") != nil
+	})
+	mf.press("paste-confirm")
+	mf.waitTree(20*time.Second, "the pairing to complete", func(s *treeSnapshot) bool {
+		return s.byKey("paste-close") != nil
+	})
+	mf.press("paste-close")
+	mf.goSessionsRoot()
+
+	// The newly added server is in the switcher and connects when selected.
+	mf.pressMenuButton("workspaces-more", "Switch server")
+	mf.waitTree(15*time.Second, "the newly added peer server in the switcher", func(s *treeSnapshot) bool {
+		row := s.byKey("switch-" + peerPayload.Fingerprint)
+		return row != nil && strings.Contains(row.Label, "direct ·")
+	})
+	mf.press("switch-" + peerPayload.Fingerprint)
+	mf.waitTree(15*time.Second, "the switcher to close on peer server", func(s *treeSnapshot) bool {
+		return s.byKey("switch-"+peerPayload.Fingerprint) == nil
+	})
+	mf.waitTree(15*time.Second, "the peer workspace visible after switching", func(s *treeSnapshot) bool {
+		return s.byLabel("Workspace "+peer.workspace.Name) != nil
+	})
 }

@@ -14,6 +14,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ijkzen/artemis/internal/clientkit"
 )
 
 // The servers page over real pairing: a second standalone daemon is the
@@ -529,36 +531,80 @@ func TestServersPasteInviteAndPairing(t *testing.T) {
 	openSettings(f)
 	gotoSettingsPage(f, "servers", "servers-add")
 
-	// The invite dialog mints over the active server: the busy state gives
-	// way to the link, and Copy fills the real clipboard.
+	// The invite dialog mints over the active server: a QR and two read-only
+	// fields replace the link/code text, icon copy fills the real clipboard,
+	// and no Close button exists.
 	f.pressMenuButton("devices-invite", "Direct")
 	f.waitTree(5*time.Second, "the invite dialog", func(s *treeSnapshot) bool {
 		return s.byKey("servers-invite-panel") != nil
 	})
-	invite := f.waitTree(10*time.Second, "the minted link to show", func(s *treeSnapshot) bool {
-		return s.hasText("artemis://pair?")
+	invite := f.waitTree(10*time.Second, "the minted link read-only input", func(s *treeSnapshot) bool {
+		n := s.byKey("invite-link")
+		return n != nil && strings.HasPrefix(n.Value, "artemis://pair?") && s.byKey("invite-code") != nil
 	})
-	var minted string
+	linkNode := invite.byKey("invite-link")
+	minted := linkNode.Value
+	codeNode := invite.byKey("invite-code")
+	code := codeNode.Value
+	panelNode := invite.byKey("servers-invite-panel")
 	for _, n := range invite.Nodes {
-		if strings.HasPrefix(n.Label, "artemis://pair?") {
-			minted = n.Label
-			break
+		if n.Role != "button" {
+			continue
+		}
+		cx := n.Bounds.X + n.Bounds.Width/2
+		cy := n.Bounds.Y + n.Bounds.Height/2
+		inside := cx > panelNode.Bounds.X && cx < panelNode.Bounds.X+panelNode.Bounds.Width &&
+			cy > panelNode.Bounds.Y && cy < panelNode.Bounds.Y+panelNode.Bounds.Height
+		if inside && n.Label == "Close" {
+			t.Fatalf("invite dialog must not contain a Close button: %+v", n)
 		}
 	}
-	if minted == "" {
-		t.Fatalf("the invite dialog carried no link\n%s", invite.summarize(80))
+	payload, err := clientkit.ParsePairLink(minted)
+	if err != nil {
+		t.Fatalf("minted invite link does not parse as artemis://pair: %v", err)
 	}
-	got := func() string {
-		clipboardMu.Lock()
-		defer clipboardMu.Unlock()
-		f.pressLabel("Copy link")
-		f.settle()
-		return pbpaste(t)
-	}()
-	if got != minted {
-		t.Errorf("the clipboard after Copy link = %q, want the minted link", got)
+	if code == "" || payload.Code != code {
+		t.Errorf("pair code field %q does not match link's embedded code %q", code, payload.Code)
 	}
-	f.pressInDialog("servers-relay-panel", "Cancel")
+
+	clipboardMu.Lock()
+	f.pressInDialog("servers-invite-panel", "Copy link")
+	f.settle()
+	gotLink := pbpaste(t)
+	f.pressInDialog("servers-invite-panel", "Copy code")
+	f.settle()
+	gotCode := pbpaste(t)
+	clipboardMu.Unlock()
+	if gotLink != minted {
+		t.Errorf("the clipboard after link copy icon = %q, want the minted link", gotLink)
+	}
+	if gotCode != code {
+		t.Errorf("the clipboard after code copy icon = %q, want the pairing code %q", gotCode, code)
+	}
+
+	// Click outside the modal panel closes it without any Close button.
+	closedSnap := f.client.tree(f.winID)
+	pn := closedSnap.byKey("servers-invite-panel")
+	outX := pn.Bounds.X - 24
+	if outX < 4 {
+		outX = pn.Bounds.X + pn.Bounds.Width + 24
+	}
+	f.client.rawInput(f.winID, inputEvent{Type: "click", X: outX, Y: pn.Bounds.Y + 20})
+	f.settle()
+	f.waitTree(5*time.Second, "the invite dialog to close on outside click", func(s *treeSnapshot) bool {
+		return s.byKey("servers-invite-panel") == nil
+	})
+
+	// Reopen and close with Escape as the keyboard path.
+	f.pressMenuButton("devices-invite", "Direct")
+	f.waitTree(10*time.Second, "reopened invite dialog", func(s *treeSnapshot) bool {
+		n := s.byKey("invite-link")
+		return n != nil && strings.HasPrefix(n.Value, "artemis://pair?")
+	})
+	f.pressEscape()
+	f.waitTree(5*time.Second, "the invite dialog to close on Escape", func(s *treeSnapshot) bool {
+		return s.byKey("servers-invite-panel") == nil
+	})
 
 	// The add menu's paste entry opens the link dialog.
 	f.pressMenuButton("servers-add", "Paste a pairing link")

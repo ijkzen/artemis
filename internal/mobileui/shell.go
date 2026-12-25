@@ -203,6 +203,17 @@ type Mobile struct {
 	relayErr      string
 	relayNote     string
 
+	// QR code scanner overlay for pairing a new server. State and the active
+	// preview session are guarded by mu; async workers and camera callbacks
+	// carry a scanSeq token so closed or superseded sessions cannot act.
+	scannerBackend scannerBackend
+	scanOpen       bool
+	scanState      string
+	scanPermErr    string
+	scanSession    scannerSession
+	scanSeq        uint64
+	scanInvalid    bool
+
 	// The paste sheet's join, mirroring the desktop's confirmation screen:
 	// the parsed payload, its probe, and the claim, under mu with the
 	// workers recording their outcomes.
@@ -594,6 +605,7 @@ func NewMobile(cfg MobileConfig) (*Mobile, error) {
 		saveState:      saveState,
 		composer:       newMobileComposer(),
 		openFileDialog: mygo.Dialog.Open,
+		scannerBackend: defaultScannerBackend(),
 	}
 	m.prefsPath = cfg.PrefsPath
 	m.prefs = loadPrefs(cfg.PrefsPath)

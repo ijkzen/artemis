@@ -33,9 +33,7 @@ func TestMobileAddProjectSheetCopyAndDisabledGuard(t *testing.T) {
 	h := newMobileHarness(t)
 	h.tt.SetSize(320, 844)
 	h.openWorkspacesPage()
-	if err := h.tt.Click("Add project"); err != nil {
-		t.Fatalf("open Add project: %v", err)
-	}
+	chooseHomeMoreAction(t, h.tt, "Add project")
 	overlaySettle(h.tt)
 	tt := h.tt
 
@@ -91,9 +89,7 @@ func TestMobileAddProjectBrowsesAndSelectsFolders(t *testing.T) {
 	h.fake.setRoute("GET", "/api/v1/workspaces/ws_0192f3a1-7b1c-7d2e-8f3a-123456789abc/overview", 200,
 		`{"workspace":`+created+`,"sessions":0,"activeExecutions":0,"jobs":0,"ptys":0,"worktrees":0}`)
 
-	if err := h.tt.Click("Add project"); err != nil {
-		t.Fatalf("open Add project: %v", err)
-	}
+	chooseHomeMoreAction(t, h.tt, "Add project")
 	overlaySettle(h.tt)
 	if err := h.tt.Click("Browse folders"); err != nil {
 		t.Fatalf("open the folder browser: %v", err)
@@ -170,9 +166,7 @@ func TestMobileAddProjectErrorsStayInlineAndRetry(t *testing.T) {
 	h.fake.setRoute("POST", "/api/v1/workspaces", 400,
 		`{"error":{"type":"invalid_request","code":"invalid_path","message":"path must name an existing readable directory"}}`)
 
-	if err := h.tt.Click("Add project"); err != nil {
-		t.Fatalf("open Add project: %v", err)
-	}
+	chooseHomeMoreAction(t, h.tt, "Add project")
 	overlaySettle(h.tt)
 	if err := h.tt.Click("Folder path"); err != nil {
 		t.Fatalf("focus Folder path: %v", err)
@@ -219,9 +213,7 @@ func TestMobileAddProjectErrorsStayInlineAndRetry(t *testing.T) {
 func TestMobileWorkspaceEditorDismissalAndCancel(t *testing.T) {
 	h := newMobileHarness(t)
 	h.openWorkspacesPage()
-	if err := h.tt.Click("Add project"); err != nil {
-		t.Fatalf("open Add project: %v", err)
-	}
+	chooseHomeMoreAction(t, h.tt, "Add project")
 	overlaySettle(h.tt)
 	if err := h.tt.Click("Folder path"); err != nil {
 		t.Fatalf("focus Folder path: %v", err)
@@ -234,9 +226,7 @@ func TestMobileWorkspaceEditorDismissalAndCancel(t *testing.T) {
 		t.Fatalf("Escape left the sheet in (%v, %q)", h.m.workspaceEditorOpen, h.m.workspaceMode)
 	}
 
-	if err := h.tt.Click("Add project"); err != nil {
-		t.Fatalf("reopen Add project: %v", err)
-	}
+	chooseHomeMoreAction(t, h.tt, "Add project")
 	overlaySettle(h.tt)
 	if input, _ := h.tt.AccessByRole(ui.RoleTextField, "Folder path"); input.Value != "" {
 		t.Errorf("reopening kept the abandoned draft %q", input.Value)
@@ -269,9 +259,7 @@ func TestMobileWorkspaceBrowserVirtualizesLongFolderLists(t *testing.T) {
 	}
 	h.fake.setRoute("GET", "/api/v1/server/directories", 200,
 		`{"path":"/home/server","home":"/home/server","items":[`+strings.Join(items, ",")+`],"truncated":false}`)
-	if err := h.tt.Click("Add project"); err != nil {
-		t.Fatalf("open Add project: %v", err)
-	}
+	chooseHomeMoreAction(t, h.tt, "Add project")
 	overlaySettle(h.tt)
 	if err := h.tt.Click("Browse folders"); err != nil {
 		t.Fatalf("open the folder browser: %v", err)
@@ -300,9 +288,7 @@ func TestMobileAddProjectDynamicTextScaleChange(t *testing.T) {
 			`{"path":"/home/server","home":"/home/server","items":[`+
 				`{"name":"project-alpha","path":"/home/server/project-alpha","symlink":false},`+
 				`{"name":"project-beta","path":"/home/server/project-beta","symlink":false}],"truncated":false}`)
-		if err := h.tt.Click("Add project"); err != nil {
-			t.Fatalf("open Add project: %v", err)
-		}
+		chooseHomeMoreAction(t, h.tt, "Add project")
 		overlaySettle(h.tt)
 		if err := h.tt.Click("Browse folders"); err != nil {
 			t.Fatalf("open the folder browser: %v", err)
@@ -343,9 +329,7 @@ func TestMobileAddProjectDoubleTapFolderEntersIt(t *testing.T) {
 	h.fake.setRoute("GET", "/api/v1/server/directories", 200,
 		`{"path":"/home/server","home":"/home/server","parent":"/home","items":[`+
 			`{"name":"project-alpha","path":"/home/server/project-alpha","symlink":false}],"truncated":false}`)
-	if err := h.tt.Click("Add project"); err != nil {
-		t.Fatalf("open Add project: %v", err)
-	}
+	chooseHomeMoreAction(t, h.tt, "Add project")
 	overlaySettle(h.tt)
 	if err := h.tt.Click("Browse folders"); err != nil {
 		t.Fatalf("open the folder browser: %v", err)

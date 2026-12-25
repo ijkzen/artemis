@@ -323,7 +323,7 @@ func TestMobileWorkspaceRegisterRenameAndCopyPath(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	mf.press("workspaces-add")
+	mf.pressMenuButton("workspaces-more", "Add project")
 	mf.waitTree(5*time.Second, "the register workspace sheet", func(s *treeSnapshot) bool {
 		return s.byKey("mobile-workspace-root") != nil
 	})
@@ -395,7 +395,7 @@ func TestMobileWorkspaceBrowseSelectsFolder(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	mf.press("workspaces-add")
+	mf.pressMenuButton("workspaces-more", "Add project")
 	mf.waitTree(5*time.Second, "the register sheet", func(s *treeSnapshot) bool {
 		return s.byKey("mobile-workspace-browse") != nil
 	})
@@ -454,7 +454,7 @@ func TestMobileSaveStateRestoresSessionAndLeavingClearsIt(t *testing.T) {
 	mf.relaunchApp("")
 	mf.waitTree(25*time.Second, "the relaunch to land on a non-session page", func(s *treeSnapshot) bool {
 		return s.byKey("session-back") == nil &&
-			(s.byKey("sessions-new") != nil || s.byKey("workspaces-switch") != nil)
+			(s.byKey("sessions-new") != nil || s.byKey("workspaces-more") != nil)
 	})
 }
 

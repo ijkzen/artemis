@@ -2,6 +2,9 @@ package mobileui
 
 import (
 	"context"
+	"math"
+	"reflect"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -23,7 +26,6 @@ func TestPhoneShellWorkspaces(t *testing.T) {
 	for _, want := range []string{
 		"Sessions", "Settings", "Projects",
 		"Workspace repo", "1 running",
-		"Switch server", "Add project",
 	} {
 		if !tt.HasText(want) {
 			t.Errorf("the workspaces page is missing %q: %q", want, tt.Texts())
@@ -31,6 +33,16 @@ func TestPhoneShellWorkspaces(t *testing.T) {
 	}
 	if tt.HasText("/repo") {
 		t.Errorf("the project row still shows its path: %q", tt.Texts())
+	}
+	// Home bar trailing action is only the More menu trigger: Switch server
+	// and Add project live inside its menu, not as standalone bar icons.
+	for _, label := range []string{"Switch server", "Add project"} {
+		if btn, ok := tt.AccessByRole(ui.RoleButton, label); ok {
+			t.Errorf("home bar still shows standalone %q button: %+v", label, btn.Bounds)
+		}
+	}
+	if btn, ok := tt.AccessByRole(ui.RoleMenuButton, "More"); !ok || btn.Bounds.W < 44 || btn.Bounds.H < 44 {
+		t.Errorf("home bar More menu trigger missing or under 44pt: %+v ok=%v", btn, ok)
 	}
 	// Tasks leads the list above the Projects section.
 	tasksRow, ok := tt.Access("Tasks")
@@ -52,6 +64,162 @@ func TestPhoneShellWorkspaces(t *testing.T) {
 	}
 	if int(bar.Bounds.Y)+int(bar.Bounds.H) < 844-70 {
 		t.Errorf("the tab bar is not at the bottom: %+v", bar.Bounds)
+	}
+}
+
+// chooseHomeMoreAction opens the workspaces page's trailing More menu and
+// taps the menu item with the given accessible label.
+func chooseHomeMoreAction(t *testing.T, tt *ui.Tester, label string) {
+	t.Helper()
+	tapTouchControl(t, tt, "More")
+	item, ok := tt.AccessByRole(ui.RoleMenuItem, label)
+	if !ok {
+		t.Fatalf("home More menu lacks menu item %q: texts=%q", label, tt.Texts())
+	}
+	tt.ClickAt(item.Bounds.X+item.Bounds.W/2, item.Bounds.Y+item.Bounds.H/2)
+	tt.Frame()
+}
+
+// menuItemNamesTopToBottom lists the open drawn menu's item labels in
+// vertical order.
+func menuItemNamesTopToBottom(tt *ui.Tester) []string {
+	var items []ui.AccessInfo
+	for _, info := range tt.AccessAll() {
+		if info.Role == ui.RoleMenuItem && info.Bounds.W > 0 {
+			items = append(items, info)
+		}
+	}
+	sort.Slice(items, func(i, j int) bool { return items[i].Bounds.Y < items[j].Bounds.Y })
+	names := make([]string, len(items))
+	for i, info := range items {
+		names[i] = info.Name
+	}
+	return names
+}
+
+// The home More menu owns Switch server and Add project only while a server
+// is attached (followed by Scan), and only Scan while unconnected. The
+// unconnected prompt centers horizontally and vertically in the content
+// region between the top bar and the bottom tab bar.
+func TestMobileHomeMoreMenuContentsAndUnconnectedCentering(t *testing.T) {
+	t.Run("connected menu lists Switch server, Add project, Scan and actions work", func(t *testing.T) {
+		h := newMobileHarness(t)
+		h.openWorkspacesPage()
+		tt := h.tt
+
+		tapTouchControl(t, tt, "More")
+		got := menuItemNamesTopToBottom(tt)
+		want := []string{"Switch server", "Add project", "Scan"}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("connected More menu items = %q, want %q", got, want)
+		}
+		tt.Key(0, ui.KeyEscape)
+		overlaySettle(tt)
+		if _, ok := tt.AccessByRole(ui.RoleMenuItem, "Scan"); ok {
+			t.Fatal("Escape did not close home More menu")
+		}
+
+		chooseHomeMoreAction(t, tt, "Switch server")
+		if _, ok := tt.AccessByRole(ui.RoleDialog, "Server switcher"); !ok {
+			t.Fatalf("menu Switch server did not open switcher sheet: %q", tt.Texts())
+		}
+		tt.Key(0, ui.KeyEscape)
+		overlaySettle(tt)
+
+		chooseHomeMoreAction(t, tt, "Add project")
+		if _, ok := tt.AccessByRole(ui.RoleDialog, "Add project"); !ok {
+			t.Fatalf("menu Add project did not open add-project sheet: %q", tt.Texts())
+		}
+		tt.Key(0, ui.KeyEscape)
+		overlaySettle(tt)
+	})
+
+	for _, tc := range []struct {
+		name  string
+		w     float32
+		prefs bool
+	}{
+		{name: "standard phone width", w: 390},
+		{name: "narrow phone at 200% text", w: 320, prefs: true},
+	} {
+		t.Run("unconnected hides server actions and centers prompt: "+tc.name, func(t *testing.T) {
+			h := newMobileHarness(t)
+			tt := h.tt
+			if tc.prefs {
+				tt.SetPreferences(auditTextScalePrefs)
+			}
+			// Real removal path clears activeServerID and pops to workspaces.
+			h.m.core.Detach("wire")
+			h.m.finishRemoveServer("wire")
+			if tc.w != 390 {
+				tt.SetSize(int(tc.w), 844)
+			}
+			tt.Frame()
+			auditSettle(tt, auditMotionPrefs)
+
+			// Measure top bar geometry without and with a simulated status bar
+			// and gesture-bar inset to also prove the root applies it once.
+			more0, ok := tt.AccessByRole(ui.RoleMenuButton, "More")
+			if !ok {
+				t.Fatalf("More menu trigger missing while unconnected: %q", tt.Texts())
+			}
+			moreCenterY0 := more0.Bounds.Y + more0.Bounds.H/2
+
+			for _, label := range []string{"Switch server", "Add project"} {
+				if _, ok := tt.AccessByRole(ui.RoleButton, label); ok {
+					t.Errorf("unconnected bar still shows %q button", label)
+				}
+			}
+			tapTouchControl(t, tt, "More")
+			if got := menuItemNamesTopToBottom(tt); !reflect.DeepEqual(got, []string{"Scan"}) {
+				t.Fatalf("unconnected More menu items = %q, want only [Scan]", got)
+			}
+			tt.Key(0, ui.KeyEscape)
+			overlaySettle(tt)
+
+			const topInset = 46.15
+			const bottomInset = 20.0
+			tt.SetInsets(topInset, 0, bottomInset, 0)
+			more1, ok := tt.AccessByRole(ui.RoleMenuButton, "More")
+			if !ok {
+				t.Fatal("More missing after SetInsets")
+			}
+			moreCenterY1 := more1.Bounds.Y + more1.Bounds.H/2
+			if math.Abs(float64(moreCenterY1-(moreCenterY0+topInset))) > 0.5 {
+				t.Errorf("More center Y moved by %.2f with %.2f top inset, want single root inset (not doubled)",
+					moreCenterY1-moreCenterY0, topInset)
+			}
+
+			tabBar, ok := tt.AccessByRole(ui.RoleTabList, "")
+			if !ok {
+				t.Fatal("bottom tab bar missing")
+			}
+			textRect, ok := tt.Find("No server attached")
+			if !ok {
+				t.Fatalf("No server attached text rect missing: %q", tt.Texts())
+			}
+			// Top bar bottom = (More center Y + half bar height above More):
+			// More is centered in the top bar row, whose height is
+			// 2*(MoreCenterY - barTop) below the bar's top edge; barTop equals
+			// the single root top inset (verified above).
+			barHeight := moreCenterY0 * 2
+			contentTop := float32(topInset) + barHeight
+			contentBottom := tabBar.Bounds.Y
+			wantCX := tc.w / 2
+			wantCY := (contentTop + contentBottom) / 2
+			gotCX := textRect.X + textRect.W/2
+			gotCY := textRect.Y + textRect.H/2
+			if math.Abs(float64(gotCX-wantCX)) > 1 {
+				t.Errorf("no-server text center X = %.2f, want content center %.2f (rect=%+v)", gotCX, wantCX, textRect)
+			}
+			if math.Abs(float64(gotCY-wantCY)) > 2 {
+				t.Errorf("no-server text center Y = %.2f, want content center %.2f (contentTop=%.2f tabTop=%.2f rect=%+v)",
+					gotCY, wantCY, contentTop, contentBottom, textRect)
+			}
+			if textRect.X < 8 || textRect.X+textRect.W > tc.w-8 {
+				t.Errorf("no-server text touches screen edges: rect=%+v width=%.0f", textRect, tc.w)
+			}
+		})
 	}
 }
 
@@ -254,7 +422,7 @@ func TestTabSwitchAndBadge(t *testing.T) {
 		t.Fatalf("switch back: %v", err)
 	}
 	tt.Frame()
-	if !tt.HasText("Switch server") || !tt.HasText("Workspace repo") {
+	if !tt.HasText("Projects") || !tt.HasText("Workspace repo") {
 		t.Errorf("the sessions tab's root did not return after the round trip: %q", tt.Texts())
 	}
 }

@@ -258,7 +258,7 @@ func TestMobileAutomationsCreateDiscardAndDelete(t *testing.T) {
 	})
 	mf.selectBottomTab("Sessions")
 	mf.waitTree(5*time.Second, "Sessions tab to show the workspace root", func(s *treeSnapshot) bool {
-		return s.byKey("workspaces-switch") != nil
+		return s.byKey("workspaces-more") != nil
 	})
 }
 

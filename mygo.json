@@ -9,6 +9,12 @@
       "background": "#161819"
     }
   },
+  "ios": {
+    "infoPlist": {
+      "NSCameraUsageDescription": "Artemis uses the camera to scan a pairing QR code and add a Server.",
+      "CFBundleLocalizations": ["en", "zh-Hans"]
+    }
+  },
   "urlSchemes": [
     "artemis"
   ]
