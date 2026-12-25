@@ -1,0 +1,20 @@
+services:
+  artemis-relay:
+    image: artemis-relay:local
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: artemis-relay
+    restart: unless-stopped
+    # Host networking lets the relay bind host loopback directly: Caddy on the
+    # same host proxies to 127.0.0.1 without docker-proxy NAT, the relay port is
+    # never reachable from the public interface, and X-Forwarded-For comes from
+    # a trusted 127.0.0.1 peer. Linux hosts only.
+    network_mode: host
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - ./artemis-relay.jsonc:/etc/artemis-relay/artemis-relay.jsonc:ro
