@@ -281,6 +281,28 @@ func (s *AgentDefinition) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
+		if s.EffectiveTools != nil {
+			e.FieldStart("effectiveTools")
+			e.ArrStart()
+			for _, elem := range s.EffectiveTools {
+				e.Str(elem)
+			}
+			e.ArrEnd()
+		}
+	}
+	{
+		if s.AllTools.Set {
+			e.FieldStart("allTools")
+			s.AllTools.Encode(e)
+		}
+	}
+	{
+		if s.ToolAccess.Set {
+			e.FieldStart("toolAccess")
+			s.ToolAccess.Encode(e)
+		}
+	}
+	{
 		if s.Hidden.Set {
 			e.FieldStart("hidden")
 			s.Hidden.Encode(e)
@@ -317,7 +339,7 @@ func (s *AgentDefinition) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfAgentDefinition = [15]string{
+var jsonFieldsNameOfAgentDefinition = [18]string{
 	0:  "id",
 	1:  "name",
 	2:  "description",
@@ -327,12 +349,15 @@ var jsonFieldsNameOfAgentDefinition = [15]string{
 	6:  "thoughtLevel",
 	7:  "tools",
 	8:  "denyTools",
-	9:  "hidden",
-	10: "builtin",
-	11: "scope",
-	12: "source",
-	13: "path",
-	14: "enabled",
+	9:  "effectiveTools",
+	10: "allTools",
+	11: "toolAccess",
+	12: "hidden",
+	13: "builtin",
+	14: "scope",
+	15: "source",
+	16: "path",
+	17: "enabled",
 }
 
 // Decode decodes AgentDefinition from json.
@@ -340,7 +365,7 @@ func (s *AgentDefinition) Decode(d *jx.Decoder) error {
 	if s == nil {
 		return errors.New("invalid: unable to decode AgentDefinition to nil")
 	}
-	var requiredBitSet [2]uint8
+	var requiredBitSet [3]uint8
 	s.AdditionalProps = map[string]jx.Raw{}
 
 	if err := d.ObjBytes(func(d *jx.Decoder, k []byte) error {
@@ -461,6 +486,45 @@ func (s *AgentDefinition) Decode(d *jx.Decoder) error {
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"denyTools\"")
 			}
+		case "effectiveTools":
+			if err := func() error {
+				s.EffectiveTools = make([]string, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem string
+					v, err := d.Str()
+					elem = string(v)
+					if err != nil {
+						return err
+					}
+					s.EffectiveTools = append(s.EffectiveTools, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"effectiveTools\"")
+			}
+		case "allTools":
+			if err := func() error {
+				s.AllTools.Reset()
+				if err := s.AllTools.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"allTools\"")
+			}
+		case "toolAccess":
+			if err := func() error {
+				s.ToolAccess.Reset()
+				if err := s.ToolAccess.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"toolAccess\"")
+			}
 		case "hidden":
 			if err := func() error {
 				s.Hidden.Reset()
@@ -472,7 +536,7 @@ func (s *AgentDefinition) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"hidden\"")
 			}
 		case "builtin":
-			requiredBitSet[1] |= 1 << 2
+			requiredBitSet[1] |= 1 << 5
 			if err := func() error {
 				v, err := d.Bool()
 				s.Builtin = bool(v)
@@ -484,7 +548,7 @@ func (s *AgentDefinition) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"builtin\"")
 			}
 		case "scope":
-			requiredBitSet[1] |= 1 << 3
+			requiredBitSet[1] |= 1 << 6
 			if err := func() error {
 				if err := s.Scope.Decode(d); err != nil {
 					return err
@@ -494,7 +558,7 @@ func (s *AgentDefinition) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"scope\"")
 			}
 		case "source":
-			requiredBitSet[1] |= 1 << 4
+			requiredBitSet[1] |= 1 << 7
 			if err := func() error {
 				if err := s.Source.Decode(d); err != nil {
 					return err
@@ -514,7 +578,7 @@ func (s *AgentDefinition) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"path\"")
 			}
 		case "enabled":
-			requiredBitSet[1] |= 1 << 6
+			requiredBitSet[2] |= 1 << 1
 			if err := func() error {
 				v, err := d.Bool()
 				s.Enabled = bool(v)
@@ -545,9 +609,10 @@ func (s *AgentDefinition) Decode(d *jx.Decoder) error {
 	}
 	// Validate required fields.
 	var failures []validate.FieldError
-	for i, mask := range [2]uint8{
+	for i, mask := range [3]uint8{
 		0b00100111,
-		0b01011100,
+		0b11100000,
+		0b00000010,
 	} {
 		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
 			// Mask only required fields and check equality to mask using XOR.
@@ -1051,6 +1116,102 @@ func (s AgentDefinitionSource) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *AgentDefinitionSource) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode implements json.Marshaler.
+func (s AgentDefinitionToolAccess) Encode(e *jx.Encoder) {
+	e.ObjStart()
+	s.encodeFields(e)
+	e.ObjEnd()
+}
+
+// encodeFields implements json.Marshaler.
+func (s AgentDefinitionToolAccess) encodeFields(e *jx.Encoder) {
+	for k, elem := range s {
+		e.FieldStart(k)
+
+		elem.Encode(e)
+	}
+}
+
+// Decode decodes AgentDefinitionToolAccess from json.
+func (s *AgentDefinitionToolAccess) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode AgentDefinitionToolAccess to nil")
+	}
+	m := s.init()
+	if err := d.ObjBytes(func(d *jx.Decoder, k []byte) error {
+		var elem AgentDefinitionToolAccessItem
+		if err := func() error {
+			if err := elem.Decode(d); err != nil {
+				return err
+			}
+			return nil
+		}(); err != nil {
+			return errors.Wrapf(err, "decode field %q", k)
+		}
+		m[string(k)] = elem
+		return nil
+	}); err != nil {
+		return errors.Wrap(err, "decode AgentDefinitionToolAccess")
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s AgentDefinitionToolAccess) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *AgentDefinitionToolAccess) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes AgentDefinitionToolAccessItem as json.
+func (s AgentDefinitionToolAccessItem) Encode(e *jx.Encoder) {
+	e.Str(string(s))
+}
+
+// Decode decodes AgentDefinitionToolAccessItem from json.
+func (s *AgentDefinitionToolAccessItem) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode AgentDefinitionToolAccessItem to nil")
+	}
+	v, err := d.StrBytes()
+	if err != nil {
+		return err
+	}
+	// Try to use constant string.
+	switch AgentDefinitionToolAccessItem(v) {
+	case AgentDefinitionToolAccessItemAllow:
+		*s = AgentDefinitionToolAccessItemAllow
+	case AgentDefinitionToolAccessItemAsk:
+		*s = AgentDefinitionToolAccessItemAsk
+	case AgentDefinitionToolAccessItemPartial:
+		*s = AgentDefinitionToolAccessItemPartial
+	default:
+		*s = AgentDefinitionToolAccessItem(v)
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s AgentDefinitionToolAccessItem) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *AgentDefinitionToolAccessItem) UnmarshalJSON(data []byte) error {
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -19283,6 +19444,47 @@ func (s OptAgentDefinitionMode) MarshalJSON() ([]byte, error) {
 func (s *OptAgentDefinitionMode) UnmarshalJSON(data []byte) error {
 	if string(data) == "null" {
 		*s = OptAgentDefinitionMode{}
+		return nil
+	}
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes AgentDefinitionToolAccess as json.
+func (o OptAgentDefinitionToolAccess) Encode(e *jx.Encoder) {
+	if !o.Set {
+		return
+	}
+	o.Value.Encode(e)
+}
+
+// Decode decodes AgentDefinitionToolAccess from json.
+func (o *OptAgentDefinitionToolAccess) Decode(d *jx.Decoder) error {
+	if o == nil {
+		return errors.New("invalid: unable to decode OptAgentDefinitionToolAccess to nil")
+	}
+	o.Set = true
+	o.Value = make(AgentDefinitionToolAccess)
+	if err := o.Value.Decode(d); err != nil {
+		return err
+	}
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s OptAgentDefinitionToolAccess) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *OptAgentDefinitionToolAccess) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptAgentDefinitionToolAccess{}
 		return nil
 	}
 	d := jx.DecodeBytes(data)

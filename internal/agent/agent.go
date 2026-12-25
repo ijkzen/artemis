@@ -96,6 +96,9 @@ type Options struct {
 	// MaxSubagentDepth bounds child-session nesting. Zero uses
 	// DefaultMaxSubagentDepth.
 	MaxSubagentDepth int64
+	// PlanDir is the plan directory the built-in plan profile may write plan
+	// files into. Empty uses definition.PlanDirectory("").
+	PlanDir string
 	// MaxSubagentFanOut bounds active child sessions per parent. Zero uses
 	// DefaultMaxSubagentFanOut.
 	MaxSubagentFanOut int
@@ -273,6 +276,9 @@ func (o Options) withDefaults() Options {
 	}
 	if o.MaxSubagentDepth <= 0 {
 		o.MaxSubagentDepth = DefaultMaxSubagentDepth
+	}
+	if o.PlanDir == "" {
+		o.PlanDir = definition.PlanDirectory("")
 	}
 	if o.MaxSubagentFanOut <= 0 {
 		o.MaxSubagentFanOut = DefaultMaxSubagentFanOut

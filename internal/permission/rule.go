@@ -159,8 +159,7 @@ func wildcard(pattern, value string) bool {
 // DefaultRules is the built-in base layer, aligned with OpenCode V2's default
 // agent: everything is allowed, external directories ask, and credential-
 // bearing files ask. Shell commands run without an ask; unanalyzable commands
-// still force a required ask from the scanner, and the plan profile keeps its
-// own shell ask.
+// still force a required ask from the scanner.
 func DefaultRules() []Rule {
 	rules := []Rule{
 		{Action: ActionAll, Resource: "*", Effect: Allow, Layer: LayerBase},

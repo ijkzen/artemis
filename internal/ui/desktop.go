@@ -596,9 +596,12 @@ type Desktop struct {
 	// override row ("row:<workspace>/<id>") and for the form ("form"). UI-thread
 	// only, like agentRowMenus.
 	agentModelPickers map[string]*agentModelPickerUI
-	agentDeleteOpen   bool
-	agentDeleteID     string
-	agentDeleteBusy   bool
+	// agentToolsOpen holds stable *bool open pointers per usage group and
+	// agent ID for CollapsibleBase's animated tool-list disclosures.
+	agentToolsOpen  map[string]*bool
+	agentDeleteOpen bool
+	agentDeleteID   string
+	agentDeleteBusy bool
 
 	// The Commands page's resolved definitions, fetched once per workspace,
 	// and its form and dialogs, owned by the UI thread like the agents'.

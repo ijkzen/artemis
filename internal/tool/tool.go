@@ -644,12 +644,16 @@ func failureOf(err error, logger *slog.Logger) *Failure {
 // OpenCode V2, a bare user reject (Permission.DeclinedError) interrupts the
 // step, while a reject with feedback (Permission.CorrectedError) and rule or
 // policy blocks (Permission.BlockedError) remain model-facing failures.
+// RuleBlockedMessage is the model-facing text for a permission rule block
+// (Permission.BlockedError counterpart), distinct from hook or policy blocks.
+const RuleBlockedMessage = "Blocked by a permission rule"
+
 func authorizationFailure(err error) *Failure {
 	switch {
 	case errors.Is(err, permission.ErrPolicyDenied):
 		return newFailure("policy_denied", "Blocked by configuration policy")
 	case errors.Is(err, permission.ErrDeniedByRule):
-		return newFailure("permission_denied", "Blocked by a permission rule")
+		return newFailure("permission_denied", RuleBlockedMessage)
 	case errors.Is(err, permission.ErrCancelled):
 		return newFailure("aborted", "The tool call was cancelled.")
 	}

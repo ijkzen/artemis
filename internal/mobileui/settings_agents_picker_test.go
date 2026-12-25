@@ -122,7 +122,7 @@ func TestMobileAgentRowPairSheetAndTouchTarget(t *testing.T) {
 	// Touch trigger must exist and meet A11Y-03's 44pt floor.
 	triggerH := float32(0)
 	for _, info := range tt.AccessAll() {
-		if info.Name == "Agent model for Build: Inherit default" {
+		if info.Name == "Agent model for Build (Primary agents): Inherit default" {
 			triggerH = info.Bounds.H
 		}
 	}
@@ -130,7 +130,7 @@ func TestMobileAgentRowPairSheetAndTouchTarget(t *testing.T) {
 		t.Fatalf("mobile override trigger height = %v, want >= 44", triggerH)
 	}
 
-	mobilePairClickAccess(t, tt, "Agent model for Build: Inherit default")
+	mobilePairClickAccess(t, tt, "Agent model for Build (Primary agents): Inherit default")
 	settleMobileSheet(tt)
 	foundInherit := false
 	for _, info := range tt.AccessAll() {
@@ -160,7 +160,7 @@ func TestMobileAgentInheritClearsExistingPair(t *testing.T) {
 	h := newMobileHarness(t)
 	tt := openMobilePairAgents(t, h, "openai/m-alpha", "high")
 
-	mobilePairClickAccess(t, tt, "Agent model for Build: Alpha Model · High")
+	mobilePairClickAccess(t, tt, "Agent model for Build (Primary agents): Alpha Model · High")
 	settleMobileSheet(tt)
 
 	path := "/api/v1/workspaces/" + wireWorkspace + "/agents"

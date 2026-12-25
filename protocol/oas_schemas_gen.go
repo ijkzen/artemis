@@ -108,7 +108,22 @@ type AgentDefinition struct {
 	Tools []string `json:"tools"`
 	// Tools removed regardless of the allowlist. `*` denies all.
 	DenyTools []string `json:"denyTools"`
-	Hidden    OptBool  `json:"hidden"`
+	// The exact tool names a normal (non-automation) turn of this profile advertises to the model: the
+	// workspace's tool inventory (including MCP tools) filtered by `tools`, by `denyTools` plus
+	// wholly-denied permission actions (the runtime `deniedTools` derivation), and by the non-automation
+	// `CronPauseSelf` rule — the same filter the agent runtime applies to its request tools. The server
+	// always sends it (possibly `[]`).
+	EffectiveTools []string `json:"effectiveTools"`
+	// True when `effectiveTools` covers the workspace's entire non-automation tool inventory (nothing
+	// removed by `tools`, deny lists, or wholly-denied actions). Lets clients label the profile "all
+	// tools" even when workspace MCP tools widen that inventory.
+	AllTools OptBool `json:"allTools"`
+	// Per-tool access summary from the profile's permission evaluator for built-in tools whose permission
+	// action maps directly: `allow` (general calls allowed), `ask` (general calls ask), or `partial`
+	// (general resource denied while narrower resource rules allow, such as Plan's `edit` tools allowed
+	// only in the plan directory). Non-mapped tools (e.g. MCP tools) are omitted.
+	ToolAccess OptAgentDefinitionToolAccess `json:"toolAccess"`
+	Hidden     OptBool                      `json:"hidden"`
 	// True for the server's built-in profiles.
 	Builtin bool `json:"builtin"`
 	// The profile's config authority.
@@ -165,6 +180,21 @@ func (s *AgentDefinition) GetTools() []string {
 // GetDenyTools returns the value of DenyTools.
 func (s *AgentDefinition) GetDenyTools() []string {
 	return s.DenyTools
+}
+
+// GetEffectiveTools returns the value of EffectiveTools.
+func (s *AgentDefinition) GetEffectiveTools() []string {
+	return s.EffectiveTools
+}
+
+// GetAllTools returns the value of AllTools.
+func (s *AgentDefinition) GetAllTools() OptBool {
+	return s.AllTools
+}
+
+// GetToolAccess returns the value of ToolAccess.
+func (s *AgentDefinition) GetToolAccess() OptAgentDefinitionToolAccess {
+	return s.ToolAccess
 }
 
 // GetHidden returns the value of Hidden.
@@ -245,6 +275,21 @@ func (s *AgentDefinition) SetTools(val []string) {
 // SetDenyTools sets the value of DenyTools.
 func (s *AgentDefinition) SetDenyTools(val []string) {
 	s.DenyTools = val
+}
+
+// SetEffectiveTools sets the value of EffectiveTools.
+func (s *AgentDefinition) SetEffectiveTools(val []string) {
+	s.EffectiveTools = val
+}
+
+// SetAllTools sets the value of AllTools.
+func (s *AgentDefinition) SetAllTools(val OptBool) {
+	s.AllTools = val
+}
+
+// SetToolAccess sets the value of ToolAccess.
+func (s *AgentDefinition) SetToolAccess(val OptAgentDefinitionToolAccess) {
+	s.ToolAccess = val
 }
 
 // SetHidden sets the value of Hidden.
@@ -506,6 +551,69 @@ func (s *AgentDefinitionSource) UnmarshalText(data []byte) error {
 		return nil
 	case AgentDefinitionSourceConfig:
 		*s = AgentDefinitionSourceConfig
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Per-tool access summary from the profile's permission evaluator for built-in tools whose permission
+// action maps directly: `allow` (general calls allowed), `ask` (general calls ask), or `partial`
+// (general resource denied while narrower resource rules allow, such as Plan's `edit` tools allowed
+// only in the plan directory). Non-mapped tools (e.g. MCP tools) are omitted.
+type AgentDefinitionToolAccess map[string]AgentDefinitionToolAccessItem
+
+func (s *AgentDefinitionToolAccess) init() AgentDefinitionToolAccess {
+	m := *s
+	if m == nil {
+		m = map[string]AgentDefinitionToolAccessItem{}
+		*s = m
+	}
+	return m
+}
+
+type AgentDefinitionToolAccessItem string
+
+const (
+	AgentDefinitionToolAccessItemAllow   AgentDefinitionToolAccessItem = "allow"
+	AgentDefinitionToolAccessItemAsk     AgentDefinitionToolAccessItem = "ask"
+	AgentDefinitionToolAccessItemPartial AgentDefinitionToolAccessItem = "partial"
+)
+
+// AllValues returns all AgentDefinitionToolAccessItem values.
+func (AgentDefinitionToolAccessItem) AllValues() []AgentDefinitionToolAccessItem {
+	return []AgentDefinitionToolAccessItem{
+		AgentDefinitionToolAccessItemAllow,
+		AgentDefinitionToolAccessItemAsk,
+		AgentDefinitionToolAccessItemPartial,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s AgentDefinitionToolAccessItem) MarshalText() ([]byte, error) {
+	switch s {
+	case AgentDefinitionToolAccessItemAllow:
+		return []byte(s), nil
+	case AgentDefinitionToolAccessItemAsk:
+		return []byte(s), nil
+	case AgentDefinitionToolAccessItemPartial:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *AgentDefinitionToolAccessItem) UnmarshalText(data []byte) error {
+	switch AgentDefinitionToolAccessItem(data) {
+	case AgentDefinitionToolAccessItemAllow:
+		*s = AgentDefinitionToolAccessItemAllow
+		return nil
+	case AgentDefinitionToolAccessItemAsk:
+		*s = AgentDefinitionToolAccessItemAsk
+		return nil
+	case AgentDefinitionToolAccessItemPartial:
+		*s = AgentDefinitionToolAccessItemPartial
 		return nil
 	default:
 		return errors.Errorf("invalid value: %q", data)
@@ -9572,6 +9680,52 @@ func (o OptAgentDefinitionMode) Get() (v AgentDefinitionMode, ok bool) {
 
 // Or returns value if set, or given parameter if does not.
 func (o OptAgentDefinitionMode) Or(d AgentDefinitionMode) AgentDefinitionMode {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptAgentDefinitionToolAccess returns new OptAgentDefinitionToolAccess with value set to v.
+func NewOptAgentDefinitionToolAccess(v AgentDefinitionToolAccess) OptAgentDefinitionToolAccess {
+	return OptAgentDefinitionToolAccess{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptAgentDefinitionToolAccess is optional AgentDefinitionToolAccess.
+type OptAgentDefinitionToolAccess struct {
+	Value AgentDefinitionToolAccess
+	Set   bool
+}
+
+// IsSet returns true if OptAgentDefinitionToolAccess was set.
+func (o OptAgentDefinitionToolAccess) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptAgentDefinitionToolAccess) Reset() {
+	var v AgentDefinitionToolAccess
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptAgentDefinitionToolAccess) SetTo(v AgentDefinitionToolAccess) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptAgentDefinitionToolAccess) Get() (v AgentDefinitionToolAccess, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptAgentDefinitionToolAccess) Or(d AgentDefinitionToolAccess) AgentDefinitionToolAccess {
 	if v, ok := o.Get(); ok {
 		return v
 	}

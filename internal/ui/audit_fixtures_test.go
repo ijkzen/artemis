@@ -99,8 +99,8 @@ func TestAuditScreenInvariantsOnEveryFixture(t *testing.T) {
 			auditSettle(tt, auditMotionPrefs)
 			return tt
 		}},
-		{name: "settings agents", w: 840, h: 1000, open: func(t *testing.T) *ui.Tester {
-			tt := openAgentsSettings(t, newDesktopHarness(t))
+		{name: "settings agents", w: 840, h: 2200, open: func(t *testing.T) *ui.Tester {
+			tt := openAgentsSettingsSize(t, newDesktopHarness(t), 840, 2200)
 			auditSettle(tt, auditMotionPrefs)
 			return tt
 		}},

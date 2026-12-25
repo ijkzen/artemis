@@ -769,7 +769,7 @@ func TestShellSettingsConfigAppliesTheAllowlist(t *testing.T) {
 
 	// The Agents page reads its own resolved listing, not the config values.
 	fake.setRoute("GET", "/api/v1/workspaces/"+wireWorkspace+"/agents", 200,
-		`{"items":[{"id":"build","name":"Build","description":"The default coding agent with every tool.","prompt":"You are Artemis.","builtin":true,"scope":"global","source":"builtin","enabled":true}]}`)
+		`{"items":[{"id":"build","name":"Build","mode":"primary","description":"The default coding agent with every tool.","prompt":"You are Artemis.","builtin":true,"scope":"global","source":"builtin","enabled":true,"effectiveTools":["read"],"allTools":true,"toolAccess":{"read":"allow"}}]}`)
 	if err := tt.Click("Agents"); err != nil {
 		t.Fatalf("the Agents category is not clickable: %v", err)
 	}

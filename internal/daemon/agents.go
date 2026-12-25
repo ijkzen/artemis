@@ -16,8 +16,10 @@ import (
 	"sort"
 	"strings"
 
+	agentruntime "github.com/ijkzen/artemis/internal/agent"
 	"github.com/ijkzen/artemis/internal/apierr"
 	"github.com/ijkzen/artemis/internal/config"
+	"github.com/ijkzen/artemis/internal/contextsnapshot"
 	"github.com/ijkzen/artemis/internal/definition"
 	"github.com/ijkzen/artemis/protocol"
 )
@@ -70,14 +72,19 @@ func (h *Handler) ListAgentDefinitions(ctx context.Context, params protocol.List
 	if err != nil {
 		return nil, notFound(err, "workspace_not_found", "workspace not found")
 	}
-	return &protocol.AgentDefinitionList{Items: h.agentViews(workspace.Root)}, nil
+	return &protocol.AgentDefinitionList{Items: h.agentViews(workspace.ID, workspace.Root)}, nil
 }
 
 // agentViews resolves the workspace's agent profiles for the settings page.
 // Hidden maintenance profiles are never listed.
-func (h *Handler) agentViews(root string) []protocol.AgentDefinition {
+func (h *Handler) agentViews(workspaceID, root string) []protocol.AgentDefinition {
 	resolved := h.resolveConfig(root)
+	home := ""
+	if h.contexts != nil {
+		home = h.contexts.HomeDir()
+	}
 	set := definition.LoadAgents(definition.Options{
+		Home:        home,
 		Root:        root,
 		Settings:    resolved.Settings,
 		Definitions: resolved.Settings.Definitions,
@@ -95,7 +102,9 @@ func (h *Handler) agentViews(root string) []protocol.AgentDefinition {
 	listed := make(map[string]bool, len(ids))
 	for _, id := range ids {
 		listed[id] = true
-		items = append(items, toAgentDefinition(set.Agents[id], !disabled[id]))
+		agent := set.Agents[id]
+		items = append(items, h.withAgentTools(workspaceID, resolved.Settings, agent,
+			toAgentDefinition(agent, !disabled[id])))
 	}
 	// The disabled definitions the merge dropped are loaded directly, so the
 	// page keeps seeing the entry the disabled list removed.
@@ -108,7 +117,8 @@ func (h *Handler) agentViews(root string) []protocol.AgentDefinition {
 			continue
 		}
 		listed[def.ID] = true
-		items = append(items, toAgentDefinition(agent, false))
+		items = append(items, h.withAgentTools(workspaceID, resolved.Settings, agent,
+			toAgentDefinition(agent, false)))
 	}
 	return items
 }
@@ -145,7 +155,8 @@ func toAgentDefinition(agent definition.Agent, enabled bool) protocol.AgentDefin
 		item.Mode = protocol.NewOptAgentDefinitionMode(protocol.AgentDefinitionMode(agent.Mode))
 	}
 	if agent.Tools != nil {
-		item.Tools = append([]string(nil), agent.Tools...)
+		// Preserve a non-nil empty allowlist as [] rather than nil (absent).
+		item.Tools = append([]string{}, agent.Tools...)
 	}
 	if len(agent.DenyTools) > 0 {
 		item.DenyTools = append([]string(nil), agent.DenyTools...)
@@ -162,6 +173,35 @@ func toAgentDefinition(agent definition.Agent, enabled bool) protocol.AgentDefin
 		item.Source = protocol.AgentDefinitionSourceConfig
 	}
 	return item
+}
+
+// withAgentTools attaches the exact non-automation advertised tool names and
+// per-tool access summary that the runtime's own filter and permission
+// evaluator produce for this profile, so settings display equals runtime.
+func (h *Handler) withAgentTools(workspaceID string, settings config.Settings, agent definition.Agent, item protocol.AgentDefinition) protocol.AgentDefinition {
+	denyTools, evaluator := contextsnapshot.ToolProfileFilter(settings, agent)
+	names := h.advertisedToolNames(workspaceID, agent.Tools, denyTools)
+	if names == nil {
+		names = []string{}
+	}
+	allNames := h.advertisedToolNames(workspaceID, nil, nil)
+	item.EffectiveTools = names
+	item.AllTools = protocol.NewOptBool(len(allNames) > 0 && len(names) == len(allNames))
+	access := make(protocol.AgentDefinitionToolAccess, len(names))
+	for _, name := range names {
+		if action, ok := contextsnapshot.ToolPermissionAction(name); ok {
+			access[name] = protocol.AgentDefinitionToolAccessItem(evaluator.AccessSummary(action))
+		}
+	}
+	item.ToolAccess = protocol.NewOptAgentDefinitionToolAccess(access)
+	return item
+}
+
+func (h *Handler) advertisedToolNames(workspaceID string, allow, deny []string) []string {
+	if h.runtime != nil {
+		return h.runtime.AdvertisedToolNames(workspaceID, allow, deny)
+	}
+	return agentruntime.StaticBuiltinToolNames(allow, deny)
 }
 
 // CreateAgentDefinition implements POST /api/v1/workspaces/{id}/agents. It
@@ -195,7 +235,9 @@ func (h *Handler) CreateAgentDefinition(ctx context.Context, req *protocol.Agent
 	}
 	id := strings.ToLower(spec.Name)
 	h.security("agent.created", "agent", id, "workspace", workspace.ID)
-	item := agentDefinitionItem(spec, id, target, !disabledSet(resolved)[id])
+	profile := agentSpecProfile(spec, id, target)
+	item := h.withAgentTools(workspace.ID, resolved.Settings, profile,
+		toAgentDefinition(profile, !disabledSet(resolved)[id]))
 	return &item, nil
 }
 
@@ -268,7 +310,9 @@ func (h *Handler) UpdateAgentDefinition(ctx context.Context, req *protocol.Agent
 		}
 	}
 	h.security("agent.updated", "agent", newID, "workspace", workspace.ID)
-	item := agentDefinitionItem(spec, newID, target, !disabledSet(resolved)[newID])
+	profile := agentSpecProfile(spec, newID, target)
+	item := h.withAgentTools(workspace.ID, resolved.Settings, profile,
+		toAgentDefinition(profile, !disabledSet(resolved)[newID]))
 	return &item, nil
 }
 
@@ -363,7 +407,8 @@ func (h *Handler) PatchAgentDefinition(ctx context.Context, req *protocol.AgentD
 		}
 		agent = definition.AgentFromConfig(inline)
 	}
-	item := toAgentDefinition(agent, !disabled[id])
+	item := h.withAgentTools(workspace.ID, resolved.Settings, agent,
+		toAgentDefinition(agent, !disabled[id]))
 	return &item, nil
 }
 
@@ -578,14 +623,14 @@ func (h *Handler) renderAgent(spec definition.AgentFileSpec, resolved *config.Re
 	return markdown, target, nil
 }
 
-// agentDefinitionItem maps a write request's spec onto the wire, as the
-// profile the file now carries.
-func agentDefinitionItem(spec definition.AgentFileSpec, id, path string, enabled bool) protocol.AgentDefinition {
+// agentSpecProfile maps a write request's spec onto the profile the file now
+// carries.
+func agentSpecProfile(spec definition.AgentFileSpec, id, path string) definition.Agent {
 	mode := strings.ToLower(strings.TrimSpace(spec.Mode))
 	if mode == "" {
 		mode = definition.ModeAll
 	}
-	agent := definition.Agent{
+	return definition.Agent{
 		ID:           id,
 		Name:         spec.Name,
 		Description:  spec.Description,
@@ -600,5 +645,4 @@ func agentDefinitionItem(spec definition.AgentFileSpec, id, path string, enabled
 		Path:         path,
 		Scope:        config.ScopeGlobal,
 	}
-	return toAgentDefinition(agent, enabled)
 }

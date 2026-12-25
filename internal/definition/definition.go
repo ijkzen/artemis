@@ -10,6 +10,7 @@ package definition
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -154,7 +155,7 @@ func Load(ctx context.Context, opts Options) *Set {
 		Commands: map[string]Command{},
 		Skills:   map[string]Skill{},
 	}
-	for id, agent := range builtinAgents() {
+	for id, agent := range builtinAgentsWithHome(opts.Home) {
 		set.Agents[id] = agent
 	}
 	for _, def := range opts.Definitions {
@@ -339,76 +340,146 @@ func mergeAgent(base, override Agent) Agent {
 	return merged
 }
 
+// PlanDirectory returns the directory the built-in plan profile may write
+// plan files into: `<Home>/.artemis/plan`, mirroring OpenCode V2's
+// `<home>/.opencode/plan` location under Artemis's own folder. Home's
+// symlinks are resolved when it exists so rule patterns match the canonical
+// paths pathjail produces (macOS `/var` → `/private/var`). Empty home uses the
+// OS user home.
+func PlanDirectory(home string) string {
+	if strings.TrimSpace(home) == "" {
+		home, _ = os.UserHomeDir()
+	}
+	if resolved, err := filepath.EvalSymlinks(home); err == nil && resolved != "" {
+		home = resolved
+	}
+	return filepath.Join(home, ".artemis", "plan")
+}
+
 // builtinAgents returns the server's built-in profiles. Hidden maintenance
 // agents have no tools and deny every action.
 func builtinAgents() map[string]Agent {
+	return builtinAgentsWithHome("")
+}
+
+// explorePrompt is OpenCode V2's PROMPT_EXPLORE verbatim.
+const explorePrompt = `You are a file search specialist. You excel at thoroughly navigating and exploring codebases.
+
+Your strengths:
+- Rapidly finding files using glob patterns
+- Searching code and text with powerful regex patterns
+- Reading and analyzing file contents
+
+Guidelines:
+- Use Glob for broad file pattern matching
+- Use Grep for searching file contents with regex
+- Use Read when you know the specific file path you need to read
+- Adapt your search approach based on the thoroughness level specified by the caller
+- Return file paths as absolute paths in your final response
+- For clear communication, avoid using emojis
+- Do not create any files, or run bash commands that modify the user's system state in any way
+
+Complete the user's search request efficiently and report your findings clearly.`
+
+// planPrompt carries OpenCode V2's Plan mode enter-reminder instruction body
+// with the Artemis plan directory substituted. Artemis pins AgentPrompt in
+// the per-turn system prefix, so the instruction tracks the active profile
+// every turn without transcript enter/leave messages.
+func planPrompt(planDir string) string {
+	return `You are in Plan mode. Discuss the plan with the user directly in the conversation. Do not create or update plan files unless the user explicitly asks you to; when they do, write them only in:
+` + filepath.ToSlash(planDir) + `
+
+Do not modify any other files or ask a subagent to do so.
+
+You remain in Plan mode until the user switches agents. If the user asks you to implement changes, do not do so. Tell them they need to switch agents.`
+}
+
+// builtinAgentsWithHome builds the built-in profiles aligned with OpenCode V2
+// (plugin/agent.ts and plugin/plan.ts). Permissions use the agent layer so they
+// follow the base `* * allow` rules; tools hidden from requests are derived by
+// contextsnapshot from WhollyDenied plus Tools/DenyTools.
+func builtinAgentsWithHome(home string) map[string]Agent {
 	hiddenRules := []permission.Rule{{
 		Action: permission.ActionAll, Resource: "*", Effect: permission.Deny, Layer: permission.LayerAgent,
 	}}
-	readOnlyRules := []permission.Rule{
-		{Action: permission.ActionEdit, Resource: "*", Effect: permission.Deny, Layer: permission.LayerAgent},
-		{Action: permission.ActionShell, Resource: "*", Effect: permission.Deny, Layer: permission.LayerAgent},
-		{Action: permission.ActionAutomationCreate, Resource: "*", Effect: permission.Deny, Layer: permission.LayerAgent},
-		{Action: permission.ActionAutomationUpdate, Resource: "*", Effect: permission.Deny, Layer: permission.LayerAgent},
-		{Action: permission.ActionAutomationDelete, Resource: "*", Effect: permission.Deny, Layer: permission.LayerAgent},
-	}
-	for _, rule := range permission.ReadOnlyShellRules() {
-		rule.Layer = permission.LayerAgent
-		readOnlyRules = append(readOnlyRules, rule)
-	}
-	exploreRules := append([]permission.Rule(nil), readOnlyRules...)
+	planDir := PlanDirectory(home)
+	planGlob := filepath.ToSlash(planDir) + "/*"
+	// V2 plan.ts pushes question allow, edit * deny, then narrower allows for
+	// the plan directory: edit tools stay advertised, only plan-dir writes pass.
 	planRules := []permission.Rule{
+		{Action: permission.ActionQuestion, Resource: "*", Effect: permission.Allow, Layer: permission.LayerAgent},
 		{Action: permission.ActionEdit, Resource: "*", Effect: permission.Deny, Layer: permission.LayerAgent},
-		// The base layer allows shell like OpenCode V2; plan keeps an explicit
-		// ask because its job is to inspect and propose, not to execute.
-		{Action: permission.ActionShell, Resource: "*", Effect: permission.Ask, Layer: permission.LayerAgent},
-		{Action: permission.ActionAutomationCreate, Resource: "*", Effect: permission.Deny, Layer: permission.LayerAgent},
-		{Action: permission.ActionAutomationUpdate, Resource: "*", Effect: permission.Deny, Layer: permission.LayerAgent},
-		{Action: permission.ActionAutomationDelete, Resource: "*", Effect: permission.Deny, Layer: permission.LayerAgent},
+		{Action: permission.ActionEdit, Resource: planGlob, Effect: permission.Allow, Layer: permission.LayerAgent},
+		{Action: permission.ActionExternalDirectory, Resource: planGlob, Effect: permission.Allow, Layer: permission.LayerAgent},
+	}
+	// V2 agent.ts explore: blanket deny first, then explicit read/search
+	// allows, then env asks re-asserted at agent layer (after `read * allow`),
+	// then subagent deny and external_directory ask.
+	exploreRules := []permission.Rule{
+		{Action: permission.ActionAll, Resource: "*", Effect: permission.Deny, Layer: permission.LayerAgent},
+		{Action: permission.ActionGrep, Resource: "*", Effect: permission.Allow, Layer: permission.LayerAgent},
+		{Action: permission.ActionGlob, Resource: "*", Effect: permission.Allow, Layer: permission.LayerAgent},
+		{Action: "webfetch", Resource: "*", Effect: permission.Allow, Layer: permission.LayerAgent},
+		{Action: "websearch", Resource: "*", Effect: permission.Allow, Layer: permission.LayerAgent},
+		{Action: permission.ActionRead, Resource: "*", Effect: permission.Allow, Layer: permission.LayerAgent},
+		{Action: permission.ActionRead, Resource: "*.env", Effect: permission.Ask, Layer: permission.LayerAgent},
+		{Action: permission.ActionRead, Resource: "*.env.*", Effect: permission.Ask, Layer: permission.LayerAgent},
+		{Action: permission.ActionRead, Resource: "*.env.example", Effect: permission.Allow, Layer: permission.LayerAgent},
+		{Action: permission.ActionSubagent, Resource: "*", Effect: permission.Deny, Layer: permission.LayerAgent},
+		{Action: permission.ActionExternalDirectory, Resource: "*", Effect: permission.Ask, Layer: permission.LayerAgent},
+	}
+	// V2 general: no nested subagents and no user questions.
+	generalRules := []permission.Rule{
+		{Action: permission.ActionQuestion, Resource: "*", Effect: permission.Deny, Layer: permission.LayerAgent},
+		{Action: permission.ActionSubagent, Resource: "*", Effect: permission.Deny, Layer: permission.LayerAgent},
 	}
 	return map[string]Agent{
 		"build": {
 			ID:          "build",
 			Name:        "Build",
-			Description: "The default coding agent with every tool.",
+			Description: "The default agent. Executes tools based on configured permissions.",
 			Mode:        ModePrimary,
 			Builtin:     true,
 			Scope:       config.ScopeGlobal,
 			AllowSkills: true,
-			Prompt:      "You are Artemis, a coding agent. Work in the session directory, inspect before changing, and explain what you did. Use the todo tool for multi-step work.",
+			Rules: []permission.Rule{
+				{Action: permission.ActionQuestion, Resource: "*", Effect: permission.Allow, Layer: permission.LayerAgent},
+			},
+			Prompt: "You are Artemis, a coding agent. Work in the session directory, inspect before changing, and explain what you did. Use the todo tool for multi-step work.",
 		},
 		"plan": {
 			ID:          "plan",
 			Name:        "Plan",
-			Description: "Read-only planning: inspect the workspace and propose a plan.",
+			Description: "Read-only agent for exploring the codebase and planning work before implementation.",
 			Mode:        ModePrimary,
 			Builtin:     true,
 			Scope:       config.ScopeGlobal,
 			AllowSkills: true,
 			Rules:       planRules,
-			Prompt:      "You are in plan mode. Inspect the workspace and propose a concrete, ordered plan. Do not modify files; ask before any command that changes state.",
+			Prompt:      planPrompt(planDir),
 		},
 		"general": {
 			ID:          "general",
 			Name:        "General",
-			Description: "A subagent with every tool except spawning another subagent.",
+			Description: "General-purpose agent for researching complex questions and executing multi-step tasks. Use this agent to execute multiple units of work in parallel.",
 			Mode:        ModeSubagent,
 			Builtin:     true,
 			Scope:       config.ScopeGlobal,
 			AllowSkills: true,
-			DenyTools:   []string{"subagent"},
+			Rules:       generalRules,
 			Prompt:      "You are a focused subagent. Complete the task in the prompt using the available tools, then report the concrete result.",
 		},
 		"explore": {
 			ID:          "explore",
 			Name:        "Explore",
-			Description: "A read-only subagent for searching and reading a workspace.",
+			Description: `Fast agent specialized for exploring codebases. Use this when you need to quickly find files by patterns (eg. "src/components/**/*.tsx"), search code for keywords (eg. "API endpoints"), or answer questions about the codebase (eg. "how do API endpoints work?"). When calling this agent, specify the desired thoroughness level: "quick" for basic searches, "medium" for moderate exploration, or "very thorough" for comprehensive analysis across multiple locations and naming conventions.`,
 			Mode:        ModeSubagent,
 			Builtin:     true,
 			Scope:       config.ScopeGlobal,
 			AllowSkills: true,
+			Tools:       []string{"read", "grep", "glob", "webfetch", "websearch"},
 			Rules:       exploreRules,
-			Prompt:      "You are a read-only explore agent. Search and read the workspace, then report the files and facts that answer the task. Never modify a file.",
+			Prompt:      explorePrompt,
 		},
 		"compaction": {
 			ID:        "compaction",

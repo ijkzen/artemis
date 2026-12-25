@@ -648,6 +648,7 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 	agentOpts := opts.Agent
 	agentOpts.Logger = logger
 	agentOpts.Tools = tools
+	agentOpts.PlanDir = definition.PlanDirectory(opts.Home)
 	agentOpts.ForegroundJobs = jobsManager
 	agentOpts.Hooks = hooks
 	if agentOpts.Provider == nil {

@@ -4,7 +4,9 @@
 
 The permission engine already follows OpenCode V2: ordered `{action, resource, effect}` rules, wildcard matching, last-match-wins across global/project/agent layers, workspace-scoped saved rules, and scanner-derived `always` patterns. Issue #10 kept one deliberate divergence — Artemis's base policy asked for `shell` and re-allowed a small read-only command list, while OpenCode V2's default agent is `* * allow`, `external_directory * ask`, and `*.env` reads ask. In practice almost every command an agent runs (`go test`, `make`, `cat`, `sed`, `head`, `git add`) fell outside that list, so nearly every call needed an approval and the gate stopped distinguishing risky actions.
 
-The base layer is now OpenCode V2's: `* * allow`, `external_directory * ask`, and the `.env*` read/edit asks. The credential-file asks (`.ssh`, `.aws`, keys, service-account files, and the rest of the built-in sensitive set) stay; they are stricter than OpenCode and are not the source of the shell noise. The read-only command list remains only as the `explore` profile's allowlist. The `plan` profile keeps an explicit `shell * ask`, so planning still cannot execute without a decision.
+The base layer is now OpenCode V2's: `* * allow`, `external_directory * ask`, and the `.env*` read/edit asks. The credential-file asks (`.ssh`, `.aws`, keys, service-account files, and the rest of the built-in sensitive set) stay; they are stricter than OpenCode and are not the source of the shell noise.
+
+**Amended 2026-12-25 (owner decision: strict OpenCode V2 built-in alignment):** the `explore` profile no longer uses the read-only shell command list — matching V2's `explore`, it is limited to search/read tools (`read`, `glob`, `grep` in Artemis's inventory) after a blanket `* * deny` and gets no `shell` tool at all. The `plan` profile no longer keeps `shell * ask` — matching V2's `plan`, `shell` follows the base allow rule and only `edit` is constrained to `<Home>/.artemis/plan/*` (denied elsewhere). The read-only shell rules helper (`permission.ReadOnlyShellRules`) is retained as a permission utility but is no longer attached to a built-in profile.
 
 ## Consequences
 

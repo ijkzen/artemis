@@ -235,3 +235,38 @@ func (e *Evaluator) WhollyDenied(action string) bool {
 	}
 	return denied
 }
+
+// AccessSummary summarizes a visible action for settings display (actions
+// already hidden by WhollyDenied are never summarized). It returns "ask" when
+// a general resource asks by default, "partial" when general resources are
+// denied while narrower resource rules allow them (such as Plan's edit tools
+// allowed only in the plan directory) or narrower deny rules carve out
+// exceptions from an allow, and "allow" otherwise.
+func (e *Evaluator) AccessSummary(action string) string {
+	starEffect := Ask
+	narrowDeny := false
+	for _, layer := range e.layers {
+		for i := range layer {
+			rule := &layer[i]
+			if !matchPattern(rule.Action, action, false) {
+				continue
+			}
+			if rule.Resource == "*" {
+				starEffect = rule.Effect
+				narrowDeny = false
+				continue
+			}
+			if starEffect == Allow && rule.Effect == Deny {
+				narrowDeny = true
+			}
+		}
+	}
+	switch {
+	case starEffect == Ask:
+		return "ask"
+	case starEffect == Deny || narrowDeny:
+		return "partial"
+	default:
+		return "allow"
+	}
+}

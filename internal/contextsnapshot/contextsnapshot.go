@@ -406,6 +406,30 @@ func deniedTools(agent definition.Agent, evaluator *permission.Evaluator) []stri
 	return denied
 }
 
+// ToolPermissionAction maps a built-in tool name to the permission action it
+// consults. The second return is false for tools outside that fixed mapping
+// (such as workspace MCP tools).
+func ToolPermissionAction(name string) (string, bool) {
+	action, ok := toolActions[name]
+	return action, ok
+}
+
+// ToolProfileFilter returns the derived deny list and permission evaluator a
+// normal turn of this profile resolves through — the exact derivation Resolve
+// applies before handing tools to the runtime's profile filter.
+func ToolProfileFilter(settings config.Settings, agent definition.Agent) ([]string, *permission.Evaluator) {
+	evaluator := evaluatorFor(settings, agent)
+	return deniedTools(agent, evaluator), evaluator
+}
+
+// HomeDir returns the resolved user home directory turn contexts use.
+func (m *Manager) HomeDir() string {
+	if m == nil {
+		return ""
+	}
+	return m.opts.Home
+}
+
 func policies(configured []config.Policy) []permission.Policy {
 	out := make([]permission.Policy, 0, len(configured))
 	for _, policy := range configured {

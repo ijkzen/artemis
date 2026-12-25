@@ -13,28 +13,32 @@ import (
 	"github.com/ijkzen/artemis/internal/clientui/icons"
 )
 
-// The Agents page: the profiles the server resolves in three groups —
-// built-ins, project files, and the user's — the create and edit views
-// replacing the listing in place, and the delete confirmation. A built-in or
-// inline profile's model and thought level override in place; only a global
-// definition file edits, toggles, or deletes.
+// The Agents page: the profiles the server resolves grouped by usage — primary
+// agents and subagents (`mode: all` in both, as in OpenCode V2) — with source
+// badges, animated expandable tool lists, and create/edit replacing the listing
+// in place. A built-in or inline profile's model and thought level override in
+// place; only a global definition file edits, toggles, or deletes.
 
 // mobileAgentView is one profile for the page.
 type mobileAgentView struct {
-	id           string
-	name         string
-	description  string
-	model        string
-	mode         string
-	thoughtLevel string
-	prompt       string
-	tools        []string
-	denyTools    []string
-	builtin      bool
-	scope        string
-	source       string
-	path         string
-	enabled      bool
+	id             string
+	name           string
+	description    string
+	model          string
+	mode           string
+	thoughtLevel   string
+	prompt         string
+	tools          []string
+	denyTools      []string
+	effectiveTools []string
+	allTools       bool
+	summarySet     bool
+	toolAccess     map[string]string
+	builtin        bool
+	scope          string
+	source         string
+	path           string
+	enabled        bool
 }
 
 // editable reports whether the profile is a global agent definition file the
@@ -52,7 +56,7 @@ func (a mobileAgentView) overrideable() bool {
 }
 
 // matches reports whether the profile answers the search query, by the same
-// fields the reference's haystack carries.
+// fields the reference's haystack carries plus the effective tool names.
 func (a mobileAgentView) matches(query string) bool {
 	normalized := strings.ToLower(strings.TrimSpace(query))
 	if normalized == "" {
@@ -61,32 +65,29 @@ func (a mobileAgentView) matches(query string) bool {
 	parts := []string{a.name, a.description, a.model, a.thoughtLevel, a.scope, a.source, a.path}
 	parts = append(parts, a.tools...)
 	parts = append(parts, a.denyTools...)
+	parts = append(parts, a.effectiveTools...)
 	return strings.Contains(strings.ToLower(strings.Join(parts, " ")), normalized)
 }
 
-// mobileAgentGroups is the page's three groups, in their fixed order.
+// mobileAgentGroups is the page's two usage groups, in their fixed order.
 type mobileAgentGroups struct {
-	builtin []mobileAgentView
-	project []mobileAgentView
-	user    []mobileAgentView
+	primary  []mobileAgentView
+	subagent []mobileAgentView
 }
 
-// groupAgents splits the listing into the three groups. The user group holds
-// the global agent files plus the inline configuration agents, both authored
-// by the user; only the files are editable.
+// groupAgents splits the listing into primary and subagent usage groups
+// filtered by the search query; `all` belongs to both groups.
 func groupAgents(items []mobileAgentView, query string) mobileAgentGroups {
 	var groups mobileAgentGroups
 	for _, agent := range items {
 		if !agent.matches(query) {
 			continue
 		}
-		switch {
-		case agent.source == "builtin":
-			groups.builtin = append(groups.builtin, agent)
-		case agent.scope == "project":
-			groups.project = append(groups.project, agent)
-		default:
-			groups.user = append(groups.user, agent)
+		if clientui.AgentInGroup(agent.mode, clientui.AgentGroupPrimary) {
+			groups.primary = append(groups.primary, agent)
+		}
+		if clientui.AgentInGroup(agent.mode, clientui.AgentGroupSubagent) {
+			groups.subagent = append(groups.subagent, agent)
 		}
 	}
 	return groups
@@ -244,17 +245,19 @@ func (m *Mobile) agentsSettingsPage(c *ui.Context) {
 					Label:   msg(c, "settings.agents.search", nil),
 					Density: clientui.DensityComfortable,
 				})
-				// An empty built-in or project group renders nothing, as the
-				// reference's sections do; the user group always does, so its
-				// empty state can offer the create action.
+				// Two usage groups (primary and subagent); `all` appears in both.
 				groups := groupAgents(list, m.agentQuery)
-				if len(groups.builtin) > 0 {
-					m.agentGroupCard(c, msg(c, "settings.agents.groupBuiltin", nil), groups.builtin, false)
+				if len(groups.primary) > 0 {
+					m.agentGroupCard(c, msg(c, "settings.agents.groupPrimary", nil),
+						msg(c, "settings.agents.groupPrimaryHint", nil), clientui.AgentGroupPrimary, groups.primary)
 				}
-				if len(groups.project) > 0 {
-					m.agentGroupCard(c, msg(c, "settings.agents.groupProject", nil), groups.project, false)
+				if len(groups.subagent) > 0 {
+					m.agentGroupCard(c, msg(c, "settings.agents.groupSubagent", nil),
+						msg(c, "settings.agents.groupSubagentHint", nil), clientui.AgentGroupSubagent, groups.subagent)
 				}
-				m.agentGroupCard(c, msg(c, "settings.agents.groupUser", nil), groups.user, true)
+				if len(groups.primary) == 0 && len(groups.subagent) == 0 {
+					ui.Text(c, msg(c, "settings.agents.noMatches", nil)).FontSize(13).TextColor(t.TextMuted)
+				}
 			})
 		})
 	})
@@ -263,47 +266,34 @@ func (m *Mobile) agentsSettingsPage(c *ui.Context) {
 	}
 }
 
-// agentGroupCard renders one group's titled card. The user group's empty
-// state is the dashed centered box; the create and refresh actions ride the
-// page's top bar.
-func (m *Mobile) agentGroupCard(c *ui.Context, title string, items []mobileAgentView, user bool) {
+// agentGroupCard renders one usage group's titled card with its usage hint.
+// Create and refresh actions ride the page's top bar.
+func (m *Mobile) agentGroupCard(c *ui.Context, title, hint, groupID string, items []mobileAgentView) {
 	t := c.Theme()
-	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(clientui.Space8).Children(func() {
-		ui.Text(c, title).FontWeight(600).FontSize(13).TextColor(t.TextMuted)
-		ui.Text(c, msg(c, "settings.agents.itemsCount", map[string]any{"count": len(items)})).
-			FontSize(13).TextColor(t.TextMuted)
+	ui.Column(c).FillWidth().Gap(4).Children(func() {
+		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(clientui.Space8).Children(func() {
+			ui.Text(c, title).FontWeight(600).FontSize(13).TextColor(t.TextMuted)
+			ui.Text(c, msg(c, "settings.agents.itemsCount", map[string]any{"count": len(items)})).
+				FontSize(13).TextColor(t.TextMuted)
+		})
+		ui.Text(c, hint).FontSize(12).TextColor(t.TextMuted)
 	})
 	if len(items) == 0 {
-		// The reference's empty state: a dashed bordered box, centered
-		// title, description, and create action.
-		empty := ui.Column(c.Key("agents-empty")).FillWidth().Radius(clientui.SettingsCardRadius).
-			BorderWidth(1).BorderColor(t.Border).BorderStyle(ui.BorderDashed).
-			Padding(24, 16).AlignItems(ui.Center).Gap(8)
-		empty.Children(func() {
-			ui.Text(c, msg(c, "settings.agents.emptyUser", nil)).FontSize(14).
-				TextColor(t.TextMuted)
-			if strings.TrimSpace(m.agentQuery) == "" {
-				if ui.Button(c, msg(c, "settings.agents.create", nil)).Height(44).Padding(0, 12).Clicked() {
-					m.openAgentForm("")
-				}
-			}
-		})
 		return
 	}
 	clientui.SettingsListCard(c, func() {
 		for i, agent := range items {
 			agent := agent
 			clientui.SettingsListRow(c, clientui.SettingsListRowOptions{TopDivider: i > 0}, func() {
-				m.agentRow(c, agent)
+				m.agentRow(c, groupID, title, agent)
 			})
 		}
 	})
 }
 
-// agentRow renders one profile: the name with its actions, the badges, the
-// description, and, for an overrideable profile, the model and thought-level
-// override selects stacked under the text.
-func (m *Mobile) agentRow(c *ui.Context, agent mobileAgentView) {
+// agentRow renders one profile with touch-sized controls and an animated
+// expandable tool list behind the tools count badge.
+func (m *Mobile) agentRow(c *ui.Context, groupID, groupTitle string, agent mobileAgentView) {
 	t := c.Theme()
 	server, _, ok := m.activeServer()
 	workspace, hasWorkspace := "", false
@@ -311,10 +301,15 @@ func (m *Mobile) agentRow(c *ui.Context, agent mobileAgentView) {
 		workspace, hasWorkspace = m.settingsWorkspace(server)
 	}
 	editable := agent.editable() && ok && hasWorkspace
-	enableLabel := msg(c, "settings.agents.enable", nil)
-	editLabel := msg(c, "settings.agents.edit", nil)
-	deleteLabel := msg(c, "common.delete", nil)
-	ui.Column(c).FillWidth().Gap(4).Children(func() {
+	enableLabel := msg(c, "settings.agents.rowEnable", map[string]any{"agent": agent.name, "group": groupTitle})
+	editLabel := msg(c, "settings.agents.rowEdit", map[string]any{"agent": agent.name, "group": groupTitle})
+	deleteLabel := msg(c, "settings.agents.rowDelete", map[string]any{"agent": agent.name, "group": groupTitle})
+	summaryLabel := m.agentToolsLabel(c, agent)
+	toolsToggleLabel := msg(c, "settings.agents.rowToolsToggle", map[string]any{
+		"agent": agent.name, "group": groupTitle, "summary": summaryLabel,
+	})
+	var tools ui.CollapsibleParts
+	ui.Column(c.Key("agent-row-" + groupID + "-" + agent.id)).FillWidth().Gap(4).Children(func() {
 		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, agent.name).Grow(1).FontSize(15)
 			if editable {
@@ -323,11 +318,11 @@ func (m *Mobile) agentRow(c *ui.Context, agent mobileAgentView) {
 				if sw.Changed() {
 					m.setAgentEnabled(workspace, agent, enabled)
 				}
-				if clientui.QuietIcon(c, "agent-edit-"+agent.id, editLabel, editLabel, icons.Pencil,
+				if clientui.QuietIcon(c, "agent-edit-"+groupID+"-"+agent.id, editLabel, editLabel, icons.Pencil,
 					clientui.QuietIconOptions{Density: clientui.DensityComfortable}).Clicked() {
 					m.openAgentForm(agent.id)
 				}
-				if clientui.QuietIcon(c, "agent-delete-"+agent.id, deleteLabel, deleteLabel, icons.Trash,
+				if clientui.QuietIcon(c, "agent-delete-"+groupID+"-"+agent.id, deleteLabel, deleteLabel, icons.Trash,
 					clientui.QuietIconOptions{Density: clientui.DensityComfortable}).Clicked() {
 					m.mu.Lock()
 					m.agentDeleteOpen = true
@@ -336,43 +331,86 @@ func (m *Mobile) agentRow(c *ui.Context, agent mobileAgentView) {
 				}
 			}
 		})
-		// The badge row: the state and source chips, then the tools summary
-		// and, for a file profile, its model.
 		ui.Row(c).FillWidth().Gap(4).AlignItems(ui.Center).Children(func() {
 			if !agent.enabled {
 				agentBadge(c, msg(c, "settings.providers.disabled", nil))
 			}
-			if agent.source == "config" {
-				agentBadge(c, msg(c, "settings.agents.sourceConfig", nil))
-			}
-			agentBadge(c, agentToolsLabel(c, agent))
+			agentBadge(c, m.agentSourceBadgeText(c, agent))
 			if agent.model != "" {
 				agentBadge(c, agent.model)
 			}
 		})
 		if agent.description != "" {
-			ui.Text(c, agent.description).TextColor(t.TextMuted).FontSize(13).Grow(1).SingleLine()
+			ui.Text(c, agent.description).TextColor(t.TextMuted).FontSize(13).FillWidth()
 		}
 		if !editable && agent.overrideable() && ok && hasWorkspace {
 			// One composer-shaped trigger opens the composer model picker in a
 			// touch sheet (plus the settings-only inherit row), patching at once.
-			m.agentOverridePicker(c, workspace, agent)
+			m.agentOverridePicker(c, workspace, agent, groupID, groupTitle)
+		}
+		openPtr := m.agentToolsOpenPtr(groupID + "/" + agent.id)
+		ui.Row(c).FillWidth().Children(func() {
+			tools = ui.CollapsibleBase(c, openPtr)
+			tools.Trigger.AlignItems(ui.Center).Gap(4).Radius(6).
+				Background(t.Surface).BorderWidth(1).BorderColor(t.Border).
+				Padding(0, 8).Height(44).Label(toolsToggleLabel)
+			tools.Trigger.Children(func() {
+				ui.Text(c, summaryLabel).FontSize(13).TextColor(t.TextMuted)
+				ui.Icon(c, icons.ChevronRight).FontSize(12).TextColor(t.TextMuted).
+					Rotate(90 * tools.Progress())
+			})
+		})
+		if panel := tools.Panel(func() {
+			clientui.AgentToolList(c, agent.effectiveTools, agent.toolAccess,
+				msg(c, "settings.agents.toolsNone", nil),
+				msg(c, "settings.agents.toolAccessAsk", nil),
+				msg(c, "settings.agents.toolAccessPartial", nil), 12)
+		}); panel != (ui.Element{}) {
+			panel.Padding(8, 0)
 		}
 	})
 }
 
-// agentToolsLabel is the row's tools summary, by the reference's semantics:
-// the badge reads the allowlist alone — nil (or a `*` deny) is all of them,
-// an empty allowlist is none, and the rest counts. A denied tool does not
-// make the profile tool-less.
-func agentToolsLabel(c *ui.Context, agent mobileAgentView) string {
-	if agent.tools == nil {
+// agentSourceBadgeText names the profile's origin now that groups are by usage.
+func (m *Mobile) agentSourceBadgeText(c *ui.Context, agent mobileAgentView) string {
+	switch {
+	case agent.source == "builtin":
+		return msg(c, "settings.agents.groupBuiltin", nil)
+	case agent.scope == "project":
+		return msg(c, "settings.agents.groupProject", nil)
+	case agent.source == "file":
+		return msg(c, "settings.agents.groupUser", nil)
+	default:
+		return msg(c, "settings.agents.sourceConfig", nil)
+	}
+}
+
+func (m *Mobile) agentToolsOpenPtr(key string) *bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.agentToolsOpen == nil {
+		m.agentToolsOpen = map[string]*bool{}
+	}
+	p := m.agentToolsOpen[key]
+	if p == nil {
+		p = new(bool)
+		m.agentToolsOpen[key] = p
+	}
+	return p
+}
+
+// agentToolsLabel is the row's tools count summary from the server's runtime
+// summary, never the raw allowlist alone.
+func (m *Mobile) agentToolsLabel(c *ui.Context, agent mobileAgentView) string {
+	kind, count := clientui.ToolsBadgeSummary(agent.summarySet, agent.allTools, agent.effectiveTools, agent.tools)
+	switch kind {
+	case clientui.ToolsBadgeAll:
 		return msg(c, "settings.agents.toolsAll", nil)
-	}
-	if len(agent.tools) == 0 {
+	case clientui.ToolsBadgeNone:
 		return msg(c, "settings.agents.toolsNone", nil)
+	default:
+		return msg(c, "settings.agents.toolsCount", map[string]any{"count": count})
 	}
-	return msg(c, "settings.agents.toolsCount", map[string]any{"count": len(agent.tools)})
 }
 
 // openAgentForm opens the edit view: blank for a create, prefilled from the
@@ -494,7 +532,7 @@ func (m *Mobile) agentFormView(c *ui.Context) {
 				})
 				m.agentField(c, msg(c, "settings.agents.fieldModelThought", nil), false, func() {
 					// Local draft pair only; Save still performs the write.
-					m.mobileAgentModelPicker(c, "agent-form-model-picker", "form", "",
+					m.mobileAgentModelPicker(c, "agent-form-model-picker", "form", "", "",
 						func() (string, string) { return m.agentForm.model, m.agentForm.thoughtLevel },
 						func(model, thought string) {
 							m.agentForm.model, m.agentForm.thoughtLevel = model, thought
@@ -593,8 +631,9 @@ func (m *Mobile) agentModelPicker(key string) *agentModelPickerUI {
 // agentOverridePicker renders one overrideable row's model+thought-level
 // trigger, opening the composer model picker in a bottom sheet plus the
 // settings-only inherit row. Every choice patches the override at once.
-func (m *Mobile) agentOverridePicker(c *ui.Context, workspace string, agent mobileAgentView) {
-	m.mobileAgentModelPicker(c, "agents-model-"+agent.id, "row:"+workspace+"/"+agent.id, agent.name,
+func (m *Mobile) agentOverridePicker(c *ui.Context, workspace string, agent mobileAgentView, groupID, groupTitle string) {
+	m.mobileAgentModelPicker(c, "agents-model-"+groupID+"-"+agent.id,
+		"row:"+workspace+"/"+groupID+"/"+agent.id, agent.name, groupTitle,
 		func() (string, string) {
 			m.mu.Lock()
 			defer m.mu.Unlock()
@@ -613,8 +652,9 @@ func (m *Mobile) agentOverridePicker(c *ui.Context, workspace string, agent mobi
 // mobileAgentModelPicker builds the shared mobile composer trigger and bottom
 // sheet with ModelPickerBody for a settings control. Model and thought level
 // travel as one pair reference (`provider/model#variant`, or "" for inherit).
-// A non-empty agentName gives row triggers a per-profile accessible name.
-func (m *Mobile) mobileAgentModelPicker(c *ui.Context, key, stateKey, agentName string, pair func() (string, string), commit func(model, thought string)) {
+// A non-empty agentName gives row triggers a per-profile, per-group accessible
+// name so a `mode: all` row in both groups never duplicates a label.
+func (m *Mobile) mobileAgentModelPicker(c *ui.Context, key, stateKey, agentName, groupTitle string, pair func() (string, string), commit func(model, thought string)) {
 	picker := m.agentModelPicker(stateKey)
 	curModel, curThought := pair()
 	models := m.agentModelOptions()
@@ -622,7 +662,7 @@ func (m *Mobile) mobileAgentModelPicker(c *ui.Context, key, stateKey, agentName 
 	if clientui.MobileModelPickerTrigger(c, key, models, clientui.PairModelReference(curModel, curThought),
 		inheritLabel, false, func(label string) string {
 			if agentName != "" {
-				return msg(c, "settings.agents.rowModelPicker", map[string]any{"agent": agentName, "model": label})
+				return msg(c, "settings.agents.rowModelPicker", map[string]any{"agent": agentName, "group": groupTitle, "model": label})
 			}
 			return msg(c, "settings.agents.modelPicker", map[string]any{"model": label})
 		}) {
@@ -819,11 +859,21 @@ func (m *Mobile) refreshAgents(server *clientcore.ServerCore, workspace string) 
 					path:         item.Path.Or(""),
 					enabled:      item.Enabled,
 				}
-				if len(item.Tools) > 0 {
-					view.tools = append([]string(nil), item.Tools...)
+				if item.Tools != nil {
+					// Preserve an explicit empty allowlist as non-nil.
+					view.tools = append([]string{}, item.Tools...)
 				}
 				if len(item.DenyTools) > 0 {
 					view.denyTools = append([]string(nil), item.DenyTools...)
+				}
+				view.effectiveTools = append([]string{}, item.EffectiveTools...)
+				view.allTools = item.AllTools.Or(false)
+				view.summarySet = item.AllTools.Set || item.ToolAccess.Set || item.EffectiveTools != nil
+				if access, ok := item.ToolAccess.Get(); ok {
+					view.toolAccess = make(map[string]string, len(access))
+					for name, level := range access {
+						view.toolAccess[name] = string(level)
+					}
 				}
 				views = append(views, view)
 			}

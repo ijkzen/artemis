@@ -80,13 +80,18 @@ func TestBuiltinsProvideEveryProfile(t *testing.T) {
 	if agent := set.Agents["compaction"]; len(agent.Tools) != 0 || len(agent.DenyTools) == 0 {
 		t.Errorf("compaction agent tools = %v deny = %v, want no tools", agent.Tools, agent.DenyTools)
 	}
-	if agent := set.Agents["explore"]; !hasRule(agent.Rules, permission.ActionEdit, permission.Deny) {
-		t.Errorf("explore rules = %+v, want edit denied", agent.Rules)
+	if agent := set.Agents["explore"]; agent.Tools == nil || !hasRule(agent.Rules, permission.ActionAll, permission.Deny) {
+		t.Errorf("explore profile = tools %v rules %+v, want V2 search allowlist after blanket deny", agent.Tools, agent.Rules)
 	}
-	// The base policy allows shell like OpenCode V2; plan keeps its own ask so
-	// planning stays approval-gated.
-	if agent := set.Agents["plan"]; !hasRule(agent.Rules, permission.ActionShell, permission.Ask) {
-		t.Errorf("plan rules = %+v, want shell asked", agent.Rules)
+	if agent := set.Agents["general"]; !hasRule(agent.Rules, permission.ActionQuestion, permission.Deny) ||
+		!hasRule(agent.Rules, permission.ActionSubagent, permission.Deny) {
+		t.Errorf("general rules = %+v, want question and subagent denied", agent.Rules)
+	}
+	// OpenCode V2 plan.ts allows shell by base wildcard and restricts only
+	// edit to the plan directory via a narrower allow after `edit * deny`.
+	if agent := set.Agents["plan"]; hasRule(agent.Rules, permission.ActionShell, permission.Ask) ||
+		!hasRule(agent.Rules, permission.ActionEdit, permission.Allow) {
+		t.Errorf("plan rules = %+v, want plan-dir edit allow and no shell ask", agent.Rules)
 	}
 }
 
@@ -555,13 +560,22 @@ Inspect the workspace.
 `)
 	set := definition.Load(context.Background(), definition.Options{
 		Root: dir,
+		Home: dir,
 		Definitions: []config.Definition{
 			definitionFor(t, path, config.DefinitionAgent, "plan", config.ScopeProject),
 		},
 	})
 	plan := set.Agents["plan"]
-	if hasRule(plan.Rules, permission.ActionEdit, permission.Allow) {
-		t.Errorf("rules = %+v, want the project allow dropped", plan.Rules)
+	// The project file's blanket `edit: allow` on "*" must be dropped, while
+	// the built-in plan layer's narrow plan-directory allow and "*" deny stay.
+	hasStarEditAllow := false
+	for _, rule := range plan.Rules {
+		if rule.Action == permission.ActionEdit && rule.Resource == "*" && rule.Effect == permission.Allow {
+			hasStarEditAllow = true
+		}
+	}
+	if hasStarEditAllow {
+		t.Errorf("rules = %+v, want the project star allow dropped", plan.Rules)
 	}
 	if !hasRule(plan.Rules, permission.ActionEdit, permission.Deny) {
 		t.Errorf("rules = %+v, want the built-in plan layer kept after the drop", plan.Rules)

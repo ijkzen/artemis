@@ -4223,6 +4223,40 @@ components:
           items:
             type: string
           description: Tools removed regardless of the allowlist. `*` denies all.
+        effectiveTools:
+          type: array
+          items:
+            type: string
+          description: |
+            The exact tool names a normal (non-automation) turn of this profile
+            advertises to the model: the workspace's tool inventory (including
+            MCP tools) filtered by `tools`, by `denyTools` plus wholly-denied
+            permission actions (the runtime `deniedTools` derivation), and by
+            the non-automation `CronPauseSelf` rule — the same filter the agent
+            runtime applies to its request tools. The server always sends it
+            (possibly `[]`).
+        allTools:
+          type: boolean
+          description: |
+            True when `effectiveTools` covers the workspace's entire
+            non-automation tool inventory (nothing removed by `tools`, deny
+            lists, or wholly-denied actions). Lets clients label the profile
+            "all tools" even when workspace MCP tools widen that inventory.
+        toolAccess:
+          type: object
+          additionalProperties:
+            type: string
+            enum:
+              - allow
+              - ask
+              - partial
+          description: |
+            Per-tool access summary from the profile's permission evaluator for
+            built-in tools whose permission action maps directly: `allow`
+            (general calls allowed), `ask` (general calls ask), or `partial`
+            (general resource denied while narrower resource rules allow, such
+            as Plan's `edit` tools allowed only in the plan directory).
+            Non-mapped tools (e.g. MCP tools) are omitted.
         hidden:
           type: boolean
         builtin:

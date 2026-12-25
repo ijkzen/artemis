@@ -111,6 +111,12 @@ func TestAuditMobileScreenInvariantsOnEveryFixture(t *testing.T) {
 			auditSettle(tt, auditMotionPrefs)
 			return tt
 		}},
+		{name: "settings-agents", w: 390, h: 2200, open: func(t *testing.T) *ui.Tester {
+			return openAuditMobileAgentsPage(t, 2200, false)
+		}},
+		{name: "settings-agents-expanded", w: 390, h: 2200, open: func(t *testing.T) *ui.Tester {
+			return openAuditMobileAgentsPage(t, 2200, true)
+		}},
 		{name: "mcp-form", w: 390, h: 1080, open: func(t *testing.T) *ui.Tester {
 			h := newMobileHarness(t)
 			tt := h.tt

@@ -4,13 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"runtime/debug"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
 
+	"github.com/ijkzen/artemis/internal/definition"
 	"github.com/ijkzen/artemis/internal/pathjail"
 	"github.com/ijkzen/artemis/internal/permission"
 	"github.com/ijkzen/artemis/internal/provider"
@@ -54,13 +57,9 @@ func (p toolProfile) allows(name string) bool {
 	return false
 }
 
-// toolDefinitionsFor filters the advertised tools for one agent profile and
-// appends the callable subagent profiles to the subagent description. An
-// automation turn also hides the mutation tools: a scheduled run may read its
-// own task and pause itself, but must not create, change, or delete one.
-func (r *Runtime) toolDefinitionsFor(ctx context.Context, profile toolProfile, workspaceID, agentID string,
-	agentRules []permission.Rule, automationTurn bool, automationID string) []provider.ToolDefinition {
-	definitions := r.toolDefinitionsIn(workspaceID)
+// filterToolDefinitions applies the profile allow/deny filter and automation
+// visibility rules shared by request tools and settings tool summaries.
+func filterToolDefinitions(definitions []provider.ToolDefinition, profile toolProfile, automationTurn bool, automationID string) []provider.ToolDefinition {
 	out := make([]provider.ToolDefinition, 0, len(definitions))
 	for _, definition := range definitions {
 		if automationTurn && tool.IsAutomationMutationTool(definition.Name) {
@@ -70,13 +69,57 @@ func (r *Runtime) toolDefinitionsFor(ctx context.Context, profile toolProfile, w
 			continue
 		}
 		if profile.allows(definition.Name) {
-			if definition.Name == "subagent" {
-				definition.Description = r.subagentToolDescription(ctx, definition.Description, workspaceID, agentID, agentRules)
-			}
 			out = append(out, definition)
 		}
 	}
 	return out
+}
+
+// AdvertisedToolNames returns the exact tool names a normal (non-automation)
+// turn of the given allow/deny profile advertises from this workspace's tool
+// inventory, using the same filter toolDefinitionsFor applies.
+func (r *Runtime) AdvertisedToolNames(workspaceID string, allow, deny []string) []string {
+	definitions := filterToolDefinitions(r.toolDefinitionsIn(workspaceID), toolProfile{allow: allow, deny: deny}, false, "")
+	names := make([]string, 0, len(definitions))
+	for _, definition := range definitions {
+		names = append(names, definition.Name)
+	}
+	return names
+}
+
+// StaticBuiltinToolNames filters the static built-in tool names with the same
+// non-automation rules, for callers with no runtime attached.
+func StaticBuiltinToolNames(allow, deny []string) []string {
+	names := make([]string, 0, len(tool.Builtins()))
+	for _, built := range tool.Builtins() {
+		names = append(names, built.Name())
+	}
+	sort.Strings(names)
+	definitions := make([]provider.ToolDefinition, 0, len(names))
+	for _, name := range names {
+		definitions = append(definitions, provider.ToolDefinition{Name: name})
+	}
+	filtered := filterToolDefinitions(definitions, toolProfile{allow: allow, deny: deny}, false, "")
+	out := make([]string, 0, len(filtered))
+	for _, definition := range filtered {
+		out = append(out, definition.Name)
+	}
+	return out
+}
+
+// toolDefinitionsFor filters the advertised tools for one agent profile and
+// appends the callable subagent profiles to the subagent description. An
+// automation turn also hides the mutation tools: a scheduled run may read its
+// own task and pause itself, but must not create, change, or delete one.
+func (r *Runtime) toolDefinitionsFor(ctx context.Context, profile toolProfile, workspaceID, agentID string,
+	agentRules []permission.Rule, automationTurn bool, automationID string) []provider.ToolDefinition {
+	definitions := filterToolDefinitions(r.toolDefinitionsIn(workspaceID), profile, automationTurn, automationID)
+	for i := range definitions {
+		if definitions[i].Name == "subagent" {
+			definitions[i].Description = r.subagentToolDescription(ctx, definitions[i].Description, workspaceID, agentID, agentRules)
+		}
+	}
+	return definitions
 }
 
 // automationIDFromSource extracts the owning automation ID from a scheduled
@@ -306,6 +349,20 @@ func (r *Runtime) executeToolCall(ctx context.Context, env *tool.Env, profile to
 	duration := time.Since(started).Milliseconds()
 
 	if failure != nil {
+		// OpenCode V2 plan.ts execute.after rewrite: a Plan rule block on a
+		// file edit tool tells the model the plan directory instead of a bare
+		// rule-denied string so it does not retry outside that directory.
+		if env != nil && env.AgentID == "plan" &&
+			(call.Name == "edit" || call.Name == "write" || call.Name == "patch") &&
+			failure.Type == "permission_denied" && failure.Message == tool.RuleBlockedMessage {
+			planDir := r.opts.PlanDir
+			if planDir == "" {
+				planDir = definition.PlanDirectory("")
+			}
+			msg := fmt.Sprintf("Cannot use %s to modify files outside the Plan directory: %s", call.Name, planDir)
+			failure.Message = msg
+			failure.Content = []protocol.ToolContentPart{{Type: "text", Text: msg}}
+		}
 		// Failure type and Control classification come from tool.Runtime's
 		// deterministic mapping, never from whether ctx.Err() happened to win
 		// the race before this goroutine observed the failure.

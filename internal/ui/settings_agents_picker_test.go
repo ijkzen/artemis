@@ -25,9 +25,17 @@ func pairSettingsModels() []clientui.ModelOption {
 }
 
 func pairSettingsAgentsJSON(buildModel, buildThought string) string {
+	full := []string{"CronCreate", "CronDelete", "CronList", "CronUpdate", "edit", "glob", "grep", "patch", "question", "read", "shell", "skill", "subagent", "todo", "write"}
+	generalTools := make([]string, 0, len(full)-2)
+	for _, name := range full {
+		if name != "question" && name != "subagent" {
+			generalTools = append(generalTools, name)
+		}
+	}
 	build := map[string]any{
 		"id": "build", "name": "Build", "description": "Build pair row description",
-		"prompt": "You are Artemis.", "builtin": true, "scope": "global", "source": "builtin", "enabled": true,
+		"prompt": "You are Artemis.", "mode": "primary", "builtin": true, "scope": "global", "source": "builtin", "enabled": true,
+		"effectiveTools": full, "allTools": true, "toolAccess": map[string]string{"edit": "allow", "read": "allow"},
 	}
 	if buildModel != "" {
 		build["model"] = buildModel
@@ -42,11 +50,15 @@ func pairSettingsAgentsJSON(buildModel, buildThought string) string {
 				"id": "general", "name": "General", "description": "Subagent general",
 				"prompt": "Work.", "mode": "subagent", "model": "openai/m-beta", "thoughtLevel": "high",
 				"builtin": true, "scope": "global", "source": "builtin", "enabled": true,
+				"effectiveTools": generalTools, "allTools": false, "toolAccess": map[string]string{"read": "allow"},
 			},
 			{
 				"id": "reviewer", "name": "reviewer", "description": "User file agent",
 				"prompt": "Review.", "model": "openai/m-beta", "mode": "subagent",
-				"builtin": false, "scope": "global", "source": "file", "path": "/agents/reviewer.md", "enabled": true,
+				"tools":          []string{"read", "edit"},
+				"effectiveTools": []string{"edit", "read"}, "allTools": false,
+				"toolAccess": map[string]string{"edit": "allow", "read": "allow"},
+				"builtin":    false, "scope": "global", "source": "file", "path": "/agents/reviewer.md", "enabled": true,
 			},
 		},
 	}
@@ -57,14 +69,27 @@ func pairSettingsAgentsJSON(buildModel, buildThought string) string {
 	return string(data)
 }
 
+// pairSettingsCatalog is the server-side /models payload mirroring
+// pairSettingsModels, loaded through the real catalog converter so a later
+// async refresh cannot overwrite display titles with bare model IDs.
+const pairSettingsCatalog = `{"models":[
+	{"id":"openai/m-alpha","providerID":"openai","modelID":"m-alpha","name":"Alpha Model","protocol":"openai_chat","available":true,
+	 "capabilities":{"tools":true,"input":["text"],"output":["text"]},"limits":{"context":4096,"input":4096,"output":1024},
+	 "variants":[{"id":"low","settings":{"reasoningEffort":"low"}},{"id":"high","settings":{"reasoningEffort":"high"}}]},
+	{"id":"openai/m-beta","providerID":"openai","modelID":"m-beta","name":"Beta Model","protocol":"openai_chat","available":true,
+	 "capabilities":{"tools":true,"input":["text"],"output":["text"]},"limits":{"context":4096,"input":4096,"output":1024},
+	 "variants":[{"id":"low","settings":{"reasoningEffort":"low"}},{"id":"medium","settings":{"reasoningEffort":"medium"}},{"id":"high","settings":{"reasoningEffort":"high"}}]},
+	{"id":"openai/m-gamma","providerID":"openai","modelID":"m-gamma","name":"Gamma Model","protocol":"openai_chat","available":true,
+	 "capabilities":{"tools":true,"input":["text"],"output":["text"]},"limits":{"context":4096,"input":4096,"output":1024},
+	 "variants":[{"id":"low","settings":{"reasoningEffort":"low"}},{"id":"high","settings":{"reasoningEffort":"high"}}]}],
+	"diagnostics":[]}`
+
 func openPairSettingsAgents(t *testing.T, h *desktopHarness, buildModel, buildThought string) *ui.Tester {
 	t.Helper()
 	h.fake.setRoute(http.MethodGet, agentsPath(), http.StatusOK, pairSettingsAgentsJSON(buildModel, buildThought))
 	h.fake.setRoute(http.MethodPatch, agentsPath()+"/build", http.StatusOK, "{}")
 	h.fake.setRoute(http.MethodPatch, agentsPath()+"/general", http.StatusOK, "{}")
-	h.d.mu.Lock()
-	h.d.models = pairSettingsModels()
-	h.d.mu.Unlock()
+	loadModelCatalog(t, h, pairSettingsCatalog)
 
 	tt := settingsTester(t, h)
 	tt.Frame()
@@ -164,10 +189,10 @@ func TestAgentsRowPairPickerPatchesAndInheritClearsBoth(t *testing.T) {
 	h := newDesktopHarness(t)
 	tt := openPairSettingsAgents(t, h, "", "")
 
-	if !hasAccessNamePair(tt, "Agent model for Build: Inherit default") {
+	if !hasAccessNamePair(tt, "Agent model for Build (Primary agents): Inherit default") {
 		t.Fatalf("Build row is missing its inherit trigger: %v", tt.Texts())
 	}
-	if !hasAccessNamePair(tt, "Agent model for General: Beta Model · High") {
+	if !hasAccessNamePair(tt, "Agent model for General (Subagents): Beta Model · High") {
 		t.Fatalf("General row is missing its pair trigger label: %v", tt.Texts())
 	}
 	overrideTriggers := 0
@@ -181,7 +206,7 @@ func TestAgentsRowPairPickerPatchesAndInheritClearsBoth(t *testing.T) {
 	}
 
 	// Open Build's composer-shaped picker popup.
-	clickAccessNamePair(t, tt, "Agent model for Build: Inherit default")
+	clickAccessNamePair(t, tt, "Agent model for Build (Primary agents): Inherit default")
 	overlaySettle(tt)
 	overlaySettle(tt)
 	if _, ok := tt.Find("Agent model picker"); !ok {
@@ -213,7 +238,7 @@ func TestAgentsRowPairPickerPatchesAndInheritClearsBoth(t *testing.T) {
 		t.Errorf("slider PATCH = %v, want model openai/m-alpha and thoughtLevel high", bodies[1])
 	}
 	awaitSettings(t, tt, func() bool {
-		return hasAccessNamePair(tt, "Agent model for Build: Alpha Model · High")
+		return hasAccessNamePair(tt, "Agent model for Build (Primary agents): Alpha Model · High")
 	}, "the row trigger to show Alpha Model at High")
 
 	// 3. Choosing inherit clears model AND thoughtLevel together (regression

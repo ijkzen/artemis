@@ -117,6 +117,86 @@ pair**, never two independent channels:
   selected by the `subagent` tool (or custom `subagent`/`all` profiles where
   offered), not offered as main-agent picks in the composer popup.
 
+## Built-in tool and permission sets (OpenCode V2 alignment)
+
+Built-in profiles mirror OpenCode V2's `agent.ts` / `plan.ts` permission rules
+(mapped onto Artemis's tool inventory and permission actions; Artemis has no
+`webfetch`/`websearch` tool, so `explore`'s allowlist names them for
+compatibility but only `read`, `grep`, `glob` are advertised today):
+
+- `build` (`primary`): no deny rules; `question *` allowed; every tool is
+  advertised (except `CronPauseSelf` outside automation turns).
+- `plan` (`primary`): pushes, in order, `question *` allow, `edit *` deny,
+  `edit <planDir>/*` allow, and `external_directory <planDir>/*` allow, where
+  `planDir` is `PlanDirectory(Home)` = `<Home>/.artemis/plan` (mirroring V2's
+  `<home>/.opencode/plan` under Artemis's own folder; Home's symlinks are
+  resolved via `filepath.EvalSymlinks` when Home exists so patterns match
+  pathjail's canonical paths, e.g. macOS `/var` → `/private/var`). Because the last action
+  rule for `edit` is a resource-narrow allow rather than a `*` deny, `edit`,
+  `write`, and `patch` remain advertised (`WhollyDenied(edit)` is false); calls
+  outside `<planDir>` are denied by the gate and calls inside it are allowed.
+  `shell` and `subagent` are allowed by the base `* *` allow rule (subagent
+  nesting depth is still bounded by `MaxSubagentDepth`, default 1, matching V2's
+  default `subagent_depth: 1`). Plan's `Prompt` carries V2's plan-mode
+  instruction text with `<planDir>` substituted (Artemis delivers profile
+  instructions through the per-turn system prefix rather than transcript
+  `<system-reminder>` messages, so switching agents needs no enter/leave
+  synthetic messages). A rule-denied `edit`/`write`/`patch` call under Plan
+  reports `Cannot use <tool> to modify files outside the Plan directory: <planDir>`
+  to the model, matching V2's `BlockedError` message rewrite.
+- `general` (`subagent`): profile rules `question *` deny and `subagent *` deny
+  (V2 parity), so both tools are omitted from advertised tools and denied at
+  execution; other tools follow the base policy.
+- `explore` (`subagent`): `Tools` allowlist `read, grep, glob, webfetch, websearch`
+  and profile rules in V2's exact order: `* *` deny, then `grep`/`glob`/
+  `webfetch`/`websearch`/`read` `*` allow, then `read` env rules (`*.env` and
+  `*.env.*` ask, `*.env.example` allow — re-added at the agent layer so they
+  override the agent-layer blanket `read` allow, since agent layer follows base
+  layer), then `subagent *` deny, then `external_directory *` ask. Consequently
+  only `read`, `grep`, `glob` are advertised in Artemis today; `shell`,
+  `skill`, `todo`, `question`, `subagent`, and Cron tools are neither advertised
+  nor executable.
+
+## Settings page grouping and effective tool display
+
+- `AgentDefinition` carries the profile's raw configured `tools` (allowlist;
+  absent = every tool) and `denyTools`, **plus** the runtime-derived summary:
+  - `effectiveTools`: the exact tool names a normal (non-automation) turn of
+    this profile advertises to the model, computed by filtering the
+    workspace's tool inventory (`Runtime.AdvertisedToolNames`, sharing the
+    request path's tool filter) with `agent.Tools` and `contextsnapshot`'s
+    derived `denyTools` (`DenyTools` plus `WhollyDenied` permission actions).
+    Sent as `[]` (never `null`) when no tools are advertised.
+  - `allTools`: true iff `effectiveTools` contains every tool a no-filter
+    profile would advertise in that workspace (MCP tools included in both).
+  - `toolAccess`: per-advertised built-in tool summary from the same
+    permission evaluator: `allow`, `ask`, or `partial` (general resource
+    denied while narrower resources allow, e.g. Plan's `edit` family).
+- Both shells group the page by usage, not by source: **Primary agents**
+  (`mode` `primary` or `all`, and empty mode treated per OpenCode V2 selector
+  semantics) and **Subagents** (`mode` `subagent` or `all`), matching OpenCode
+  V2's `mode !== "subagent"` main-selector filter and `mode !== "primary"`
+  subagent-candidate filter (so `all` appears in both groups). Source
+  (`Built-in` / `User` / `Project` / `from config`) is shown as a per-row
+  badge. Each group header carries a short hint explaining when that kind of
+  agent runs (main conversation vs `subagent` tool delegation); create and
+  refresh actions live in the page's top bar so they exist even when a group
+  is empty.
+- The tools count badge (`All tools` iff `allTools`, `No tools` when
+  `effectiveTools` is empty, otherwise `{count, plural, one {# tool} other {# tools}}`)
+  is a `CollapsibleBase` disclosure trigger. Clicking it expands a borderless
+  flow-wrap (`Row.Wrap().Gap(8)`) of compact tag chips — no outer box (no card
+  nested in a card, SHP-01 background contrast over border): each chip is a
+  fixed-height 24 tag at Radius 4 with `SurfaceHover` fill and `Padding(0, 8)`,
+  holding its tool name in `Font("monospace")` 12pt `Text` plus, inside the same
+  chip, an inline `· ask` / `· 询问` or `· limited` / `· 受限` suffix from
+  `toolAccess` (`TextMuted`, 11pt desktop / 12pt mobile). Both expansion and
+  collapse animate height and clipping through `CollapsibleParts.Progress`
+  and `Panel` (200ms); clicking again collapses and unbuilds the chips. Each row's interactive controls
+  (tools disclosure, enable switch, edit, delete, model picker) carry unique
+  accessible names scoped by agent and group so no duplicate-name audit waiver
+  is needed.
+
 Artemis does not implement a step budget. A legacy `steps` key in an agent
 definition file (frontmatter or JSONC) or inline `agents.<id>.steps` config
 entry is ignored without dropping the agent or config; loading emits a

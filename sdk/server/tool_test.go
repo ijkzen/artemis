@@ -613,16 +613,17 @@ func TestInterruptCancelsAPendingAskAndFailsTheTool(t *testing.T) {
 	}
 }
 
-// A plan session asks before every shell call: the profile's `shell * ask`
-// rides the tool call's permission request, so the gate asks where the
-// server-wide configuration would have allowed the command.
-func TestPlanAgentAsksForEveryShellCall(t *testing.T) {
+// OpenCode V2 parity (2026-12-25 alignment): a plan session allows shell
+// through the base `* * allow` policy without a permission ask, so shell
+// executes and its output returns without user input. If plan asked, nobody
+// replies here and waitSessionIdle times out.
+func TestPlanAgentAllowsShellWithoutAsk(t *testing.T) {
 	t.Parallel()
 	requireAnalyzableShell(t)
 
 	model := fake.New(
-		shellStep("call_plan_shell", "git status"),
-		fake.Step{Deltas: []string{"Understood; the plan needs no commands."}},
+		shellStep("call_plan_shell", "echo plan-shell-allowed"),
+		fake.Step{Deltas: []string{"Ran the shell check."}},
 	)
 	_, client := runtimeServer(t, t.TempDir(), agent.Options{Provider: model})
 
@@ -641,32 +642,22 @@ func TestPlanAgentAsksForEveryShellCall(t *testing.T) {
 	}, protocol.UpdateSessionParams{ID: session.ID}); err != nil {
 		t.Fatalf("select the plan agent: %v", err)
 	}
-	events := followSession(ctx, t, client, session.ID)
+	followSession(ctx, t, client, session.ID)
 
-	if _, err := client.Prompt(ctx, session.ID, sdk.PromptRequest{Text: "check the repository status"}); err != nil {
+	if _, err := client.Prompt(ctx, session.ID, sdk.PromptRequest{Text: "run the shell check"}); err != nil {
 		t.Fatalf("Prompt: %v", err)
 	}
-
-	asked := decodeEvent(t, waitEvent(t, events, protocol.EventPermissionAsked)).(*protocol.PermissionAskedData)
-	if asked.Request.Tool != "shell" {
-		t.Errorf("the ask is for %q, want shell", asked.Request.Tool)
-	}
-	if asked.Request.Reason != string(permission.ReasonRule) {
-		t.Errorf("reason = %q, want rule", asked.Request.Reason)
-	}
-	if asked.Request.Required {
-		t.Error("the plan ask is unexpectedly required")
-	}
-
-	if _, err := client.ReplyPermission(ctx, session.ID, protocol.ID(asked.Request.ID),
-		sdk.PermissionReply{Decision: protocol.PermissionDecisionReject,
-			Message: "no commands while planning"}); err != nil {
-		t.Fatalf("ReplyPermission: %v", err)
-	}
-
 	waitSessionIdle(t, client, session.ID)
-	failure := toolFailedOf(t, readLog(t, ctx, client, session.ID, 0), "shell")
-	if !strings.Contains(failure.Error.Message, "no commands while planning") {
-		t.Errorf("the rejected shell did not carry the feedback: %+v", failure)
+
+	logged := readLog(t, ctx, client, session.ID, 0)
+	if asks := ofType(logged, protocol.EventPermissionAsked); len(asks) != 0 {
+		t.Errorf("plan emitted %d permission asks for shell, want 0 under V2 shell allow", len(asks))
+	}
+	if pending, err := client.PendingPermissions(ctx, session.ID); err != nil || len(pending) != 0 {
+		t.Errorf("pending permissions after plan shell = %+v, %v; want none", pending, err)
+	}
+	success := toolSuccessOf(t, logged, "shell")
+	if content := contentText(success.Content); !strings.Contains(content, "plan-shell-allowed") {
+		t.Errorf("plan shell output = %q, want echoed plan-shell-allowed", content)
 	}
 }

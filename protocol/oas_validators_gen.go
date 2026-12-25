@@ -57,6 +57,24 @@ func (s *AgentDefinition) Validate() error {
 		})
 	}
 	if err := func() error {
+		if value, ok := s.ToolAccess.Get(); ok {
+			if err := func() error {
+				if err := value.Validate(); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		failures = append(failures, validate.FieldError{
+			Name:  "toolAccess",
+			Error: err,
+		})
+	}
+	if err := func() error {
 		if err := s.Scope.Validate(); err != nil {
 			return err
 		}
@@ -155,6 +173,41 @@ func (s AgentDefinitionSource) Validate() error {
 	case "file":
 		return nil
 	case "config":
+		return nil
+	default:
+		return errors.Errorf("invalid value: %v", s)
+	}
+}
+
+func (s AgentDefinitionToolAccess) Validate() error {
+	var failures []validate.FieldError
+	for key, elem := range s {
+		if err := func() error {
+			if err := elem.Validate(); err != nil {
+				return err
+			}
+			return nil
+		}(); err != nil {
+			failures = append(failures, validate.FieldError{
+				Name:  key,
+				Error: err,
+			})
+		}
+	}
+
+	if len(failures) > 0 {
+		return &validate.Error{Fields: failures}
+	}
+	return nil
+}
+
+func (s AgentDefinitionToolAccessItem) Validate() error {
+	switch s {
+	case "allow":
+		return nil
+	case "ask":
+		return nil
+	case "partial":
 		return nil
 	default:
 		return errors.Errorf("invalid value: %v", s)
