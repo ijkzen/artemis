@@ -409,3 +409,22 @@ func (c *Client) Compact(ctx context.Context, sessionID protocol.ID) (*protocol.
 	compaction, err := api.CompactSession(ctx, protocol.CompactSessionParams{ID: sessionID})
 	return compaction, publicError(err)
 }
+
+// Generate runs one transient text generation from the session's current
+// agent, model, and active history preview without admitting prompt to the
+// inbox or writing durable messages or execution events. The server runs the
+// session.generate hook (whose result can short-circuit the model call) and
+// session.model.request (kind "generate"), plus session http.request and
+// http.response hooks on the model's HTTP traffic; experimental.ws.* and
+// aisdk.* hooks are schema-only and never fire. Usage carries the normalized
+// counts and advisory costUSD when the provider reported usage. A failed model
+// call surfaces as an *APIError (502 with the provider code, or 429 for rate
+// limits); a missing session is 404 session_not_found.
+func (c *Client) Generate(ctx context.Context, sessionID protocol.ID, prompt string) (*protocol.GenerateResponse, error) {
+	api, err := c.generated()
+	if err != nil {
+		return nil, err
+	}
+	out, err := api.GenerateSession(ctx, &protocol.GenerateRequest{Prompt: prompt}, protocol.GenerateSessionParams{ID: sessionID})
+	return out, publicError(err)
+}

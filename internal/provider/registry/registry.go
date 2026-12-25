@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"log/slog"
+	"net/http"
 	"os"
 	"sort"
 	"strings"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/ijkzen/artemis/internal/config"
 	"github.com/ijkzen/artemis/internal/credential"
+	"github.com/ijkzen/artemis/internal/hook"
 	"github.com/ijkzen/artemis/internal/provider"
 	"github.com/ijkzen/artemis/internal/provider/wire"
 	"github.com/ijkzen/artemis/internal/provider/wire/anthropicmessages"
@@ -53,6 +55,9 @@ type Options struct {
 	Model func(ctx context.Context, workspaceID, providerID, modelID, variant string) (ModelConfig, error)
 	// Logger receives diagnostics that never contain a credential.
 	Logger *slog.Logger
+	// Hooks receives session HTTP hook events from adapter requests. Nil runs
+	// no HTTP hooks.
+	Hooks *hook.Registry
 }
 
 // ModelConfig is one resolved model's wire identity and request overlay.
@@ -148,7 +153,7 @@ func (r *Registry) Stream(ctx context.Context, req provider.Request) (provider.S
 		return nil, err
 	}
 	req.Model = wireModel
-	req.Options = options
+	req.Options = mergeRequestOptions(options, req.Options)
 	return adapter.Stream(ctx, req)
 }
 
@@ -317,6 +322,7 @@ func (r *Registry) adapter(revision string, configured config.Provider, protocol
 		Auth:       auth.value,
 		TLS:        tlsConfig(configured.TLS),
 		Proxy:      configured.Proxy,
+		Hooks:      r.opts.Hooks,
 	}
 	var adapter provider.Provider
 	var err error
@@ -418,6 +424,39 @@ func tlsConfig(raw map[string]any) wire.TLSConfig {
 	if value, ok := raw["insecureSkipVerify"].(bool); ok {
 		out.SkipVerify = value
 	}
+	return out
+}
+
+// mergeRequestOptions layers per-request (and hook-edited) options over the
+// model/variant defaults: non-zero scalars and per-key headers/body entries win.
+func mergeRequestOptions(base, override provider.RequestOptions) provider.RequestOptions {
+	out := base
+	if override.Temperature != nil {
+		out.Temperature = override.Temperature
+	}
+	if override.TopP != nil {
+		out.TopP = override.TopP
+	}
+	if override.ReasoningEffort != "" {
+		out.ReasoningEffort = override.ReasoningEffort
+	}
+	if override.Thinking != "" {
+		out.Thinking = override.Thinking
+	}
+	if override.ThinkingBudgetTokens > 0 {
+		out.ThinkingBudgetTokens = override.ThinkingBudgetTokens
+	}
+	if len(base.Headers) > 0 || len(override.Headers) > 0 {
+		headers := make(map[string]string, len(base.Headers)+len(override.Headers))
+		for key, value := range base.Headers {
+			headers[http.CanonicalHeaderKey(key)] = value
+		}
+		for key, value := range override.Headers {
+			headers[http.CanonicalHeaderKey(key)] = value
+		}
+		out.Headers = headers
+	}
+	out.Body = wire.MergeOverlays(base.Body, override.Body)
 	return out
 }
 

@@ -579,7 +579,11 @@ func TestAdmissionHasNoGlobalOrWorkspaceExecutionCap(t *testing.T) {
 
 	ctx := context.Background()
 	release := make(chan struct{})
+	// entered signals each provider stream that has actually reached Hold, not
+	// merely an execution marked busy before Provider.Stream is called.
+	entered := make(chan struct{}, 20)
 	models := fake.New(fake.Step{Deltas: []string{"ok"}, Hold: func(ctx context.Context) {
+		entered <- struct{}{}
 		select {
 		case <-release:
 		case <-ctx.Done():
@@ -598,23 +602,49 @@ func TestAdmissionHasNoGlobalOrWorkspaceExecutionCap(t *testing.T) {
 		sessions = append(sessions, createSession(t, client, second.ID, string(rune('k'+i))))
 	}
 
-	for _, session := range sessions {
+	secondInbox := make([]protocol.ID, len(sessions))
+	for i, session := range sessions {
 		for _, text := range []string{"first", "second"} {
-			if _, err := client.Prompt(ctx, session.ID, sdk.PromptRequest{Text: text}); err != nil {
+			admitted, err := client.Prompt(ctx, session.ID, sdk.PromptRequest{Text: text})
+			if err != nil {
 				t.Fatalf("Prompt %s: %v", session.Title, err)
+			}
+			if text == "second" {
+				secondInbox[i] = admitted.Inbox.ID
 			}
 		}
 	}
-	waitFor(t, "all ten sessions to run concurrently", func() bool {
-		for _, session := range sessions {
-			if !busy(t, client, session.ID) {
-				return false
-			}
+
+	timeout := time.NewTimer(15 * time.Second)
+	defer timeout.Stop()
+	for count := 1; count <= 10; count++ {
+		select {
+		case <-entered:
+		case <-timeout.C:
+			t.Fatalf("timed out waiting for 10 provider streams in hold; entered %d, provider calls %d", count-1, models.Calls())
 		}
-		return true
-	})
+	}
 	if got := models.Calls(); got != 10 {
 		t.Fatalf("provider streams while all sessions hold = %d, want 10 (one per session, no same-session concurrency)", got)
+	}
+	// Every session's second prompt must still be pending in its inbox while
+	// the first item is delivering: opening it concurrently with the held
+	// first turn would mean a second concurrent execution on the same session.
+	for i, session := range sessions {
+		synced, err := client.SessionSync(ctx, session.ID)
+		if err != nil {
+			t.Fatalf("SessionSync %s: %v", session.ID, err)
+		}
+		states := map[protocol.ID]protocol.InboxState{}
+		for _, item := range synced.Inbox {
+			states[item.ID] = item.State
+		}
+		if states[secondInbox[i]] != protocol.InboxStatePending {
+			t.Errorf("session %s second prompt inbox state = %q (inbox=%v), want pending while first stream holds", session.ID, states[secondInbox[i]], states)
+		}
+	}
+	if pendingExtra := len(entered); pendingExtra != 0 {
+		t.Errorf("unexpected extra provider streams entered hold: %d", pendingExtra)
 	}
 
 	close(release)

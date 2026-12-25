@@ -156,8 +156,8 @@ type Options struct {
 	// TitleContext resolves the title agent for an untitled root session after
 	// its first successful execution. Nil disables automatic session naming.
 	TitleContext func(ctx context.Context, sessionID, workspaceID string) (*TurnContext, error)
-	// Hooks receives session context, compaction, title, and retry hook
-	// events. Nil runs no hooks.
+	// Hooks receives session context, compaction, generate, title,
+	// model.request, HTTP, and retry hook events. Nil runs no hooks.
 	Hooks *hook.Registry
 	// MaxResumeAttempts bounds automatic restart resumes for one uncompleted
 	// execution claim (root claim or background subagent child claim) before

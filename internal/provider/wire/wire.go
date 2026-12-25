@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ijkzen/artemis/internal/hook"
 	"github.com/ijkzen/artemis/internal/provider"
 	"github.com/ijkzen/artemis/internal/secret"
 )
@@ -70,6 +71,10 @@ type Config struct {
 	AllowInsecureHTTP bool
 	// HTTPClient replaces the built client. Tests use it.
 	HTTPClient *http.Client
+	// Hooks is the trusted in-process hook registry for session HTTP model
+	// requests. Nil runs no HTTP hooks. Only requests carrying a session hook
+	// scope on their context trigger hooks; discovery GETs never do.
+	Hooks *hook.Registry
 }
 
 // Client is one provider's HTTP client.
@@ -286,7 +291,17 @@ func (c *Client) PostWithBase(ctx context.Context, baseURL, path string, payload
 		return nil, &provider.Error{Code: provider.CodeInvalidRequest, Message: "invalid provider request"}
 	}
 	c.applyHeaders(req, headers)
-	resp, err := c.client.Do(req)
+	httpClient := c.client
+	if c.cfg.Hooks != nil {
+		cloned := *c.client
+		base := cloned.Transport
+		if base == nil {
+			base = http.DefaultTransport
+		}
+		cloned.Transport = &httpHookTransport{base: base, hooks: c.cfg.Hooks, providerID: c.cfg.ProviderID}
+		httpClient = &cloned
+	}
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		return nil, c.transportError(ctx, err)
 	}

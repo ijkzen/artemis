@@ -91,7 +91,7 @@ func (r *Runtime) generateTitle(ctx context.Context, sessionID, workspaceID stri
 		}
 	}
 	r.applyModelRequestHook(sessionID, resolved.AgentID, hook.RequestKindTitle, &request)
-	stream, err := r.opts.Provider.Stream(ctx, request)
+	stream, err := r.providerStream(ctx, sessionID, resolved.AgentID, hook.RequestKindTitle, request)
 	if err != nil {
 		return err
 	}

@@ -54,9 +54,12 @@ type SessionCompaction struct {
 	Result *SessionCompactionResult `json:"result,omitempty"`
 }
 
-// SessionGenerate is the session.generate hook event.
+// SessionGenerate is the session.generate hook event. Setting Result supplies
+// the generated text without a model request (an Artemis extension matching
+// the compaction and title short-circuit).
 type SessionGenerate struct {
 	SessionContext
+	Result *string `json:"result,omitempty"`
 }
 
 // SessionTitle is the session.title hook event. Setting Result supplies the
@@ -87,9 +90,10 @@ type SessionModelRequest struct {
 	Headers   map[string]string  `json:"headers"`
 }
 
-// SessionHTTPRequest is the session.http.request hook event. Request is Go's
+// SessionHTTPRequest is the session.http.request hook event, triggered on each
+// provider HTTP model send before the transport sends it. Request is Go's
 // net/http request, the host-language equivalent of the Web Request the
-// OpenCode schema names.
+// OpenCode schema names; edits to its URL, Header, or Body are sent.
 type SessionHTTPRequest struct {
 	SessionID string             `json:"sessionID"`
 	Agent     string             `json:"agent"`
@@ -98,7 +102,10 @@ type SessionHTTPRequest struct {
 	Request   *http.Request      `json:"request"`
 }
 
-// SessionHTTPResponse is the session.http.response hook event.
+// SessionHTTPResponse is the session.http.response hook event, triggered on
+// each provider HTTP model response before the SSE/JSON parser (and before the
+// non-2xx error classifier) consumes it. Edits to Response's StatusCode,
+// Header, or Body — or replacing Response — reach the caller.
 type SessionHTTPResponse struct {
 	SessionID string             `json:"sessionID"`
 	Agent     string             `json:"agent"`

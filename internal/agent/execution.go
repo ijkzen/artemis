@@ -702,7 +702,7 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, tu
 			// Reading on attemptTools.ctx lets a tool control decline cancel
 			// the provider stream along with sibling tools.
 			defer attemptTools.stop()
-			stream, streamErr := r.opts.Provider.Stream(attemptTools.ctx, outgoing)
+			stream, streamErr := r.providerStream(attemptTools.ctx, sessionID, executionAgentID(execution), hook.RequestKindPrimary, outgoing)
 			if streamErr == nil {
 				streamErr = r.readStream(attemptTools.ctx, sessionID, workspaceID, messageID, stream, &text, &rawUsage, &calls, &reasoning, attemptTools)
 			}

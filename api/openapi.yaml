@@ -1282,6 +1282,43 @@ paths:
                 $ref: "#/components/schemas/Compaction"
         default:
           $ref: "#/components/responses/Error"
+  /api/v1/sessions/{id}/generate:
+    parameters:
+      - $ref: "#/components/parameters/SessionID"
+    post:
+      operationId: generateSession
+      summary: Generate transient text from session context
+      description: |
+        Generates text from the session's current context without mutating
+        durable messages, the inbox, or execution state (OpenCode V2
+        `session/generate.ts` alignment #24). The server resolves the session's
+        current agent profile and model, previews active conversation history
+        (compaction checkpoints and admitted messages, never unadmitted inbox
+        items), appends `prompt` as a trailing user message, and runs a single
+        model call with no tool execution. `session.generate` hooks may edit the
+        request or supply `result` to skip the model call; `session.model.request`
+        runs with `kind: "generate"`. HTTP provider requests run
+        `session.http.request` and `session.http.response` with `kind: "generate"`.
+        The reply carries the generated `text` and normalized `usage`/`costUSD`
+        when the provider reported usage. Errors: `404 session_not_found`,
+        `400 invalid_body` when `prompt` is absent, `503 shutting_down` or
+        `generate_unavailable`, `502 generate_failed` (or provider rate-limit /
+        failure code) when the model call fails.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenerateRequest"
+      responses:
+        "200":
+          description: The generated text and normalized usage.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenerateResponse"
+        default:
+          $ref: "#/components/responses/Error"
   /api/v1/sessions/{id}/changes:
     parameters:
       - $ref: "#/components/parameters/SessionID"
@@ -4668,6 +4705,31 @@ components:
             `400 invalid_attachment`.
           items:
             $ref: "#/components/schemas/AttachmentRef"
+    GenerateRequest:
+      type: object
+      additionalProperties: true
+      required:
+        - prompt
+      properties:
+        prompt:
+          type: string
+          description: |
+            Text appended as a trailing user message to the transient history
+            preview for this generation only. It is never admitted to the
+            session's inbox or written as a durable message.
+    GenerateResponse:
+      type: object
+      additionalProperties: true
+      required:
+        - text
+      properties:
+        text:
+          type: string
+          description: |
+            Generated assistant text (from the model or a `session.generate`
+            hook `result` short-circuit). Never persisted as a message.
+        usage:
+          $ref: "#/components/schemas/Usage"
     Prompt:
       type: object
       additionalProperties: true

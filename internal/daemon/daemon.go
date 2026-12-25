@@ -142,6 +142,10 @@ type Options struct {
 	// Catalog overrides the merged model catalog. Nil builds one over the
 	// state directory with the embedded snapshot and the configured refresh.
 	Catalog *catalog.Service
+	// Hooks is the shared trusted in-process hook registry. When nil, Agent.Hooks
+	// is used if set, otherwise a new empty registry is created. Callers may
+	// register session or permission hooks on it before or after Start.
+	Hooks *hook.Registry
 }
 
 // Server is one running daemon instance.
@@ -387,10 +391,21 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 		}
 	}
 
+	// One hook registry is shared by prompt admission, the permission gate,
+	// the tool runtime, the provider HTTP transport, and the agent runtime.
+	hooks := opts.Hooks
+	if hooks == nil {
+		hooks = opts.Agent.Hooks
+	}
+	if hooks == nil {
+		hooks = hook.NewRegistry()
+	}
+
 	// Providers resolve per workspace, so a project-declared loopback provider
 	// and the global providers are both reachable. Adapters are cached by
 	// config revision and credential source.
 	providers = registry.New(registry.Options{
+		Hooks: hooks,
 		Resolve: func(ctx context.Context, workspaceID string) (*config.Resolved, error) {
 			if workspaceID == "" {
 				return configManager.Global(), nil
@@ -552,9 +567,6 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 			}
 		},
 	})
-	// One hook registry is shared by prompt admission, the permission gate,
-	// the tool runtime, and the agent runtime.
-	hooks := hook.NewRegistry()
 	gate := permission.NewGate(permission.Options{
 		Config:  opts.Permissions,
 		Logger:  logger,

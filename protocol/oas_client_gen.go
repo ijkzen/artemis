@@ -594,6 +594,22 @@ type Invoker interface {
 	//
 	// POST /api/v1/sessions/{id}/fork
 	ForkSession(ctx context.Context, params ForkSessionParams) (*Session, error)
+	// GenerateSession invokes generateSession operation.
+	//
+	// Generates text from the session's current context without mutating durable messages, the inbox, or
+	// execution state (OpenCode V2 `session/generate.ts` alignment #24). The server resolves the session's
+	// current agent profile and model, previews active conversation history (compaction checkpoints and
+	// admitted messages, never unadmitted inbox items), appends `prompt` as a trailing user message, and
+	// runs a single model call with no tool execution. `session.generate` hooks may edit the request or
+	// supply `result` to skip the model call; `session.model.request` runs with `kind: "generate"`. HTTP
+	// provider requests run `session.http.request` and `session.http.response` with `kind: "generate"`.
+	// The reply carries the generated `text` and normalized `usage`/`costUSD` when the provider reported
+	// usage. Errors: `404 session_not_found`, `400 invalid_body` when `prompt` is absent,
+	// `503 shutting_down` or `generate_unavailable`, `502 generate_failed` (or provider rate-limit /
+	// failure code) when the model call fails.
+	//
+	// POST /api/v1/sessions/{id}/generate
+	GenerateSession(ctx context.Context, request *GenerateRequest, params GenerateSessionParams) (*GenerateResponse, error)
 	// GetAttachment invokes getAttachment operation.
 	//
 	// Serves the stored bytes with the stored MIME type, `Content-Disposition: attachment` with an RFC
@@ -5671,6 +5687,121 @@ func (c *Client) sendForkSession(ctx context.Context, params ForkSessionParams) 
 
 	stage = "DecodeResponse"
 	result, err := decodeForkSessionResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// GenerateSession invokes generateSession operation.
+//
+// Generates text from the session's current context without mutating durable messages, the inbox, or
+// execution state (OpenCode V2 `session/generate.ts` alignment #24). The server resolves the session's
+// current agent profile and model, previews active conversation history (compaction checkpoints and
+// admitted messages, never unadmitted inbox items), appends `prompt` as a trailing user message, and
+// runs a single model call with no tool execution. `session.generate` hooks may edit the request or
+// supply `result` to skip the model call; `session.model.request` runs with `kind: "generate"`. HTTP
+// provider requests run `session.http.request` and `session.http.response` with `kind: "generate"`.
+// The reply carries the generated `text` and normalized `usage`/`costUSD` when the provider reported
+// usage. Errors: `404 session_not_found`, `400 invalid_body` when `prompt` is absent,
+// `503 shutting_down` or `generate_unavailable`, `502 generate_failed` (or provider rate-limit /
+// failure code) when the model call fails.
+//
+// POST /api/v1/sessions/{id}/generate
+func (c *Client) GenerateSession(ctx context.Context, request *GenerateRequest, params GenerateSessionParams) (*GenerateResponse, error) {
+	res, err := c.sendGenerateSession(ctx, request, params)
+	return res, err
+}
+
+func (c *Client) sendGenerateSession(ctx context.Context, request *GenerateRequest, params GenerateSessionParams) (res *GenerateResponse, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("generateSession"),
+		semconv.HTTPRequestMethodKey.String("POST"),
+		semconv.URLTemplateKey.String("/api/v1/sessions/{id}/generate"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, GenerateSessionOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/api/v1/sessions/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/generate"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeGenerateSessionRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeGenerateSessionResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}

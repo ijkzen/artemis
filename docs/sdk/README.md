@@ -476,6 +476,41 @@ and Anthropic Messages (`anthropic-messages`) — with no V2 `packages/ai` Provi
 packages, no provider WebSocket transport, and no provider-executed/hosted tools
 (all tool calls are Artemis-executed built-in or MCP function tools).
 
+## Transient text generation
+
+```go
+generated, err := client.Generate(ctx, session.ID, "Suggest three names for this module")
+```
+
+`Generate` calls `POST /api/v1/sessions/{id}/generate` (OpenCode V2
+`session/generate.ts` alignment #24). It resolves the session's current agent
+profile, system prefix, model, and permitted tools, previews active conversation
+history (compaction checkpoints plus admitted messages), and appends `prompt` as
+a trailing user message for one model stream. It never admits an inbox item,
+writes a durable message or session event, opens a Step, executes tool calls, or
+changes session streaming state, so it is safe to call while a session is busy.
+
+`Generate` returns `*protocol.GenerateResponse`: `text` and optional `usage`
+(normalized counts with advisory `costUSD` and `providerID`/`modelID`/`variant`
+when reported). Output uses the provider's default token budget unless a
+`session.generate` hook sets `options.maxTokens`. A `session.generate` hook can
+rewrite the request or set `event.Result` to return text without calling a
+provider; `session.model.request` then runs with `kind: "generate"` unless the
+hook short-circuited. Failures surface as `*sdk.APIError`: `404 session_not_found`,
+`429` for provider rate limits, `502` with the provider error code for other model
+failures, and `503 shutting_down` while the server drains.
+
+For all four request kinds (`primary`, `compaction`, `title`, `generate`),
+trusted in-process `session.http.request` and `session.http.response` hooks wrap
+the three HTTP provider adapters (`openai-chat`, `openai-responses`,
+`anthropic-messages`) on every attempt and after `session.model.request`
+`baseURL`/header edits. Request hooks may change URL, headers, and body (the
+modified request is what is sent); response hooks may change status, headers, and
+body before non-2xx classification and the SSE/JSON parser run. `providerID`
+registration options scope them to one provider. `experimental.ws.*` and
+`aisdk.*` hooks remain schema-only (no provider WebSocket transport or AI SDK
+layer, per alignment #22 and ADR-0017).
+
 ## Attachments
 
 Attachments are uploaded for one session and referenced by a prompt. The

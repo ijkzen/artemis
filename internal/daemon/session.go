@@ -12,6 +12,7 @@ import (
 	"github.com/ijkzen/artemis/internal/apierr"
 	"github.com/ijkzen/artemis/internal/catalog"
 	"github.com/ijkzen/artemis/internal/hook"
+	"github.com/ijkzen/artemis/internal/provider"
 	"github.com/ijkzen/artemis/internal/state"
 	"github.com/ijkzen/artemis/internal/todo"
 	"github.com/ijkzen/artemis/protocol"
@@ -432,6 +433,57 @@ func (h *Handler) CompactSession(ctx context.Context, params protocol.CompactSes
 			"compaction_failed", "the summary could not be generated")
 	}
 	return toCompaction(record), nil
+}
+
+// GenerateSession implements POST /api/v1/sessions/{id}/generate. It runs one
+// transient text generation against the session's current context without
+// admitting inbox items or writing durable messages or execution events.
+func (h *Handler) GenerateSession(ctx context.Context, req *protocol.GenerateRequest, params protocol.GenerateSessionParams) (*protocol.GenerateResponse, error) {
+	sessionID := string(params.ID)
+	if _, err := h.store.GetSession(ctx, sessionID); err != nil {
+		return nil, notFound(err, "session_not_found", "session not found")
+	}
+	if h.runtime == nil {
+		return nil, apierr.New(http.StatusServiceUnavailable, apierr.TypeUnavailable,
+			"generate_unavailable", "text generation is not available in this build")
+	}
+	if !h.runtime.Accepting() {
+		return nil, apierr.New(http.StatusServiceUnavailable, apierr.TypeUnavailable,
+			"shutting_down", "the server is shutting down")
+	}
+	result, err := h.runtime.GenerateSession(ctx, sessionID, req.Prompt)
+	if err != nil {
+		if errors.Is(err, state.ErrNotFound) {
+			return nil, notFound(err, "session_not_found", "session not found")
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		var providerErr *provider.Error
+		if errors.As(err, &providerErr) {
+			message := providerErr.Message
+			if message == "" {
+				message = "the generation request failed"
+			}
+			if providerErr.Code == provider.CodeRateLimited {
+				return nil, apierr.New(http.StatusTooManyRequests, apierr.TypeTooManyRequests,
+					providerErr.Code, message)
+			}
+			code := providerErr.Code
+			if code == "" {
+				code = "generate_failed"
+			}
+			return nil, apierr.New(http.StatusBadGateway, apierr.TypeUnavailable, code, message)
+		}
+		h.logger.ErrorContext(ctx, "daemon: generate session text", "session", sessionID, "error", err)
+		return nil, apierr.New(http.StatusBadGateway, apierr.TypeUnavailable,
+			"generate_failed", "the generation request failed")
+	}
+	out := &protocol.GenerateResponse{Text: result.Text}
+	if result.Usage != nil {
+		out.Usage = protocol.NewOptUsage(toWireUsage(result.Usage))
+	}
+	return out, nil
 }
 
 // InterruptSession implements POST /api/v1/sessions/{id}/interrupt. It

@@ -510,7 +510,11 @@ func (r *Runtime) streamSummary(ctx context.Context, request provider.Request, t
 		}
 	}()
 
-	stream, err := r.opts.Provider.Stream(ctx, request)
+	agentID := target.agent
+	if agentID == "" {
+		agentID = protocol.DefaultAgentID
+	}
+	stream, err := r.providerStream(ctx, target.sessionID, agentID, hook.RequestKindCompaction, request)
 	if err != nil {
 		return "", err
 	}

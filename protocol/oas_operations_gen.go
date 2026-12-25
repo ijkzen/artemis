@@ -45,6 +45,7 @@ const (
 	EditInboxItemOperation            OperationName = "EditInboxItem"
 	ExportSessionOperation            OperationName = "ExportSession"
 	ForkSessionOperation              OperationName = "ForkSession"
+	GenerateSessionOperation          OperationName = "GenerateSession"
 	GetAttachmentOperation            OperationName = "GetAttachment"
 	GetAutomationOperation            OperationName = "GetAutomation"
 	GetConfigOperation                OperationName = "GetConfig"

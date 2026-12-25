@@ -4868,6 +4868,95 @@ func (s *ExportSessionOKHeaders) SetResponse(val ExportSessionOK) {
 	s.Response = val
 }
 
+// Ref: #/components/schemas/GenerateRequest
+type GenerateRequest struct {
+	// Text appended as a trailing user message to the transient history preview for this generation only.
+	// It is never admitted to the session's inbox or written as a durable message.
+	Prompt          string `json:"prompt"`
+	AdditionalProps GenerateRequestAdditional
+}
+
+// GetPrompt returns the value of Prompt.
+func (s *GenerateRequest) GetPrompt() string {
+	return s.Prompt
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *GenerateRequest) GetAdditionalProps() GenerateRequestAdditional {
+	return s.AdditionalProps
+}
+
+// SetPrompt sets the value of Prompt.
+func (s *GenerateRequest) SetPrompt(val string) {
+	s.Prompt = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *GenerateRequest) SetAdditionalProps(val GenerateRequestAdditional) {
+	s.AdditionalProps = val
+}
+
+type GenerateRequestAdditional map[string]jx.Raw
+
+func (s *GenerateRequestAdditional) init() GenerateRequestAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/GenerateResponse
+type GenerateResponse struct {
+	// Generated assistant text (from the model or a `session.generate` hook `result` short-circuit). Never
+	// persisted as a message.
+	Text            string   `json:"text"`
+	Usage           OptUsage `json:"usage"`
+	AdditionalProps GenerateResponseAdditional
+}
+
+// GetText returns the value of Text.
+func (s *GenerateResponse) GetText() string {
+	return s.Text
+}
+
+// GetUsage returns the value of Usage.
+func (s *GenerateResponse) GetUsage() OptUsage {
+	return s.Usage
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *GenerateResponse) GetAdditionalProps() GenerateResponseAdditional {
+	return s.AdditionalProps
+}
+
+// SetText sets the value of Text.
+func (s *GenerateResponse) SetText(val string) {
+	s.Text = val
+}
+
+// SetUsage sets the value of Usage.
+func (s *GenerateResponse) SetUsage(val OptUsage) {
+	s.Usage = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *GenerateResponse) SetAdditionalProps(val GenerateResponseAdditional) {
+	s.AdditionalProps = val
+}
+
+type GenerateResponseAdditional map[string]jx.Raw
+
+func (s *GenerateResponseAdditional) init() GenerateResponseAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
 type GetAttachmentOKApplicationOctetStream struct {
 	Data io.Reader
 }

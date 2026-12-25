@@ -144,6 +144,8 @@ func WithJobs(manager *jobs.Manager) HandlerOption {
 }
 
 // WithHooks attaches the hook registry the prompt admission path consults.
+// Model request and HTTP hooks are attached to the agent runtime and provider
+// registry through agent.Options.Hooks and registry.Options.Hooks.
 func WithHooks(hooks *hook.Registry) HandlerOption {
 	return func(h *Handler) { h.hooks = hooks }
 }

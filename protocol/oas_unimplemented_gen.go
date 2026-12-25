@@ -536,6 +536,25 @@ func (UnimplementedHandler) ForkSession(ctx context.Context, params ForkSessionP
 	return r, ht.ErrNotImplemented
 }
 
+// GenerateSession implements generateSession operation.
+//
+// Generates text from the session's current context without mutating durable messages, the inbox, or
+// execution state (OpenCode V2 `session/generate.ts` alignment #24). The server resolves the session's
+// current agent profile and model, previews active conversation history (compaction checkpoints and
+// admitted messages, never unadmitted inbox items), appends `prompt` as a trailing user message, and
+// runs a single model call with no tool execution. `session.generate` hooks may edit the request or
+// supply `result` to skip the model call; `session.model.request` runs with `kind: "generate"`. HTTP
+// provider requests run `session.http.request` and `session.http.response` with `kind: "generate"`.
+// The reply carries the generated `text` and normalized `usage`/`costUSD` when the provider reported
+// usage. Errors: `404 session_not_found`, `400 invalid_body` when `prompt` is absent,
+// `503 shutting_down` or `generate_unavailable`, `502 generate_failed` (or provider rate-limit /
+// failure code) when the model call fails.
+//
+// POST /api/v1/sessions/{id}/generate
+func (UnimplementedHandler) GenerateSession(ctx context.Context, req *GenerateRequest, params GenerateSessionParams) (r *GenerateResponse, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
 // GetAttachment implements getAttachment operation.
 //
 // Serves the stored bytes with the stored MIME type, `Content-Disposition: attachment` with an RFC

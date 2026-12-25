@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -640,6 +641,27 @@ func (r *Runtime) applySessionContextHook(sessionID string, execution *activeExe
 	}
 	r.opts.Hooks.TriggerSessionContext(event)
 	applySessionContext(event, request, originals)
+}
+
+// providerStream opens one provider stream with the session HTTP hook scope on
+// the context, so every physical HTTP send of the request (including agent
+// retries) triggers session http.request and http.response hooks with the
+// matching kind and providerID.
+func (r *Runtime) providerStream(ctx context.Context, sessionID, agentID string, kind hook.SessionRequestKind,
+	request provider.Request) (provider.Stream, error) {
+	if agentID == "" {
+		agentID = protocol.DefaultAgentID
+	}
+	ref := modelRef(request.Model)
+	ctx = provider.WithHTTPHookScope(ctx, provider.HTTPHookScope{
+		SessionID:  sessionID,
+		Agent:      agentID,
+		ProviderID: ref.ProviderID,
+		ModelID:    ref.ID,
+		Variant:    ref.Variant,
+		Kind:       string(kind),
+	})
+	return r.opts.Provider.Stream(ctx, request)
 }
 
 // applyModelRequestHook runs session.model.request immediately before a model
