@@ -91,10 +91,9 @@ func (UnimplementedHandler) CompactSession(ctx context.Context, params CompactSe
 
 // ConnectMCPServer implements connectMCPServer operation.
 //
-// Records the explicit enable of a `needs_approval` project server and connects it. `targetHash` must
-// be the hash the listing reported; a mismatch is `409 mcp_target_changed`, so a stale page cannot
-// approve a command the user never saw. For any other server, including a global one a disconnect
-// switched off, the call clears the off switch and re-lists the server's tools and resources. Errors:
+// Connects a server and clears the process-local off switch recorded by a disconnect, for global and
+// project servers alike. For a legacy `needs_approval` project status, `targetHash` must match the
+// hash the listing reported; a mismatch is `409 mcp_target_changed`. Errors:
 // `404 workspace_not_found`, `404 mcp_server_not_found`, `409 mcp_target_changed`.
 //
 // POST /api/v1/workspaces/{id}/mcp/{server}/connect
@@ -368,8 +367,9 @@ func (UnimplementedHandler) DeleteCredential(ctx context.Context, params DeleteC
 
 // DeleteMCPServer implements deleteMCPServer operation.
 //
-// A project-declared server loses its recorded enable and tool pins and returns to `needs_approval`;
-// the file-authored declaration stays. A global server is removed from the global configuration
+// A project-declared server disconnects, loses its legacy recorded enable, tool pins, and saved
+// permission rules, and stays switched off for this process; the file-authored declaration stays, and
+// an explicit connect starts it again. A global server is removed from the global configuration
 // document, which is how the UI deletes a server it created. Errors: `404 workspace_not_found`,
 // `404 mcp_server_not_found`, `503 config_unavailable` for a global server when no configuration
 // manager is attached.
@@ -472,10 +472,9 @@ func (UnimplementedHandler) DeleteWorktree(ctx context.Context, params DeleteWor
 
 // DisconnectMCPServer implements disconnectMCPServer operation.
 //
-// Disconnects the server and records the off switch until an explicit connect or a server restart. A
-// global declaration keeps its `enabled` value, so the disconnect lasts for this process only. A
-// project server loses its recorded enable and returns to `needs_approval`, which means connecting it
-// again needs a fresh enable with its target hash. Errors: `404 workspace_not_found`,
+// Disconnects the server and records the off switch until an explicit connect or a server restart.
+// Both global and project declarations keep their configured `enabled` value and their tool pins, so
+// the switch lasts for this process only. Errors: `404 workspace_not_found`,
 // `404 mcp_server_not_found`.
 //
 // POST /api/v1/workspaces/{id}/mcp/{server}/disconnect
@@ -850,10 +849,9 @@ func (UnimplementedHandler) ListMCPResources(ctx context.Context, params ListMCP
 // ListMCPServers implements listMCPServers operation.
 //
 // Returns every MCP server the workspace resolves, whether declared globally or by the project, in
-// name order. This is the MCP settings page's data source. A project-declared server starts
-// `needs_approval` and cannot run until it is enabled with the target hash the listing reports.
-// Credentials, header values, and environment values are never returned. Errors:
-// `404 workspace_not_found`.
+// name order. This is the MCP settings page's data source. Both global and project servers connect
+// automatically unless explicitly disabled by configuration or a user switch. Credentials, header
+// values, and environment values are never returned. Errors: `404 workspace_not_found`.
 //
 // GET /api/v1/workspaces/{id}/mcp
 func (UnimplementedHandler) ListMCPServers(ctx context.Context, params ListMCPServersParams) (r *MCPServerList, _ error) {

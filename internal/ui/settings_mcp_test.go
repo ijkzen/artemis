@@ -15,8 +15,8 @@ import (
 
 // mcpWireList is the fake's listing: a ready global stdio server (with the
 // configured protocol and isolation settings for the edit form), a failed
-// global HTTP server, a switched-off global server, one pending project
-// server, and one approved project server.
+// global HTTP server, a switched-off global server, a switched-off project
+// server, and an auto-connected ready project server.
 const mcpWireList = `{"servers":[
 	{"name":"filesystem","source":"global","state":"ready","toolCount":2,"tools":[],
 	 "command":["npx","-y","filesystem-mcp"],
@@ -26,8 +26,8 @@ const mcpWireList = `{"servers":[
 	 "error":"dial tcp: connection refused","diagnostics":"stderr tail"},
 	{"name":"off","source":"global","state":"disabled","toolCount":0,"tools":[],
 	 "command":["sleep","1000"]},
-	{"name":"context7","source":"project","state":"needs_approval","toolCount":0,"tools":[],
-	 "targetHash":"hash-1","command":["npx","-y","context7-mcp"]},
+	{"name":"context7","source":"project","state":"disabled","toolCount":0,"tools":[],
+	 "command":["npx","-y","context7-mcp"]},
 	{"name":"docs","source":"project","state":"ready","toolCount":1,"tools":[],
 	 "url":"https://mcp.example.test/sse"}]}`
 
@@ -80,8 +80,9 @@ func TestMCPSettingsResourcesDialog(t *testing.T) {
 	}, "the read")
 }
 
-// The listing carries every server in the attention order the reference
-// sorts: the failed and pending rows first, the rest by name.
+// The listing carries every server with a switch and no project-approval
+// banner or extra approval button: failed rows come first, and project rows
+// follow the same on/off switch model as global rows.
 func TestMCPSettingsListsTheWorkspaceServers(t *testing.T) {
 	h := newDesktopHarness(t)
 	tt := openMCPSettings(t, h)
@@ -92,15 +93,16 @@ func TestMCPSettingsListsTheWorkspaceServers(t *testing.T) {
 		"stdio · npx -y filesystem-mcp",
 		"Connection failed",
 		"stdio · sleep 1000",
-		"Needs approval", "npx -y context7-mcp",
+		"stdio · npx -y context7-mcp",
 		"http · https://mcp.example.test/sse",
 	} {
 		if !textsContain(texts, want) {
 			t.Errorf("the listing lost %q: %q", want, texts)
 		}
 	}
-	// Every row carries a switch; the pending row also carries its approval
-	// button, and both stand before the ready rows.
+	if textsContain(texts, "Needs approval") {
+		t.Errorf("the listing still shows project MCP approval copy: %q", texts)
+	}
 	switches := 0
 	for _, info := range tt.AccessAll() {
 		if info.Role == ui.RoleSwitch {
@@ -110,11 +112,14 @@ func TestMCPSettingsListsTheWorkspaceServers(t *testing.T) {
 	if switches != 5 {
 		t.Errorf("switches = %d, want one per server", switches)
 	}
-	if _, ok := tt.AccessByRole(ui.RoleButton, "Enable"); !ok {
-		t.Errorf("the pending row's approval button is missing: %q", texts)
+	if _, ok := tt.AccessByRole(ui.RoleButton, "Enable"); ok {
+		t.Errorf("a separate approval button is still rendered: %q", texts)
 	}
 	if _, ok := tt.AccessByRole(ui.RoleSwitch, "Enable off"); !ok {
-		t.Errorf("the off server's switch is missing: %q", texts)
+		t.Errorf("the off global server's switch is missing: %q", texts)
+	}
+	if _, ok := tt.AccessByRole(ui.RoleSwitch, "Enable context7"); !ok {
+		t.Errorf("the switched-off project server's switch is missing: %q", texts)
 	}
 }
 
@@ -410,8 +415,9 @@ func TestMCPSettingsTogglesServers(t *testing.T) {
 	h.fake.setRoute("POST", mcpServerPath("filesystem")+"/disconnect", http.StatusOK, `{"servers":[]}`)
 	h.fake.setRoute("POST", mcpServerPath("off")+"/connect", http.StatusOK, `{"servers":[]}`)
 	h.fake.setRoute("POST", mcpServerPath("context7")+"/connect", http.StatusOK, `{"servers":[]}`)
+	h.fake.setRoute("POST", mcpServerPath("docs")+"/disconnect", http.StatusOK, `{"servers":[]}`)
 
-	// The ready server's switch turns it off.
+	// The ready global server's switch turns it off.
 	info, ok := tt.AccessByRole(ui.RoleSwitch, "Enable filesystem")
 	if !ok {
 		t.Fatalf("the filesystem switch is missing: %q", tt.Texts())
@@ -422,7 +428,7 @@ func TestMCPSettingsTogglesServers(t *testing.T) {
 		return agentRequests(h, "POST", mcpServerPath("filesystem")+"/disconnect") > before
 	}, "the disable")
 
-	// The switched-off server's switch brings it back.
+	// The switched-off global server's switch brings it back.
 	afterOff, ok := tt.AccessByRole(ui.RoleSwitch, "Enable off")
 	if !ok {
 		t.Fatalf("the off switch is missing: %q", tt.Texts())
@@ -433,16 +439,27 @@ func TestMCPSettingsTogglesServers(t *testing.T) {
 		return agentRequests(h, "POST", mcpServerPath("off")+"/connect") > before
 	}, "the reconnect")
 
-	// The pending project server's switch approves with its hash.
-	pending, ok := tt.AccessByRole(ui.RoleSwitch, "Enable context7")
+	// A switched-off project server's switch reconnects it through /connect.
+	projectOff, ok := tt.AccessByRole(ui.RoleSwitch, "Enable context7")
 	if !ok {
 		t.Fatalf("the context7 switch is missing: %q", tt.Texts())
 	}
 	before = agentRequests(h, "POST", mcpServerPath("context7")+"/connect")
-	tt.ClickAt(pending.Bounds.X+pending.Bounds.W/2, pending.Bounds.Y+pending.Bounds.H/2)
+	tt.ClickAt(projectOff.Bounds.X+projectOff.Bounds.W/2, projectOff.Bounds.Y+projectOff.Bounds.H/2)
 	awaitSettings(t, tt, func() bool {
-		return strings.Contains(h.fake.lastPost("/connect"), `"targetHash":"hash-1"`)
-	}, "the approval")
+		return agentRequests(h, "POST", mcpServerPath("context7")+"/connect") > before
+	}, "the project re-enable")
+
+	// A ready (auto-connected) project server's switch disables it.
+	projectOn, ok := tt.AccessByRole(ui.RoleSwitch, "Enable docs")
+	if !ok {
+		t.Fatalf("the docs project switch is missing: %q", tt.Texts())
+	}
+	before = agentRequests(h, "POST", mcpServerPath("docs")+"/disconnect")
+	tt.ClickAt(projectOn.Bounds.X+projectOn.Bounds.W/2, projectOn.Bounds.Y+projectOn.Bounds.H/2)
+	awaitSettings(t, tt, func() bool {
+		return agentRequests(h, "POST", mcpServerPath("docs")+"/disconnect") > before
+	}, "the project disable")
 }
 
 func TestMCPSettingsDeletesWithConfirmation(t *testing.T) {

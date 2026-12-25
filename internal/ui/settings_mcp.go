@@ -40,12 +40,9 @@ type mcpRow struct {
 // open, save, or delete. A project server is file-authored and read-only.
 func (r mcpRow) editable() bool { return r.source == "global" }
 
-// enabled reports the switch's state: a global server runs unless it was
-// switched off, and a project server runs only after its recorded enable.
+// enabled reports the switch's state: a server of either source is on unless
+// it is switched off. Project servers connect by default without an approval.
 func (r mcpRow) enabled() bool {
-	if r.source == "project" {
-		return r.state != "needs_approval"
-	}
 	return r.state != "disabled"
 }
 
@@ -264,17 +261,17 @@ func (d *Desktop) mcpGroup(c *ui.Context, server *clientcore.ServerCore, workspa
 	})
 }
 
-// orderMCPRows puts the rows that need a decision — failed and pending
-// project servers — ahead of the rest, which keep their name order.
+// orderMCPRows puts failed rows ahead of the rest, which keep their listing
+// order.
 func orderMCPRows(rows []mcpRow) []mcpRow {
 	out := make([]mcpRow, 0, len(rows))
 	for _, row := range rows {
-		if row.state == "failed" || row.state == "needs_approval" {
+		if row.state == "failed" {
 			out = append(out, row)
 		}
 	}
 	for _, row := range rows {
-		if row.state != "failed" && row.state != "needs_approval" {
+		if row.state != "failed" {
 			out = append(out, row)
 		}
 	}
@@ -325,7 +322,7 @@ func mcpStatusDot(c *ui.Context, row mcpRow) {
 	switch row.state {
 	case "ready":
 		color = t.Success
-	case "connecting", "needs_approval":
+	case "connecting":
 		color = t.Warning
 	case "failed":
 		color = t.Danger
@@ -347,20 +344,17 @@ func mcpStateReason(c *ui.Context, row mcpRow) string {
 		return msg(c, "settings.mcp.state.connecting", nil)
 	case "failed":
 		return msg(c, "settings.mcp.state.failed", nil)
-	case "needs_approval":
-		return msg(c, "settings.mcp.state.pending", nil)
 	}
 	return msg(c, "settings.mcp.state.disabled", nil)
 }
 
 // mcpServerRow is one server's row. The leading area — the icon and the
-// text — is the button that opens an editable row's form; the switch and
-// the approval action live outside it, so they stay their own controls,
-// and the detail lines a button must not swallow run under the lead.
+// text — is the button that opens an editable row's form; the switch lives
+// outside it, so it stays its own control, and the failure detail lines a
+// button must not swallow run under the lead.
 func (d *Desktop) mcpServerRow(c *ui.Context, server *clientcore.ServerCore, workspace string, row mcpRow) {
 	t := c.Theme()
-	hasDetails := row.state == "failed" ||
-		(row.source == "project" && row.state == "needs_approval")
+	hasDetails := row.state == "failed"
 	ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
 		lead := ui.Column(c).Grow(1).MinWidth(0)
 		lead.Children(func() {
@@ -384,17 +378,12 @@ func (d *Desktop) mcpServerRow(c *ui.Context, server *clientcore.ServerCore, wor
 			if hasDetails {
 				details := ui.Column(c).FillWidth().Gap(4).
 					Padding(0, clientui.SettingsRowInsetX, clientui.SettingsRowInsetY, leadDetailInset)
-				details.Children(func() { d.mcpRowDetails(c, server, workspace, row) })
+				details.Children(func() { d.mcpRowDetails(c, row) })
 			}
 		})
 		actions := ui.Row(c).Shrink(0).Gap(clientui.Space8).AlignItems(ui.Center).
 			Padding(0, clientui.SettingsRowInsetX, 0, clientui.Space8)
 		actions.Children(func() {
-			if row.state == "needs_approval" {
-				if ui.Button(c, msg(c, "settings.mcp.enable", nil)).Clicked() {
-					d.toggleMCPServer(server, workspace, row, true)
-				}
-			}
 			if row.state == "ready" {
 				if ui.Button(c, msg(c, "settings.mcp.resources.title", nil)).Clicked() {
 					d.openMCPResources(server, workspace, row.name)
@@ -430,12 +419,9 @@ func mcpRowLead(c *ui.Context, row mcpRow) {
 	mcpStatusBadge(c, row)
 	ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
 		ui.Text(c, row.name).FontSize(clientui.SettingsIntroSize).SingleLine()
-		// The description: the transport, plus the exact target. A pending
-		// project row keeps its target for the detail lines under the lead,
-		// where the approval decision reads it, so it does not show twice.
-		pending := row.source == "project" && row.state == "needs_approval"
+		// The description: the transport, plus the exact target.
 		var description string
-		if row.target() != "" && !pending {
+		if row.target() != "" {
 			description = msg(c, "settings.mcp.describe", map[string]any{
 				"type": mcpTypeLabel(c, row), "target": row.target(),
 			})
@@ -446,20 +432,9 @@ func mcpRowLead(c *ui.Context, row mcpRow) {
 	})
 }
 
-// mcpRowDetails is the content a button must not swallow: a pending
-// project row's exact command or URL and its approval line, and a failed
-// row's summary with the details popover.
-func (d *Desktop) mcpRowDetails(c *ui.Context, server *clientcore.ServerCore, workspace string, row mcpRow) {
-	t := c.Theme()
-	if row.source == "project" && row.state == "needs_approval" {
-		// The exact command or URL the enable's decision is about, element
-		// by element, never a summary.
-		if row.target() != "" {
-			ui.Text(c, row.target()).FontSize(12).TextColor(t.TextMuted).SingleLine()
-		}
-		ui.Text(c, msg(c, "settings.mcp.needsApproval", nil)).
-			FontSize(12).TextColor(t.TextMuted)
-	}
+// mcpRowDetails is the content a button must not swallow: a failed row's
+// summary with the details popover.
+func (d *Desktop) mcpRowDetails(c *ui.Context, row mcpRow) {
 	if row.state == "failed" {
 		d.mcpFailureLine(c, row)
 	}
@@ -1233,20 +1208,17 @@ func (d *Desktop) refreshMCP(server *clientcore.ServerCore, workspace string) {
 }
 
 // toggleMCPServer applies one switch flip. The listing's state flips at
-// once — connecting on enable, off or pending on disable — so the switch
+// once — connecting on enable, disabled on switch-off — so the switch
 // never rebounds, and the refetch carries the server's truth. It runs off
-// the UI thread; the connect endpoint approves a pending project server
-// when the state asks for it, so one call covers both directions.
+// the UI thread; the connect endpoint re-enables a switched-off server of
+// either source, so one call covers both directions.
 func (d *Desktop) toggleMCPServer(server *clientcore.ServerCore, workspace string, row mcpRow, enable bool) {
 	d.mu.Lock()
 	for i := range d.mcpList {
 		if d.mcpList[i].name == row.name {
-			switch {
-			case enable:
+			if enable {
 				d.mcpList[i].state = "connecting"
-			case row.source == "project":
-				d.mcpList[i].state = "needs_approval"
-			default:
+			} else {
 				d.mcpList[i].state = "disabled"
 			}
 			break

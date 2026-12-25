@@ -98,9 +98,9 @@ type ServerConfig struct {
 	// Workdir is the stdio working directory. Empty uses the process working
 	// directory; the manager always resolves it to the workspace root.
 	Workdir string
-	// Disabled is a global declaration's `enabled: false`. The manager never
-	// connects a disabled server; a project server ignores it in favor of its
-	// recorded enable.
+	// Disabled is a declaration's `enabled: false` (or `disabled: true`), for
+	// either global or project servers. Automatic connect cycles skip it; an
+	// explicit manual Connect may override it for this process.
 	Disabled bool
 	// ProtocolVersion is the configured MCP protocol revision: empty
 	// negotiates the newest era the server accepts, "legacy" speaks the

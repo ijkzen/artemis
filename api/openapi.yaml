@@ -2851,9 +2851,9 @@ paths:
       description: |
         Returns every MCP server the workspace resolves, whether declared
         globally or by the project, in name order. This is the MCP settings
-        page's data source. A project-declared server starts `needs_approval`
-        and cannot run until it is enabled with the target hash the listing
-        reports. Credentials, header values, and environment values are never
+        page's data source. Both global and project servers connect
+        automatically unless explicitly disabled by configuration or a user
+        switch. Credentials, header values, and environment values are never
         returned. Errors: `404 workspace_not_found`.
       responses:
         "200":
@@ -2904,16 +2904,17 @@ paths:
       operationId: deleteMCPServer
       summary: Remove a server
       description: |
-        A project-declared server loses its recorded enable and tool pins and
-        returns to `needs_approval`; the file-authored declaration stays. A
-        global server is removed from the global configuration document, which
-        is how the UI deletes a server it created. Errors: `404
-        workspace_not_found`, `404 mcp_server_not_found`, `503
+        A project-declared server disconnects, loses its legacy recorded
+        enable, tool pins, and saved permission rules, and stays switched off
+        for this process; the file-authored declaration stays, and an explicit
+        connect starts it again. A global server is removed from the global
+        configuration document, which is how the UI deletes a server it created.
+        Errors: `404 workspace_not_found`, `404 mcp_server_not_found`, `503
         config_unavailable` for a global server when no configuration manager
         is attached.
       responses:
         "204":
-          description: The server is removed or its approval is cleared.
+          description: The server is removed or switched off with its trust cleared.
         default:
           $ref: "#/components/responses/Error"
   /api/v1/workspaces/{id}/mcp/{server}/connect:
@@ -2922,15 +2923,13 @@ paths:
       - $ref: "#/components/parameters/MCPServerName"
     post:
       operationId: connectMCPServer
-      summary: Connect a server, or enable a project server
+      summary: Connect or re-enable a server
       description: |
-        Records the explicit enable of a `needs_approval` project server and
-        connects it. `targetHash` must be the hash the listing reported; a
-        mismatch is `409 mcp_target_changed`, so a stale page cannot approve a
-        command the user never saw. For any other server, including a global
-        one a disconnect switched off, the call clears the off switch and
-        re-lists the server's tools and resources. Errors: `404
-        workspace_not_found`, `404 mcp_server_not_found`, `409
+        Connects a server and clears the process-local off switch recorded by
+        a disconnect, for global and project servers alike. For a legacy
+        `needs_approval` project status, `targetHash` must match the hash the
+        listing reported; a mismatch is `409 mcp_target_changed`. Errors:
+        `404 workspace_not_found`, `404 mcp_server_not_found`, `409
         mcp_target_changed`.
       requestBody:
         required: false
@@ -2956,11 +2955,10 @@ paths:
       summary: Switch a server off
       description: |
         Disconnects the server and records the off switch until an explicit
-        connect or a server restart. A global declaration keeps its `enabled`
-        value, so the disconnect lasts for this process only. A project server
-        loses its recorded enable and returns to `needs_approval`, which means
-        connecting it again needs a fresh enable with its target hash. Errors:
-        `404 workspace_not_found`, `404 mcp_server_not_found`.
+        connect or a server restart. Both global and project declarations keep
+        their configured `enabled` value and their tool pins, so the switch
+        lasts for this process only. Errors: `404 workspace_not_found`,
+        `404 mcp_server_not_found`.
       responses:
         "204":
           description: The server is disconnected.
@@ -5840,7 +5838,9 @@ components:
             - connecting
             - ready
             - failed
-          description: The connection state.
+          description: |
+            The connection state. `needs_approval` is retained for wire
+            compatibility; servers are no longer parked in it.
         error:
           type: string
           description: Why a server failed, sanitized. Never carries a secret.
@@ -5878,21 +5878,20 @@ components:
         targetHash:
           type: string
           description: |
-            The hash a project server must be enabled for. Present only while
-            the server waits for an enable.
+            Legacy target hash for a `needs_approval` status. Auto-connected
+            project servers do not report it.
         command:
           type: array
           description: |
-            A stdio server's exact argv, element by element, as the user must
-            see it before enabling a project-declared server. Never carries a
-            credential value.
+            A stdio server's exact argv, element by element, for display in
+            settings and diagnostics. Never carries a credential value.
           items:
             type: string
         url:
           type: string
           description: |
-            An HTTP server's exact endpoint, as the user must see it before
-            enabling a project-declared server.
+            An HTTP server's exact endpoint, for display in settings and
+            diagnostics.
         diagnostics:
           type: string
           description: |
@@ -5995,7 +5994,9 @@ components:
             Absent shares per session.
         enabled:
           type: boolean
-          description: The durable off switch. A project server always starts disabled.
+          description: |
+            The explicit off switch (`enabled: false`) for a global or project
+            server. Absent defaults to enabled for both sources.
     MCPConnectRequest:
       type: object
       additionalProperties: false
@@ -6003,8 +6004,8 @@ components:
         targetHash:
           type: string
           description: |
-            The hash the listing reported for a project server. Required to
-            enable one; it must match the current declaration.
+            Legacy target hash echoed only for a `needs_approval` status.
+            Ordinary connect and re-enable calls may omit it.
     MCPResourceList:
       type: object
       additionalProperties: true

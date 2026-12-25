@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"context"
 	"sync"
 	"testing"
 )
@@ -109,5 +110,28 @@ func TestRecordAnnouncesReplacementConnectionDeltas(t *testing.T) {
 	change = got[0].change
 	if len(change.Added)+len(change.Removed)+len(change.Changed) != 0 || change.ResourcesChanged {
 		t.Errorf("the same-set reconnect announced a delta: %+v", change)
+	}
+}
+
+// TestConnectOneKeepsAnExistingReadyConnection proves an automatic
+// ConnectWorkspace pass leaves an already-connected server untouched rather
+// than opening and orphaning a replacement connection on every refresh.
+func TestConnectOneKeepsAnExistingReadyConnection(t *testing.T) {
+	t.Parallel()
+
+	manager := NewManager(ManagerOptions{})
+	t.Cleanup(func() { manager.Close() })
+	conn := &Conn{}
+	live := &liveServer{
+		cfg:   ManagerServer{Config: ServerConfig{Name: "proj", Type: TypeHTTP, URL: "https://example.com/mcp"}},
+		state: StateReady,
+		conn:  conn,
+	}
+	manager.spaces["ws_1"] = map[string]*liveServer{"proj": live}
+	if err := manager.connectOne(context.Background(), "ws_1", live); err != nil {
+		t.Fatalf("connectOne: %v", err)
+	}
+	if live.conn != conn || live.state != StateReady {
+		t.Fatalf("connectOne replaced a settled connection: conn=%p want %p, state=%q", live.conn, conn, live.state)
 	}
 }

@@ -275,9 +275,9 @@ type Command struct {
 	Disabled    bool   `json:"disabled,omitempty"`
 }
 
-// MCPServer is one MCP server declaration. A project-declared server is
-// forced disabled until the user explicitly enables it, and its enable is
-// recorded with the hash of the command or URL it was shown for.
+// MCPServer is one MCP server declaration. Both global and project servers
+// default to enabled; an explicit `enabled: false` or `disabled: true` switches
+// one off.
 type MCPServer struct {
 	ID      string   `json:"-"`
 	Type    string   `json:"type,omitempty"`
@@ -302,14 +302,16 @@ type MCPServer struct {
 	// Isolation shares one stdio process across the workspace's sessions when
 	// "workspace"; empty keeps one per session.
 	Isolation string `json:"isolation,omitempty"`
-	// Enabled is the durable switch. A global server connects unless the
-	// document explicitly says false; EnabledSet distinguishes that from an
-	// absent key.
+	// Enabled is the declaration's switch. A server of either source connects
+	// unless the document explicitly switches it off; EnabledSet
+	// distinguishes an explicit false from an absent key.
 	Enabled bool `json:"enabled,omitempty"`
-	// EnabledSet reports that the document named `enabled` explicitly.
+	// EnabledSet reports that the declaration explicitly switched the server
+	// on or off (`enabled` or `disabled`).
 	EnabledSet bool `json:"-"`
-	// Project marks a server contributed by project config. It never connects
-	// until an explicit enable records its target hash.
+	// Project marks a server contributed by project config. It auto-connects
+	// by default like a global server and is still subject to the MCP
+	// permission gate on every tool call.
 	Project bool `json:"-"`
 }
 

@@ -1,5 +1,5 @@
 // The MCP settings page: the workspace's servers as tiles with an overflow
-// menu and a long-press action sheet (enable/approve, resources, failure
+// menu and a long-press action sheet (enable/disable, resources, failure
 // details, edit, delete), a search field, and an in-place create/edit form
 // with the full field set and a JSON mode. The pure form and JSON conversion
 // live in clientcore so both shells write identical declarations.
@@ -36,11 +36,9 @@ type mobileMCPServer struct {
 // deleted: only a global declaration may; a project server is file-authored.
 func (r mobileMCPServer) editable() bool { return r.source == "global" }
 
-// enabled reports the state the enable and disable actions reflect.
+// enabled reports the state the enable and disable actions reflect. Project
+// servers are on by default like global ones.
 func (r mobileMCPServer) enabled() bool {
-	if r.source == "project" {
-		return r.state != "needs_approval"
-	}
 	return r.state != "disabled"
 }
 
@@ -204,10 +202,6 @@ func (m *Mobile) mcpCard(c *ui.Context) {
 								MenuHint: msg(c, "settings.servers.manageNamed", map[string]any{"name": row.name}),
 							}, func() {
 								clientui.SettingsTileMeta(c, mobileMCPMeta(c, row))
-								if row.source == "project" && row.state == "needs_approval" && row.target() != "" {
-									clientui.SettingsTileMeta(c, row.target())
-									clientui.SettingsTileMeta(c, msg(c, "settings.mcp.needsApproval", nil))
-								}
 								if row.state == "failed" {
 									ui.Text(c, msg(c, "settings.mcp.failed", nil)).FontSize(12).
 										TextColor(t.Danger).SingleLine()
@@ -231,12 +225,12 @@ func (m *Mobile) mcpCard(c *ui.Context) {
 func mcpOrderTiles(list []mobileMCPServer) []mobileMCPServer {
 	out := make([]mobileMCPServer, 0, len(list))
 	for _, row := range list {
-		if row.state == "failed" || row.state == "needs_approval" {
+		if row.state == "failed" {
 			out = append(out, row)
 		}
 	}
 	for _, row := range list {
-		if row.state != "failed" && row.state != "needs_approval" {
+		if row.state != "failed" {
 			out = append(out, row)
 		}
 	}
@@ -253,8 +247,6 @@ func mobileMCPStateDot(c *ui.Context, state string) {
 		dot.BorderWidth(1).BorderColor(t.Warning)
 	case "failed":
 		dot.Background(t.Danger)
-	case "needs_approval":
-		dot.Background(t.Warning)
 	default:
 		dot.BorderWidth(1).BorderColor(t.TextMuted)
 	}
@@ -309,7 +301,7 @@ func (m *Mobile) mcpMenuActions(server *clientcore.ServerCore, workspace string,
 			},
 		})
 	}
-	enable := !row.enabled() || row.state == "needs_approval"
+	enable := !row.enabled()
 	label := msgNow("settings.mcp.disable", nil)
 	if enable {
 		label = msgNow("settings.mcp.enable", nil)
@@ -337,12 +329,9 @@ func (m *Mobile) toggleMCPServer(server *clientcore.ServerCore, workspace string
 	m.mu.Lock()
 	for i := range m.mcpList[workspace] {
 		if m.mcpList[workspace][i].name == row.name {
-			switch {
-			case enable:
+			if enable {
 				m.mcpList[workspace][i].state = "connecting"
-			case row.source == "project":
-				m.mcpList[workspace][i].state = "needs_approval"
-			default:
+			} else {
 				m.mcpList[workspace][i].state = "disabled"
 			}
 			break

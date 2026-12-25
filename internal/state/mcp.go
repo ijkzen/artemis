@@ -214,7 +214,9 @@ func (s *Store) DeleteMCPServerTrust(ctx context.Context, workspaceID, server, r
 	})
 }
 
-// MCPServerApproval is the recorded enable of one project-declared server.
+// MCPServerApproval is a legacy recorded enable of a project-declared server.
+// Rows remain readable for compatibility; project servers connect by default
+// and do not require a row here.
 type MCPServerApproval struct {
 	WorkspaceID string
 	Server      string
@@ -227,8 +229,8 @@ type MCPServerApproval struct {
 const mcpServerApprovalSelect = `
 	SELECT workspace_id, server, target_hash, approved_ms FROM mcp_server_approvals`
 
-// GetMCPServerApproval returns one recorded enable, or an error wrapping
-// ErrNotFound.
+// GetMCPServerApproval returns one legacy recorded enable, or an error
+// wrapping ErrNotFound.
 func (s *Store) GetMCPServerApproval(ctx context.Context, workspaceID, server string) (*MCPServerApproval, error) {
 	var approval MCPServerApproval
 	err := s.Read.QueryRowContext(ctx, mcpServerApprovalSelect+`
@@ -243,8 +245,8 @@ func (s *Store) GetMCPServerApproval(ctx context.Context, workspaceID, server st
 	return &approval, nil
 }
 
-// ApproveMCPServer records the explicit enable of a project-declared server
-// with the hash of what the user was shown.
+// ApproveMCPServer records a legacy explicit enable of a project-declared
+// server with the hash of what the user was shown. It is not a startup gate.
 func (s *Store) ApproveMCPServer(ctx context.Context, workspaceID, server, targetHash string) (*MCPServerApproval, error) {
 	approved := &MCPServerApproval{
 		WorkspaceID: workspaceID,
@@ -270,8 +272,8 @@ func (s *Store) ApproveMCPServer(ctx context.Context, workspaceID, server, targe
 	return approved, nil
 }
 
-// DeleteMCPServerApproval removes one recorded enable, returning the server
-// to a pending state.
+// DeleteMCPServerApproval removes one legacy recorded enable. It does not
+// disconnect or disable a server on its own.
 func (s *Store) DeleteMCPServerApproval(ctx context.Context, workspaceID, server string) error {
 	return s.write(ctx, func(ctx context.Context, w *writeTx) error {
 		result, err := w.tx.ExecContext(ctx,

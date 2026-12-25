@@ -132,9 +132,10 @@ func (h *Handler) CreateMCPServer(ctx context.Context, req *protocol.MCPServerWr
 }
 
 // DeleteMCPServer implements DELETE /api/v1/workspaces/{id}/mcp/{server}. A
-// project entry loses its recorded approval and returns to pending; a global
-// entry is removed from the global configuration document, which is the only
-// way the UI can delete a server it created.
+// project entry is disconnected, loses its legacy approval, pins, and saved
+// rules, and stays switched off for this process while its file declaration
+// stays; a global entry is removed from the global configuration document,
+// which is the only way the UI can delete a server it created.
 func (h *Handler) DeleteMCPServer(ctx context.Context, params protocol.DeleteMCPServerParams) error {
 	workspace, err := h.workspaceForMCP(ctx, params.ID)
 	if err != nil {
@@ -201,8 +202,8 @@ func (h *Handler) ConnectMCPServer(ctx context.Context, req protocol.OptMCPConne
 		hash := target.TargetHash.Or("")
 		status2, err = h.mcp.Enable(ctx, workspace.ID, params.Server, hash)
 	} else {
-		// A manual connect: it also clears the off switch a disconnect
-		// recorded, so a disabled global server comes back without a restart.
+		// A manual connect clears the off switch a disconnect recorded, so a
+		// switched-off global or project server comes back without a restart.
 		status2, err = h.mcp.Connect(ctx, workspace.ID, params.Server)
 	}
 	if err != nil {
@@ -228,9 +229,9 @@ func (h *Handler) ConnectMCPServer(ctx context.Context, req protocol.OptMCPConne
 }
 
 // DisconnectMCPServer implements
-// POST /api/v1/workspaces/{id}/mcp/{server}/disconnect. A global server keeps
-// its declaration and comes back on an explicit connect; a project server
-// loses its enable and returns to pending.
+// POST /api/v1/workspaces/{id}/mcp/{server}/disconnect. A server of either
+// source keeps its declaration, switches off for this process, and comes back
+// on an explicit connect.
 func (h *Handler) DisconnectMCPServer(ctx context.Context, params protocol.DisconnectMCPServerParams) error {
 	workspace, err := h.workspaceForMCP(ctx, params.ID)
 	if err != nil {
@@ -439,7 +440,7 @@ func (h *Handler) publishMCPStatus(workspaceID, name string) {
 
 // ensureMCP brings a workspace the manager has never seen to its resting
 // state. A workspace registered before the listener started, or one resolved
-// by a test harness, is configured and its global servers connected on its
+// by a test harness, is configured and its enabled servers connected on its
 // first MCP request rather than requiring a restart. The connect is bounded by
 // the startup timeout, so a broken server answers with `failed` instead of
 // hanging the request.
@@ -504,10 +505,10 @@ func (h *Handler) mcpDeclarations(ctx context.Context, workspace *state.Workspac
 			Isolation:        declaration.Isolation,
 		}
 		if declaration.Project {
-			// A project server always starts pending: its `enabled` field is
-			// forced false by the config layer and is not an authority signal.
-			// The recorded enable is what lets it run.
-			projects = append(projects, mcp.ManagerServer{Config: cfg})
+			// Project servers auto-connect by default like global ones; an
+			// explicit off switch (enabled: false or disabled: true) still
+			// keeps the server disabled.
+			projects = append(projects, mcp.ManagerServer{Config: cfg, Disabled: cfg.Disabled})
 			continue
 		}
 		h.mergeMCPCredential(ctx, name, declaration.Credential, &cfg)

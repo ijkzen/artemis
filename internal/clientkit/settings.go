@@ -607,8 +607,8 @@ func (c *Connection) MCPServers(ctx context.Context, workspace string) (*protoco
 	return &out, nil
 }
 
-// EnableMCPServer enables a project-declared server with the target hash the
-// listing reported: POST …/mcp/{server}/connect.
+// EnableMCPServer connects or re-enables a server: POST …/mcp/{server}/connect.
+// targetHash is only echoed for a legacy needs_approval status.
 func (c *Connection) EnableMCPServer(ctx context.Context, workspace string, server, targetHash string) error {
 	req := &protocol.MCPConnectRequest{TargetHash: protocol.NewOptString(targetHash)}
 	path := mcpServerPath(workspace, server) + "/connect"

@@ -102,7 +102,10 @@ func TestManagerConnectsGlobalServersAndPinsTools(t *testing.T) {
 	}
 }
 
-func TestProjectServerStartsDisabledUntilEnabledWithTheTargetHash(t *testing.T) {
+// TestProjectServerAutoConnectsWithoutAnEnableRecord proves #25's default:
+// a project declaration needs no mcp_server_approvals row to connect, and a
+// stale historical row is readable but never blocks or gates startup.
+func TestProjectServerAutoConnectsWithoutAnEnableRecord(t *testing.T) {
 	t.Parallel()
 
 	store, workspace := managerStore(t)
@@ -120,61 +123,100 @@ func TestProjectServerStartsDisabledUntilEnabledWithTheTargetHash(t *testing.T) 
 		},
 		Source: artemismcp.SourceProject,
 	}
+	// A historical enable row with a mismatched hash is still readable through
+	// the state API, and does not stop the server from connecting.
+	if _, err := store.ApproveMCPServer(ctx, workspace.ID, "proj", "stale-target-hash"); err != nil {
+		t.Fatalf("ApproveMCPServer: %v", err)
+	}
 	if err := manager.Configure(ctx, workspace.ID, nil, []artemismcp.ManagerServer{server}); err != nil {
 		t.Fatalf("Configure: %v", err)
 	}
-	if err := manager.ConnectAll(ctx); err != nil {
-		t.Fatalf("ConnectAll: %v", err)
+	if err := manager.ConnectWorkspace(ctx, workspace.ID); err != nil {
+		t.Fatalf("ConnectWorkspace: %v", err)
 	}
 	status := manager.Server(workspace.ID, "proj")
-	if status == nil || status.State != artemismcp.StateNeedsApproval {
-		t.Fatalf("status = %+v, want needs_approval", status)
+	if status == nil || status.State != artemismcp.StateReady {
+		t.Fatalf("status = %+v, want ready (%s)", status, statusError(status))
 	}
-	if status.Error == "" {
-		t.Error("a needs_approval status carries no explanation")
+	if len(status.Tools) != 1 || status.Tools[0].ModelName != "proj_echo" {
+		t.Fatalf("tools = %+v, want proj_echo", status.Tools)
 	}
-	// An enable without a matching hash is refused: the user must be shown the
-	// exact command or URL that is being approved.
-	if _, err := manager.Enable(ctx, workspace.ID, "proj", "not-the-hash"); err == nil {
-		t.Fatal("Enable accepted a mismatched target hash")
-	}
-	if status := manager.Server(workspace.ID, "proj"); status.State != artemismcp.StateNeedsApproval {
-		t.Fatalf("state after a refused enable = %q, want needs_approval", status.State)
-	}
-
-	// The target hash is what the status reports, so a client can echo it.
-	target := artemismcp.TargetHash(server.Config)
-	if target == "" {
-		t.Fatal("no target hash to approve")
-	}
-	approved, err := manager.Enable(ctx, workspace.ID, "proj", target)
-	if err != nil {
-		t.Fatalf("Enable: %v", err)
-	}
-	if approved.State != artemismcp.StateReady {
-		t.Fatalf("state after enable = %q, want ready (%s)", approved.State, approved.Error)
+	if status.TargetHash != "" {
+		t.Errorf("auto-connected server reported a pending target hash: %q", status.TargetHash)
 	}
 	record, err := store.GetMCPServerApproval(ctx, workspace.ID, "proj")
-	if err != nil {
-		t.Fatalf("GetMCPServerApproval: %v", err)
+	if err != nil || record.TargetHash != "stale-target-hash" {
+		t.Fatalf("historical enable record = %+v, %v, want it preserved and readable", record, err)
 	}
-	if record.TargetHash != target {
-		t.Errorf("recorded hash = %q, want %q", record.TargetHash, target)
+	pins, err := store.ListMCPToolPins(ctx, workspace.ID, "proj")
+	if err != nil || len(pins) != 1 || pins[0].Approved() {
+		t.Fatalf("pins on auto-connect = %+v, %v, want one unapproved pin", pins, err)
+	}
+}
+
+func statusError(status *artemismcp.ServerStatus) string {
+	if status == nil {
+		return "no status"
+	}
+	return status.Error
+}
+
+// TestProjectTargetChangeDropsPinsAndSavedRulesAndReconnects proves that
+// removing the startup enable gate did not weaken target-bound trust: editing
+// the command drops the old pins and saved rules before reconnecting.
+func TestProjectTargetChangeDropsPinsAndSavedRulesAndReconnects(t *testing.T) {
+	t.Parallel()
+
+	store, workspace := managerStore(t)
+	manager := artemismcp.NewManager(artemismcp.ManagerOptions{
+		Store:          store,
+		Logger:         quietLogger(),
+		ConnectOptions: artemismcp.ConnectOptions{Logger: quietLogger(), Guard: testGuard()},
+	})
+	t.Cleanup(func() { manager.Close() })
+	ctx := context.Background()
+	server := artemismcp.ManagerServer{
+		Config: artemismcp.ServerConfig{
+			Name: "proj", Type: artemismcp.TypeStdio, Command: stdioCommand(), Env: stdioEnv(),
+		},
+		Source: artemismcp.SourceProject,
+	}
+	if err := manager.Configure(ctx, workspace.ID, nil, []artemismcp.ManagerServer{server}); err != nil {
+		t.Fatalf("Configure: %v", err)
+	}
+	if err := manager.ConnectWorkspace(ctx, workspace.ID); err != nil {
+		t.Fatalf("ConnectWorkspace: %v", err)
+	}
+	if err := manager.Approve(ctx, workspace.ID, "proj", "echo"); err != nil {
+		t.Fatalf("Approve: %v", err)
+	}
+	if _, err := store.CreateSavedRules(ctx, workspace.ID, []state.NewSavedRule{
+		{Action: "proj_echo", Resource: "*"},
+		{Action: "mcp_read_resource", Resource: "proj:*"},
+		{Action: "mcp_read_resource", Resource: "other:*"},
+	}); err != nil {
+		t.Fatalf("CreateSavedRules: %v", err)
 	}
 
-	// Editing the command changes the hash, which returns the server to a
-	// pending state on the next configure.
 	changed := server
-	changed.Config.Command = append(append([]string(nil), stdioCommand()...), "--extra")
+	changed.Config.Command = []string{stdioCommand()[0], "-test.v=false", "-test.run=TestMCPStdioHelperProcess"}
 	if err := manager.Configure(ctx, workspace.ID, nil, []artemismcp.ManagerServer{changed}); err != nil {
-		t.Fatalf("Configure after edit: %v", err)
+		t.Fatalf("Configure after target edit: %v", err)
 	}
-	if err := manager.ConnectAll(ctx); err != nil {
-		t.Fatalf("ConnectAll after edit: %v", err)
+	if err := manager.ConnectWorkspace(ctx, workspace.ID); err != nil {
+		t.Fatalf("ConnectWorkspace after target edit: %v", err)
 	}
-	status = manager.Server(workspace.ID, "proj")
-	if status.State != artemismcp.StateNeedsApproval {
-		t.Fatalf("state after an edit = %q, want needs_approval", status.State)
+	status := manager.Server(workspace.ID, "proj")
+	if status == nil || status.State != artemismcp.StateReady {
+		t.Fatalf("status after target edit = %+v, want auto-connected ready (%s)", status, statusError(status))
+	}
+	pins, err := store.ListMCPToolPins(ctx, workspace.ID, "proj")
+	if err != nil || len(pins) != 1 || pins[0].Approved() {
+		t.Fatalf("pins after target edit = %+v, %v, want a fresh unapproved pin", pins, err)
+	}
+	rules, err := store.ListSavedRules(ctx, workspace.ID)
+	if err != nil || len(rules) != 1 || rules[0].Resource != "other:*" {
+		t.Fatalf("saved rules after target edit = %+v, %v, want only the unrelated rule", rules, err)
 	}
 }
 
@@ -436,7 +478,10 @@ func TestDisabledGlobalServerStaysOffUntilConnect(t *testing.T) {
 	}
 }
 
-func TestProjectServerIgnoresItsOwnEnabledFlag(t *testing.T) {
+// TestProjectServerHonorsItsDisabledFlagAndUserSwitch proves explicit config
+// disable and the user switch both stop a project server, and Connect turns
+// the switch back on without an approval record.
+func TestProjectServerHonorsItsDisabledFlagAndUserSwitch(t *testing.T) {
 	t.Parallel()
 
 	store, workspace := managerStore(t)
@@ -447,24 +492,47 @@ func TestProjectServerIgnoresItsOwnEnabledFlag(t *testing.T) {
 	})
 	t.Cleanup(func() { manager.Close() })
 	ctx := context.Background()
-	server := artemismcp.ManagerServer{
-		Config:   artemismcp.ServerConfig{Name: "proj", Type: artemismcp.TypeStdio, Command: stdioCommand(), Env: stdioEnv()},
-		Disabled: true,
+	declaration := artemismcp.ServerConfig{
+		Name: "proj", Type: artemismcp.TypeStdio, Command: stdioCommand(), Env: stdioEnv(),
 	}
+	server := artemismcp.ManagerServer{Config: declaration, Disabled: true}
 	if err := manager.Configure(ctx, workspace.ID, nil, []artemismcp.ManagerServer{server}); err != nil {
 		t.Fatalf("Configure: %v", err)
 	}
 	if err := manager.ConnectWorkspace(ctx, workspace.ID); err != nil {
 		t.Fatalf("ConnectWorkspace: %v", err)
 	}
-	// A project server's field is not an authority signal: it waits for an
-	// enable, which is what the pending state reports.
 	status := manager.Server(workspace.ID, "proj")
-	if status.State != artemismcp.StateNeedsApproval {
-		t.Fatalf("state = %q, want needs_approval", status.State)
+	if status.State != artemismcp.StateDisabled || len(manager.Tools(workspace.ID)) != 0 {
+		t.Fatalf("explicitly disabled project server = %+v, tools %v", status, manager.Tools(workspace.ID))
 	}
-	if status.TargetHash == "" {
-		t.Error("a pending project server reports no target hash")
+
+	// A manual Connect overrides the declaration for this process only.
+	connected, err := manager.Connect(ctx, workspace.ID, "proj")
+	if err != nil || connected.State != artemismcp.StateReady {
+		t.Fatalf("manual Connect = %+v, %v, want ready", connected, err)
+	}
+
+	// Switching the user off stops it and survives config refreshes; Connect
+	// brings it back without any enable record.
+	if err := manager.Disable(ctx, workspace.ID, "proj"); err != nil {
+		t.Fatalf("Disable: %v", err)
+	}
+	if err := manager.Configure(ctx, workspace.ID, nil, []artemismcp.ManagerServer{{
+		Config: declaration, Source: artemismcp.SourceProject,
+	}}); err != nil {
+		t.Fatalf("refresh Configure: %v", err)
+	}
+	if err := manager.ConnectWorkspace(ctx, workspace.ID); err != nil {
+		t.Fatalf("refresh ConnectWorkspace: %v", err)
+	}
+	status = manager.Server(workspace.ID, "proj")
+	if status.State != artemismcp.StateDisabled {
+		t.Fatalf("state after switch-off + refresh = %q, want disabled", status.State)
+	}
+	reconnected, err := manager.Connect(ctx, workspace.ID, "proj")
+	if err != nil || reconnected.State != artemismcp.StateReady {
+		t.Fatalf("Connect after Disable = %+v, %v, want ready", reconnected, err)
 	}
 }
 
@@ -574,9 +642,9 @@ func TestAChangedTargetDropsAServersSavedRulesAndPins(t *testing.T) {
 	}
 }
 
-// TestRemovingAProjectServerDropsItsSavedRules proves the removal path resets
-// the whole approval: approval, pins, and saved rules all go, so a re-enabled
-// server asks for its tools again.
+// TestRemovingAProjectServerDropsItsSavedRules proves removal resets the whole
+// trust state — legacy approval row, pins, and saved rules all go — and leaves
+// the project server switched off rather than pending until manually connected.
 func TestRemovingAProjectServerDropsItsSavedRules(t *testing.T) {
 	t.Parallel()
 
@@ -594,11 +662,14 @@ func TestRemovingAProjectServerDropsItsSavedRules(t *testing.T) {
 		},
 		Source: artemismcp.SourceProject,
 	}
+	if _, err := store.ApproveMCPServer(ctx, workspace.ID, "proj", artemismcp.TargetHash(server.Config)); err != nil {
+		t.Fatalf("ApproveMCPServer: %v", err)
+	}
 	if err := manager.Configure(ctx, workspace.ID, nil, []artemismcp.ManagerServer{server}); err != nil {
 		t.Fatalf("Configure: %v", err)
 	}
-	if _, err := manager.Enable(ctx, workspace.ID, "proj", artemismcp.TargetHash(server.Config)); err != nil {
-		t.Fatalf("Enable: %v", err)
+	if err := manager.ConnectWorkspace(ctx, workspace.ID); err != nil {
+		t.Fatalf("ConnectWorkspace: %v", err)
 	}
 	if err := manager.Approve(ctx, workspace.ID, "proj", "echo"); err != nil {
 		t.Fatalf("Approve: %v", err)
@@ -615,7 +686,7 @@ func TestRemovingAProjectServerDropsItsSavedRules(t *testing.T) {
 		t.Fatalf("Remove: %v", err)
 	}
 	if _, err := store.GetMCPServerApproval(ctx, workspace.ID, "proj"); err == nil {
-		t.Error("the recorded enable survived the removal")
+		t.Error("the legacy recorded enable survived the removal")
 	}
 	pins, err := store.ListMCPToolPins(ctx, workspace.ID, "proj")
 	if err != nil || len(pins) != 0 {
@@ -624,6 +695,15 @@ func TestRemovingAProjectServerDropsItsSavedRules(t *testing.T) {
 	rules, err := store.ListSavedRules(ctx, workspace.ID)
 	if err != nil || len(rules) != 1 || rules[0].Resource != "unrelated:*" {
 		t.Fatalf("saved rules after the removal = %+v, %v, want only the unrelated read rule", rules, err)
+	}
+	if status := manager.Server(workspace.ID, "proj"); status.State != artemismcp.StateDisabled {
+		t.Fatalf("state after removal = %q, want disabled", status.State)
+	}
+	if err := manager.ConnectWorkspace(ctx, workspace.ID); err != nil {
+		t.Fatalf("ConnectWorkspace after removal: %v", err)
+	}
+	if status := manager.Server(workspace.ID, "proj"); status.State != artemismcp.StateDisabled {
+		t.Fatalf("removed server auto-reconnected on refresh = %q, want disabled", status.State)
 	}
 }
 

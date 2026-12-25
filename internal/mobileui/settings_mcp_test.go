@@ -2,7 +2,6 @@ package mobileui
 
 import (
 	"net/http"
-	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -77,34 +76,48 @@ func openMCPCard(t *testing.T, h *mobileHarness) *ui.Tester {
 	return tt
 }
 
-// The card lists the workspace's servers; a pending tile shows the exact
-// command it would run; the menu approves it with the listing's hash.
-func TestMobileMCPApprovesAPendingServer(t *testing.T) {
+// Project tiles follow the same switch model as global ones: an
+// auto-connected ready project server offers Disable in its menu, and a
+// switched-off project server offers Enable via /connect with no approval
+// copy or recorded-enable requirement.
+func TestMobileMCPSwitchesProjectServersOffAndOn(t *testing.T) {
 	h := newMobileHarness(t)
 	base := mcpFakePath()
 	h.fake.setRoute("GET", base, http.StatusOK, `{"servers":[
-		{"name":"context7","source":"project","state":"needs_approval","toolCount":0,"tools":[],
-		 "targetHash":"hash-1","command":["npx","-y","context7-mcp"]},
+		{"name":"context7","source":"project","state":"disabled","toolCount":0,"tools":[],
+		 "command":["npx","-y","context7-mcp"]},
+		{"name":"docs","source":"project","state":"ready","toolCount":1,"tools":[],
+		 "url":"https://mcp.example.test/mcp"},
 		{"name":"filesystem","source":"global","state":"ready","toolCount":1,"tools":[],
 		 "command":["npx","-y","fs"]}]}`)
 	h.fake.setRoute("POST", base+"/context7/connect", http.StatusOK, `{"servers":[]}`)
+	h.fake.setRoute("POST", base+"/docs/disconnect", http.StatusOK, `{"servers":[]}`)
 	attachTestServer(t, h)
 	h.fake.setRoute("GET", "/api/v1/devices", http.StatusOK, `{"items":[]}`)
 	tt := openMCPCard(t, h)
 
-	if !tt.HasText("npx -y context7-mcp") || !tt.HasText("Needs approval") {
-		t.Errorf("the pending tile lost its exact target: %q", tt.Texts())
+	if tt.HasText("Needs approval") {
+		t.Errorf("mobile MCP card still shows approval copy: %q", tt.Texts())
 	}
 	if !tt.HasText("stdio · npx -y fs") {
-		t.Errorf("the ready tile lost its description: %q", tt.Texts())
+		t.Errorf("the ready global tile lost its description: %q", tt.Texts())
 	}
+
 	longPressElement(t, tt, "context7")
 	if err := tt.Click("Enable"); err != nil {
-		t.Fatalf("the sheet's Enable is not clickable: %v", err)
+		t.Fatalf("the switched-off project sheet's Enable is not clickable: %v", err)
 	}
 	awaitMobile(t, tt, func(tt *ui.Tester) bool {
-		return strings.Contains(h.fake.lastPost("/connect"), `"targetHash":"hash-1"`)
-	}, "the approval")
+		return h.fake.getHits("POST "+base+"/context7/connect") > 0
+	}, "the project re-enable request")
+
+	longPressElement(t, tt, "docs")
+	if err := tt.Click("Disable"); err != nil {
+		t.Fatalf("the ready project sheet's Disable is not clickable: %v", err)
+	}
+	awaitMobile(t, tt, func(tt *ui.Tester) bool {
+		return h.fake.getHits("POST "+base+"/docs/disconnect") > 0
+	}, "the project disable request")
 }
 
 // A feed-driven mcp.status event refetches the open card: a background

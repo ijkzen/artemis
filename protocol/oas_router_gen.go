@@ -5717,7 +5717,7 @@ func (s *Server) FindPath(method string, u *url.URL) (r Route, _ bool) {
 													switch method {
 													case "POST":
 														r.name = ConnectMCPServerOperation
-														r.summary = "Connect a server, or enable a project server"
+														r.summary = "Connect or re-enable a server"
 														r.operationID = "connectMCPServer"
 														r.operationGroup = ""
 														r.pathPattern = "/api/v1/workspaces/{id}/mcp/{server}/connect"

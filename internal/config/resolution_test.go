@@ -1316,7 +1316,11 @@ func TestMCPServerDeclarationsDecodeFully(t *testing.T) {
 	}
 }
 
-func TestProjectMCPServerStartsDisabledAndCarriesNoSecrets(t *testing.T) {
+// TestProjectMCPServerDefaultsToEnabledAndCarriesNoSecrets proves alignment
+// #25 changes only the startup default: an absent enabled key stays enabled
+// (EnabledSet false), explicit enabled:false and disabled:true still switch a
+// project server off, and env/headers/credential/cwd remain stripped.
+func TestProjectMCPServerDefaultsToEnabledAndCarriesNoSecrets(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t)
@@ -1331,9 +1335,10 @@ func TestProjectMCPServerStartsDisabledAndCarriesNoSecrets(t *testing.T) {
 				"env": {"SECRET": "canary-0123456789"},
 				"headers": {"Authorization": "Bearer canary-0123456789"},
 				"credential": "mcp/repo-server",
-				"cwd": "/elsewhere",
-				"enabled": true
-			}
+				"cwd": "/elsewhere"
+			},
+			"off-enabled": {"type": "stdio", "command": ["repo-mcp-off"], "enabled": false},
+			"off-disabled": {"type": "stdio", "command": ["repo-mcp-off2"], "disabled": true}
 		}
 	}`)
 	manager := newManager(t, f, config.Options{})
@@ -1342,14 +1347,23 @@ func TestProjectMCPServerStartsDisabledAndCarriesNoSecrets(t *testing.T) {
 	if !ok {
 		t.Fatalf("mcp = %+v, want the project server", resolved.Settings.MCP)
 	}
-	if server.Enabled {
-		t.Error("a project server started enabled")
+	if server.EnabledSet {
+		t.Errorf("project server with absent enabled reported EnabledSet: %+v", server)
+	}
+	if effectiveEnabled := !server.EnabledSet || server.Enabled; !effectiveEnabled {
+		t.Errorf("project server with absent enabled is not effectively enabled: %+v", server)
 	}
 	if !server.Project {
 		t.Error("a project server is not marked project")
 	}
 	if len(server.Env) != 0 || len(server.Headers) != 0 || server.Credential != "" || server.Cwd != "" {
 		t.Errorf("project server kept authority fields: %+v", server)
+	}
+	for _, name := range []string{"off-enabled", "off-disabled"} {
+		off, ok := resolved.Settings.MCP[name]
+		if !ok || off.Enabled || !off.EnabledSet || !off.Project {
+			t.Errorf("explicitly disabled project server %s = %+v (present %v), want explicit off", name, off, ok)
+		}
 	}
 	// The global server is untouched.
 	if global := resolved.Settings.MCP["global-files"]; !global.Enabled || global.Project {

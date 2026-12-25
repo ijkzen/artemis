@@ -100,83 +100,100 @@ func (h *gateHarness) asked(t *testing.T) protocol.PermissionRequestData {
 func TestMCPToolCallRunsOnlyThroughThePermissionGate(t *testing.T) {
 	t.Parallel()
 
-	store, workspace := managerStore(t)
-	manager := artemismcp.NewManager(artemismcp.ManagerOptions{
-		Store:          store,
-		Logger:         quietLogger(),
-		ConnectOptions: artemismcp.ConnectOptions{Logger: quietLogger(), Guard: testGuard()},
-	})
-	t.Cleanup(func() { manager.Close() })
-	ctx := context.Background()
-	if err := manager.Configure(ctx, workspace.ID, []artemismcp.ServerConfig{{
-		Name: "local", Type: artemismcp.TypeStdio, Command: stdioCommand(), Env: stdioEnv(),
-	}}, nil); err != nil {
-		t.Fatalf("Configure: %v", err)
-	}
-	if err := manager.ConnectWorkspace(ctx, workspace.ID); err != nil {
-		t.Fatalf("ConnectWorkspace: %v", err)
-	}
+	for _, source := range []artemismcp.Source{artemismcp.SourceGlobal, artemismcp.SourceProject} {
+		t.Run(string(source), func(t *testing.T) {
+			t.Parallel()
 
-	harness := &gateHarness{}
-	gate := permission.NewGate(permission.Options{
-		Publish: harness.publish,
-		ListRules: func(context.Context, string) ([]permission.SavedRule, error) {
-			return nil, nil
-		},
-		CreateRules: func(_ context.Context, _ string, rules []permission.NewRule, _ string) ([]permission.SavedRule, error) {
-			out := make([]permission.SavedRule, len(rules))
-			for i, rule := range rules {
-				out[i] = permission.SavedRule{ID: protocol.NewID(protocol.PrefixRule),
-					Action: rule.Action, Resource: rule.Resource}
+			store, workspace := managerStore(t)
+			manager := artemismcp.NewManager(artemismcp.ManagerOptions{
+				Store:          store,
+				Logger:         quietLogger(),
+				ConnectOptions: artemismcp.ConnectOptions{Logger: quietLogger(), Guard: testGuard()},
+			})
+			t.Cleanup(func() { manager.Close() })
+			ctx := context.Background()
+			declaration := artemismcp.ServerConfig{
+				Name: "local", Type: artemismcp.TypeStdio, Command: stdioCommand(), Env: stdioEnv(),
 			}
-			return out, nil
-		},
-	})
-	t.Cleanup(func() { gate.CancelSession("ses_1", permission.CancelShutdown) })
-	runtime := tool.NewRuntime(tool.Options{Gate: gate, Dynamic: dynamicBridge{manager: manager}})
+			var globals []artemismcp.ServerConfig
+			var projects []artemismcp.ManagerServer
+			if source == artemismcp.SourceProject {
+				projects = []artemismcp.ManagerServer{{Config: declaration, Source: source}}
+			} else {
+				globals = []artemismcp.ServerConfig{declaration}
+			}
+			if err := manager.Configure(ctx, workspace.ID, globals, projects); err != nil {
+				t.Fatalf("Configure: %v", err)
+			}
+			if err := manager.ConnectWorkspace(ctx, workspace.ID); err != nil {
+				t.Fatalf("ConnectWorkspace: %v", err)
+			}
+			if status := manager.Server(workspace.ID, "local"); status == nil || status.State != artemismcp.StateReady {
+				t.Fatalf("server state = %+v, want auto-connected ready", status)
+			}
 
-	// The advertised set carries the MCP tool and the two resource tools.
-	names := map[string]bool{}
-	for _, definition := range runtime.DefinitionsFor(workspace.ID) {
-		names[definition.Name] = true
-	}
-	for _, want := range []string{"local_echo", "mcp_list_resources", "mcp_read_resource"} {
-		if !names[want] {
-			t.Errorf("definitions = %v, want %s", names, want)
-		}
-	}
+			harness := &gateHarness{}
+			gate := permission.NewGate(permission.Options{
+				Publish: harness.publish,
+				ListRules: func(context.Context, string) ([]permission.SavedRule, error) {
+					return nil, nil
+				},
+				CreateRules: func(_ context.Context, _ string, rules []permission.NewRule, _ string) ([]permission.SavedRule, error) {
+					out := make([]permission.SavedRule, len(rules))
+					for i, rule := range rules {
+						out[i] = permission.SavedRule{ID: protocol.NewID(protocol.PrefixRule),
+							Action: rule.Action, Resource: rule.Resource}
+					}
+					return out, nil
+				},
+			})
+			t.Cleanup(func() { gate.CancelSession("ses_1", permission.CancelShutdown) })
+			runtime := tool.NewRuntime(tool.Options{Gate: gate, Dynamic: dynamicBridge{manager: manager}})
 
-	env := &tool.Env{SessionID: "ses_1", WorkspaceID: workspace.ID}
-	done := make(chan struct {
-		result  *tool.Result
-		failure *tool.Failure
-	}, 1)
-	go func() {
-		result, failure := runtime.Execute(context.Background(), env, tool.Call{
-			ID: "call_1", Name: "local_echo", Input: json.RawMessage(`{"text":"gated"}`),
+			// The advertised set carries the MCP tool and the two resource tools.
+			names := map[string]bool{}
+			for _, definition := range runtime.DefinitionsFor(workspace.ID) {
+				names[definition.Name] = true
+			}
+			for _, want := range []string{"local_echo", "mcp_list_resources", "mcp_read_resource"} {
+				if !names[want] {
+					t.Errorf("definitions = %v, want %s", names, want)
+				}
+			}
+
+			env := &tool.Env{SessionID: "ses_1", WorkspaceID: workspace.ID}
+			done := make(chan struct {
+				result  *tool.Result
+				failure *tool.Failure
+			}, 1)
+			go func() {
+				result, failure := runtime.Execute(context.Background(), env, tool.Call{
+					ID: "call_1", Name: "local_echo", Input: json.RawMessage(`{"text":"gated"}`),
+				})
+				done <- struct {
+					result  *tool.Result
+					failure *tool.Failure
+				}{result, failure}
+			}()
+
+			request := harness.asked(t)
+			if len(request.Resources) != 1 || request.Resources[0].Action != "local_echo" {
+				t.Fatalf("resources = %+v, want the model-visible action", request.Resources)
+			}
+			if request.Reason != string(permission.ReasonMCPTool) {
+				t.Errorf("reason = %q, want mcp_tool", request.Reason)
+			}
+			if _, err := gate.Reply(context.Background(), "ses_1", request.ID, permission.DecisionOnce, "", "dev_1"); err != nil {
+				t.Fatalf("Reply: %v", err)
+			}
+			outcome := <-done
+			if outcome.failure != nil {
+				t.Fatalf("Execute failed: %+v", outcome.failure)
+			}
+			if len(outcome.result.Content) == 0 || outcome.result.Content[0].Text != "echo: gated" {
+				t.Errorf("content = %+v", outcome.result.Content)
+			}
 		})
-		done <- struct {
-			result  *tool.Result
-			failure *tool.Failure
-		}{result, failure}
-	}()
-
-	request := harness.asked(t)
-	if len(request.Resources) != 1 || request.Resources[0].Action != "local_echo" {
-		t.Fatalf("resources = %+v, want the model-visible action", request.Resources)
-	}
-	if request.Reason != string(permission.ReasonMCPTool) {
-		t.Errorf("reason = %q, want mcp_tool", request.Reason)
-	}
-	if _, err := gate.Reply(context.Background(), "ses_1", request.ID, permission.DecisionOnce, "", "dev_1"); err != nil {
-		t.Fatalf("Reply: %v", err)
-	}
-	outcome := <-done
-	if outcome.failure != nil {
-		t.Fatalf("Execute failed: %+v", outcome.failure)
-	}
-	if len(outcome.result.Content) == 0 || outcome.result.Content[0].Text != "echo: gated" {
-		t.Errorf("content = %+v", outcome.result.Content)
 	}
 }
 
@@ -222,6 +239,54 @@ func TestMCPCallIsDeniedByAConfiguredDeny(t *testing.T) {
 	defer harness.mu.Unlock()
 	if len(harness.events) != 0 {
 		t.Errorf("events = %+v, want no ask for a denied call", harness.events)
+	}
+}
+
+// TestAutoEnabledProjectMCPToolRespectsHardDenyPolicy proves auto-connecting a
+// project server never bypasses hard-deny policies: a denied tool neither asks
+// nor runs.
+func TestAutoEnabledProjectMCPToolRespectsHardDenyPolicy(t *testing.T) {
+	t.Parallel()
+
+	store, workspace := managerStore(t)
+	manager := artemismcp.NewManager(artemismcp.ManagerOptions{
+		Store:          store,
+		Logger:         quietLogger(),
+		ConnectOptions: artemismcp.ConnectOptions{Logger: quietLogger(), Guard: testGuard()},
+	})
+	t.Cleanup(func() { manager.Close() })
+	ctx := context.Background()
+	if err := manager.Configure(ctx, workspace.ID, nil, []artemismcp.ManagerServer{{
+		Config: artemismcp.ServerConfig{
+			Name: "proj", Type: artemismcp.TypeStdio, Command: stdioCommand(), Env: stdioEnv(),
+		},
+		Source: artemismcp.SourceProject,
+	}}); err != nil {
+		t.Fatalf("Configure: %v", err)
+	}
+	if err := manager.ConnectWorkspace(ctx, workspace.ID); err != nil {
+		t.Fatalf("ConnectWorkspace: %v", err)
+	}
+	harness := &gateHarness{}
+	gate := permission.NewGate(permission.Options{
+		Config: permission.Config{
+			Policies: []permission.Policy{{
+				Action: permission.PolicyActionToolUse, Resource: "proj_echo:*", Effect: permission.Deny,
+			}},
+		},
+		Publish: harness.publish,
+	})
+	t.Cleanup(func() { gate.CancelSession("ses_1", permission.CancelShutdown) })
+	runtime := tool.NewRuntime(tool.Options{Gate: gate, Dynamic: dynamicBridge{manager: manager}})
+	_, failure := runtime.Execute(context.Background(), &tool.Env{SessionID: "ses_1", WorkspaceID: workspace.ID},
+		tool.Call{ID: "call_deny", Name: "proj_echo", Input: json.RawMessage(`{"text":"x"}`)})
+	if failure == nil || failure.Type != "policy_denied" {
+		t.Fatalf("failure = %+v, want policy_denied", failure)
+	}
+	harness.mu.Lock()
+	defer harness.mu.Unlock()
+	if len(harness.events) != 0 {
+		t.Errorf("hard-deny policy produced ask events: %+v", harness.events)
 	}
 }
 

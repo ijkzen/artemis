@@ -439,7 +439,7 @@ func modelFor(agent definition.Agent, settings config.Settings) string {
 
 // enabledMCPNames returns the MCP servers that may run, in name order. A
 // server is off only when its declaration explicitly says so; an absent
-// `enabled` key leaves a global server connected, which is the documented
+// `enabled` key leaves both global and project servers on, which is the
 // auto-connect default.
 func enabledMCPNames(settings config.Settings) []string {
 	names := make([]string, 0, len(settings.MCP))

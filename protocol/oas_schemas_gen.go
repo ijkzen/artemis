@@ -7194,8 +7194,8 @@ type LockInboxItemEditNoContent struct{}
 
 // Ref: #/components/schemas/MCPConnectRequest
 type MCPConnectRequest struct {
-	// The hash the listing reported for a project server. Required to enable one; it must match the
-	// current declaration.
+	// Legacy target hash echoed only for a `needs_approval` status. Ordinary connect and re-enable calls
+	// may omit it.
 	TargetHash OptString `json:"targetHash"`
 }
 
@@ -7446,7 +7446,8 @@ type MCPServer struct {
 	Name string `json:"name"`
 	// Where the declaration came from.
 	Source MCPServerSource `json:"source"`
-	// The connection state.
+	// The connection state. `needs_approval` is retained for wire compatibility; servers are no longer
+	// parked in it.
 	State MCPServerState `json:"state"`
 	// Why a server failed, sanitized. Never carries a secret.
 	Error OptString `json:"error"`
@@ -7463,12 +7464,12 @@ type MCPServer struct {
 	OmittedTools OptInt64 `json:"omittedTools"`
 	// The last listing returned at least one resource.
 	ResourcesKnown OptBool `json:"resourcesKnown"`
-	// The hash a project server must be enabled for. Present only while the server waits for an enable.
+	// Legacy target hash for a `needs_approval` status. Auto-connected project servers do not report it.
 	TargetHash OptString `json:"targetHash"`
-	// A stdio server's exact argv, element by element, as the user must see it before enabling a
-	// project-declared server. Never carries a credential value.
+	// A stdio server's exact argv, element by element, for display in settings and diagnostics. Never
+	// carries a credential value.
 	Command []string `json:"command"`
-	// An HTTP server's exact endpoint, as the user must see it before enabling a project-declared server.
+	// An HTTP server's exact endpoint, for display in settings and diagnostics.
 	URL OptString `json:"url"`
 	// The captured stderr tail of a stdio server, bounded and sanitized. Diagnostic only; it never reaches
 	// the model.
@@ -7819,7 +7820,8 @@ func (s *MCPServerSource) UnmarshalText(data []byte) error {
 	}
 }
 
-// The connection state.
+// The connection state. `needs_approval` is retained for wire compatibility; servers are no longer
+// parked in it.
 type MCPServerState string
 
 const (
@@ -7905,7 +7907,8 @@ type MCPServerWriteRequest struct {
 	// How a stdio process is shared. `session` gives each session its own process; `workspace` shares one
 	// across the workspace's sessions. Absent shares per session.
 	Isolation OptMCPServerWriteRequestIsolation `json:"isolation"`
-	// The durable off switch. A project server always starts disabled.
+	// The explicit off switch (`enabled: false`) for a global or project server. Absent defaults to
+	// enabled for both sources.
 	Enabled OptBool `json:"enabled"`
 }
 

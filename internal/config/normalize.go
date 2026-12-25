@@ -739,10 +739,10 @@ func applyProjectRules(tree, base map[string]any, ctx *diagnosticContext) map[st
 		}
 	}
 
-	// Project MCP servers start disabled, cannot carry credentials, and may
-	// not choose their working directory. Every one is marked so the typed
-	// settings can tell a project server from a global one: the marker decides
-	// that it needs a recorded enable.
+	// Project MCP servers default to enabled like global ones, cannot carry
+	// credentials or environment values, and may not choose their working
+	// directory. Every one is marked so the typed settings can tell a project
+	// server from a global one.
 	//
 	// A project entry may not redirect a global server of the same name. The
 	// merged entry would keep the global environment and headers — possibly an
@@ -784,7 +784,6 @@ func applyProjectRules(tree, base map[string]any, ctx *diagnosticContext) map[st
 				ctx.add(SeverityError, CodeScopeViolation, joinPath(joinPath("mcp", id), "cwd"),
 					"project MCP servers cannot choose their working directory")
 			}
-			server["enabled"] = false
 			server["$project"] = true
 		}
 	}

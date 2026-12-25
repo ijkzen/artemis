@@ -5,7 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
-	"fmt"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -34,6 +35,8 @@ type mcpFixture struct {
 	workspace  *state.Workspace
 	root       string
 	configHome string
+	mcp        *mcp.Manager
+	store      *state.Store
 }
 
 func newMCPFixture(t *testing.T, globals string, project string) *mcpFixture {
@@ -95,7 +98,7 @@ func newMCPFixture(t *testing.T, globals string, project string) *mcpFixture {
 	}
 	ts := httptest.NewServer(generated)
 	t.Cleanup(ts.Close)
-	return &mcpFixture{http: ts, workspace: workspace, root: root, configHome: configHome}
+	return &mcpFixture{http: ts, workspace: workspace, root: root, configHome: configHome, mcp: mcpManager, store: store}
 }
 
 func (f *mcpFixture) request(t *testing.T, method, path, body string) (int, []byte) {
@@ -123,11 +126,30 @@ func (f *mcpFixture) request(t *testing.T, method, path, body string) (int, []by
 	return resp.StatusCode, out
 }
 
-func TestMCPEndpointsReportAProjectServerDisabledUntilEnabled(t *testing.T) {
+// TestProjectMCPServersAutoConnectAndHonorExplicitDisabled writes real
+// project and global artemis.json documents and proves: implicit project
+// servers auto-connect and discover tools without an enable record; explicit
+// enabled:false and disabled:true project servers never contact their
+// endpoint; global defaults are unchanged; and the user switch still turns a
+// project server off and back on.
+func TestProjectMCPServersAutoConnectAndHonorExplicitDisabled(t *testing.T) {
 	t.Parallel()
 
-	f := newMCPFixture(t, "", `{
-		"mcp": {"repo": {"type": "stdio", "command": ["repo-mcp", "serve"]}}
+	autoEndpoint := mcpHTTPServer(t)
+	globalEndpoint := mcpHTTPServer(t)
+	var offHits atomic.Int64
+	offEndpoint := mcpHTTPRecordingServer(t, func(*http.Request) { offHits.Add(1) })
+	f := newMCPFixture(t, `{
+		"mcp": {
+			"global-auto": {"type": "http", "url": "`+globalEndpoint+`"},
+			"global-off": {"type": "http", "url": "`+offEndpoint+`", "enabled": false}
+		}
+	}`, `{
+		"mcp": {
+			"auto": {"type": "http", "url": "`+autoEndpoint+`"},
+			"off-enabled": {"type": "http", "url": "`+offEndpoint+`", "enabled": false},
+			"off-disabled": {"type": "http", "url": "`+offEndpoint+`", "disabled": true}
+		}
 	}`)
 	path := "/api/v1/workspaces/" + f.workspace.ID + "/mcp"
 	status, body := f.request(t, http.MethodGet, path, "")
@@ -138,56 +160,113 @@ func TestMCPEndpointsReportAProjectServerDisabledUntilEnabled(t *testing.T) {
 	if err := json.Unmarshal(body, &list); err != nil {
 		t.Fatalf("decode: %v (%s)", err, body)
 	}
-	if len(list.Servers) != 1 {
-		t.Fatalf("servers = %+v", list.Servers)
+	byName := map[string]protocol.MCPServer{}
+	for _, server := range list.Servers {
+		byName[server.Name] = server
 	}
-	server := list.Servers[0]
-	if server.State != protocol.MCPServerStateNeedsApproval {
-		t.Errorf("state = %q, want needs_approval", server.State)
+	for _, name := range []string{"auto", "global-auto"} {
+		server, ok := byName[name]
+		if !ok || server.State != protocol.MCPServerStateReady || server.ToolCount != 1 {
+			t.Fatalf("server %s = %+v (present %v), want ready with one tool", name, server, ok)
+		}
+		if _, ok := server.TargetHash.Get(); ok {
+			t.Errorf("auto-connected server %s reported a targetHash", name)
+		}
 	}
-	if server.Source != protocol.MCPServerSourceProject {
-		t.Errorf("source = %q, want project", server.Source)
+	for _, name := range []string{"off-enabled", "off-disabled", "global-off"} {
+		server, ok := byName[name]
+		if !ok || server.State != protocol.MCPServerStateDisabled || server.ToolCount != 0 {
+			t.Errorf("explicitly disabled server %s = %+v, want disabled with no tools", name, server)
+		}
 	}
-	target, ok := server.TargetHash.Get()
-	if !ok || target == "" {
-		t.Fatalf("targetHash = %q, want the enable hash", target)
+	auto := byName["auto"]
+	if auto.Source != protocol.MCPServerSourceProject {
+		t.Errorf("auto source = %q, want project", auto.Source)
 	}
-	if server.ToolCount != 0 || len(server.Tools) != 0 {
-		t.Errorf("a pending server advertises tools: %+v", server.Tools)
+	if offHits.Load() != 0 {
+		t.Errorf("an explicitly disabled server received %d HTTP requests, want 0", offHits.Load())
+	}
+	pins, err := f.store.ListMCPToolPins(context.Background(), f.workspace.ID, "auto")
+	if err != nil || len(pins) != 1 || pins[0].Approved() {
+		t.Fatalf("pins for auto-connected project server = %+v, %v, want one unapproved pin", pins, err)
+	}
+	if tools := f.mcp.Tools(f.workspace.ID); len(tools) != 2 {
+		t.Fatalf("callable MCP tools = %d, want the two ready servers' tools", len(tools))
 	}
 
-	// Enabling with a stale hash is refused, so a page cannot approve a
-	// different command.
-	connectPath := path + "/repo/connect"
-	status, body = f.request(t, http.MethodPost, connectPath, `{"targetHash":"stale"}`)
-	if status != http.StatusConflict {
-		t.Fatalf("connect with a stale hash = %d, want 409 (%s)", status, body)
+	// The user switch still turns a project server off across a config
+	// refresh, and /connect brings it back without a targetHash or approval row.
+	if status, body := f.request(t, http.MethodPost, path+"/auto/disconnect", ""); status != http.StatusNoContent {
+		t.Fatalf("disconnect auto = %d (%s)", status, body)
 	}
-	if code := decodeErrorCode(t, body); code != "mcp_target_changed" {
-		t.Errorf("code = %q, want mcp_target_changed", code)
+	f.request(t, http.MethodPost, path,
+		`{"name":"another-global","type":"http","url":"https://mcp.example.com/mcp","enabled":false}`)
+	status, body = f.request(t, http.MethodGet, path, "")
+	if status != http.StatusOK {
+		t.Fatalf("GET after disconnect = %d (%s)", status, body)
+	}
+	for _, server := range mustDecodeMCPServers(t, body) {
+		if server.Name == "auto" && server.State != protocol.MCPServerStateDisabled {
+			t.Errorf("switched-off project server state after refresh = %q, want disabled", server.State)
+		}
+	}
+	status, body = f.request(t, http.MethodPost, path+"/auto/connect", "")
+	if status != http.StatusAccepted {
+		t.Fatalf("connect auto = %d (%s), want 202", status, body)
+	}
+	var reconnected protocol.MCPServer
+	if err := json.Unmarshal(body, &reconnected); err != nil {
+		t.Fatalf("decode connect = %v", err)
+	}
+	if reconnected.State != protocol.MCPServerStateReady || reconnected.ToolCount != 1 {
+		t.Errorf("reconnected project server = %+v, want ready", reconnected)
+	}
+	if _, err := f.store.GetMCPServerApproval(context.Background(), f.workspace.ID, "auto"); !errors.Is(err, state.ErrNotFound) {
+		t.Errorf("re-enable wrote an approval record: %v", err)
 	}
 }
 
-func TestMCPEndpointsRemoveAProjectApprovalAndDeleteAGlobalServer(t *testing.T) {
+func mustDecodeMCPServers(t *testing.T, body []byte) []protocol.MCPServer {
+	t.Helper()
+	var list protocol.MCPServerList
+	if err := json.Unmarshal(body, &list); err != nil {
+		t.Fatalf("decode MCP list: %v", err)
+	}
+	return list.Servers
+}
+
+func TestMCPEndpointsRemoveAProjectServerAndDeleteAGlobalServer(t *testing.T) {
 	t.Parallel()
 
+	endpoint := mcpHTTPServer(t)
 	// A server created through the API lives in the writable global document,
-	// which is where a delete can remove it.
-	f := newMCPFixture(t, `{
-		"mcp": {"repo": {"type": "stdio", "command": ["repo-mcp"]}}
-	}`, "")
+	// which is where a delete can remove it. The project entry stays in its
+	// file but is switched off and stripped of trust.
+	f := newMCPFixture(t, "", `{
+		"mcp": {"proj": {"type": "http", "url": "`+endpoint+`"}}
+	}`)
 	path := "/api/v1/workspaces/" + f.workspace.ID + "/mcp"
 	status, body := f.request(t, http.MethodPost, path,
-		`{"name":"global","type":"stdio","command":["mcp-global"],"enabled":true}`)
+		`{"name":"global","type":"http","url":"https://mcp.example.com/mcp","enabled":true}`)
 	if status != http.StatusOK {
 		t.Fatalf("POST global = %d (%s)", status, body)
 	}
+	status, _ = f.request(t, http.MethodGet, path, "")
+	if status != http.StatusOK {
+		t.Fatalf("GET mcp = %d", status)
+	}
+	if _, err := f.store.ApproveMCPTool(context.Background(), f.workspace.ID, "proj", "echo", "hash"); err != nil {
+		t.Fatalf("ApproveMCPTool: %v", err)
+	}
 
-	// Removing a project entry with no recorded enable is a no-op that leaves
-	// it pending rather than an error.
-	status, body = f.request(t, http.MethodDelete, path+"/repo", "")
+	// Deleting a project entry does not edit the project file or park it in
+	// needs_approval: it drops trust and leaves the server switched off.
+	status, body = f.request(t, http.MethodDelete, path+"/proj", "")
 	if status != http.StatusNoContent {
-		t.Fatalf("DELETE repo = %d (%s)", status, body)
+		t.Fatalf("DELETE proj = %d (%s)", status, body)
+	}
+	if pins, err := f.store.ListMCPToolPins(context.Background(), f.workspace.ID, "proj"); err != nil || len(pins) != 0 {
+		t.Fatalf("pins after project delete = %+v, %v, want none", pins, err)
 	}
 
 	// A global entry the API created is deleted from the configuration
@@ -200,14 +279,21 @@ func TestMCPEndpointsRemoveAProjectApprovalAndDeleteAGlobalServer(t *testing.T) 
 	if status != http.StatusOK {
 		t.Fatalf("GET after delete = %d (%s)", status, body)
 	}
-	var list protocol.MCPServerList
-	if err := json.Unmarshal(body, &list); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	for _, server := range list.Servers {
+	servers := mustDecodeMCPServers(t, body)
+	foundProject := false
+	for _, server := range servers {
 		if server.Name == "global" {
-			t.Errorf("the deleted server is still listed: %+v", server)
+			t.Errorf("the deleted global server is still listed: %+v", server)
 		}
+		if server.Name == "proj" {
+			foundProject = true
+			if server.State != protocol.MCPServerStateDisabled || server.ToolCount != 0 {
+				t.Errorf("project server after DELETE = %+v, want disabled with no tools", server)
+			}
+		}
+	}
+	if !foundProject {
+		t.Errorf("project file declaration disappeared from listing after DELETE: %+v", servers)
 	}
 	stored, err := os.ReadFile(filepath.Join(f.configHome, "artemis.jsonc"))
 	if err == nil && strings.Contains(string(stored), `"global"`) {
@@ -350,7 +436,7 @@ func TestMCPResourcesEndpointRequiresAReadyServer(t *testing.T) {
 	t.Parallel()
 
 	f := newMCPFixture(t, "", `{
-		"mcp": {"repo": {"type": "stdio", "command": ["repo-mcp"]}}
+		"mcp": {"repo": {"type": "stdio", "command": ["repo-mcp"], "enabled": false}}
 	}`)
 	path := "/api/v1/workspaces/" + f.workspace.ID + "/mcp/repo/resources"
 	status, body := f.request(t, http.MethodGet, path, "")
@@ -366,15 +452,12 @@ func TestMCPResourcesEndpointRequiresAReadyServer(t *testing.T) {
 	}
 }
 
-// TestMCPToolIsAdvertisedAndCallsThroughTheGate drives a real stdio server
-// through the daemon's provider seam: the tool appears, the call asks, and the
-// reply lets it run.
-func TestMCPToolIsAdvertisedAndCallsThroughTheGate(t *testing.T) {
+// TestProjectMCPToolAutoConnectsAndIsAdvertised proves a project server from
+// artemis.json is ready with its tool discovered on the first listing, with no
+// enable round-trip.
+func TestProjectMCPToolAutoConnectsAndIsAdvertised(t *testing.T) {
 	t.Parallel()
 
-	if testing.Short() {
-		t.Skip("spawns a helper process")
-	}
 	endpoint := mcpHTTPServer(t)
 	f := newMCPFixture(t, "", `{
 		"mcp": {"local": {"type": "http", "url": "`+endpoint+`"}}
@@ -384,47 +467,20 @@ func TestMCPToolIsAdvertisedAndCallsThroughTheGate(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("GET mcp = %d (%s)", status, body)
 	}
-	var list protocol.MCPServerList
-	if err := json.Unmarshal(body, &list); err != nil {
-		t.Fatalf("decode: %v", err)
+	servers := mustDecodeMCPServers(t, body)
+	if len(servers) != 1 || servers[0].State != protocol.MCPServerStateReady ||
+		servers[0].ToolCount != 1 || servers[0].Tools[0].ModelName != "local_echo" {
+		t.Fatalf("first listing servers = %+v, want auto-connected local_echo", servers)
 	}
-	var target string
-	for _, server := range list.Servers {
-		if server.Name == "local" {
-			target, _ = server.TargetHash.Get()
-		}
-	}
-	if target == "" {
-		t.Fatalf("servers = %+v, want a pending local server", list.Servers)
-	}
-	status, body = f.request(t, http.MethodPost, path+"/local/connect",
-		fmt.Sprintf(`{"targetHash":%q}`, target))
-	if status != http.StatusAccepted {
-		t.Fatalf("connect = %d (%s)", status, body)
-	}
-	var ready protocol.MCPServer
-	if err := json.Unmarshal(body, &ready); err != nil {
-		t.Fatalf("decode ready: %v", err)
-	}
-	if ready.State != protocol.MCPServerStateReady {
-		t.Fatalf("state = %q, want ready (%s)", ready.State, ready.Error.Or(""))
-	}
-	if ready.ToolCount != 1 || ready.Tools[0].ModelName != "local_echo" {
-		t.Fatalf("tools = %+v", ready.Tools)
-	}
-	// The listing is durable: a second read still reports ready with the
-	// approved tool.
+
+	// The listing is durable: a second read still reports ready with the tool.
 	status, body = f.request(t, http.MethodGet, path, "")
 	if status != http.StatusOK {
-		t.Fatalf("GET after enable = %d (%s)", status, body)
+		t.Fatalf("second GET mcp = %d (%s)", status, body)
 	}
-	if err := json.Unmarshal(body, &list); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	for _, server := range list.Servers {
-		if server.Name == "local" && server.State != protocol.MCPServerStateReady {
-			t.Errorf("state after enable = %q", server.State)
-		}
+	servers = mustDecodeMCPServers(t, body)
+	if len(servers) != 1 || servers[0].State != protocol.MCPServerStateReady {
+		t.Errorf("second listing state = %+v, want ready", servers)
 	}
 }
 
@@ -634,7 +690,7 @@ func TestMCPServerStatusEventIsPublished(t *testing.T) {
 	ts := httptest.NewServer(generated)
 	t.Cleanup(ts.Close)
 
-	// Disconnecting a pending project server publishes a status event.
+	// Switching off a project server publishes a status event.
 	req, err := http.NewRequest(http.MethodPost,
 		ts.URL+"/api/v1/workspaces/"+workspace.ID+"/mcp/repo/disconnect", nil)
 	if err != nil {

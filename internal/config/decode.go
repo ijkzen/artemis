@@ -310,6 +310,9 @@ func decodeMCP(value any, ctx *diagnosticContext) map[string]MCPServer {
 		if enabled, ok := asBool(entry["enabled"]); ok {
 			server.Enabled, server.EnabledSet = enabled, true
 		}
+		if decodeDisabled(entry, joinPath("mcp", id), ctx) {
+			server.Enabled, server.EnabledSet = false, true
+		}
 		server.Project, _ = entry[projectMarker].(bool)
 		server.TimeoutMs = integerField(entry, "timeoutMs", 0, joinPath("mcp", id), ctx)
 		server.ProtocolVersion, _ = asString(entry["protocolVersion"])
@@ -354,9 +357,9 @@ func decodeCredentials(value any, ctx *diagnosticContext) map[string]secret.Secr
 	return out
 }
 
-// decodeDisabled reads a definition's disabled flag. The normalizer drops a
-// non-boolean leaf, so this is the second line of defense: an invalid value is
-// diagnosed and never treated as an explicit enable.
+// decodeDisabled reads a definition's or MCP server's disabled flag. The
+// normalizer drops a non-boolean leaf, so this is the second line of defense:
+// an invalid value is diagnosed and never treated as an explicit enable.
 func decodeDisabled(entry map[string]any, path string, ctx *diagnosticContext) bool {
 	value, exists := entry["disabled"]
 	if !exists {
