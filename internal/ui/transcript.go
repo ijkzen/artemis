@@ -60,6 +60,9 @@ type transcript struct {
 	// keyPrefix distinguishes a side pane subagent transcript's stateful
 	// keys from the main transcript's in the same window.
 	keyPrefix string
+	// onOpenFile opens a tool summary's filename in a file preview tab;
+	// nil leaves filenames static. Set by the shell before view.
+	onOpenFile func(string)
 }
 
 // viewKey names one stateful transcript element, prefixed for a secondary
@@ -330,6 +333,7 @@ func (tr *transcript) options(c *ui.Context, copy func(*ui.Context, string, stri
 			}
 		},
 		OnOpenAttachment: openAttachment,
+		OnOpenFile:       tr.onOpenFile,
 	}
 }
 

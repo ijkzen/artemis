@@ -510,9 +510,12 @@ type Mobile struct {
 	panelTabByWS      map[string]string
 	panelWorkspaceKey string
 	panelAtts         map[string]*textAttachment
-	panelWidth        float32
-	panelWidthShown   float32
-	panelWidthAt      time.Time
+	// panelWFiles holds workspace file preview tab states keyed by
+	// workspace ID + NUL + relative path (mu-guarded).
+	panelWFiles     map[string]*mobileWorkspaceFile
+	panelWidth      float32
+	panelWidthShown float32
+	panelWidthAt    time.Time
 	// panelPlusPinned and panelOverview* are view-thread-only state for the
 	// shared strip's DensityComfortable adaptation and its tab overview.
 	panelPlusPinned       bool

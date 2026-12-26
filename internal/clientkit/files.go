@@ -3,7 +3,9 @@ package clientkit
 import (
 	"context"
 	"net/url"
+	"path/filepath"
 	"strconv"
+	"strings"
 
 	"github.com/ijkzen/artemis/protocol"
 )
@@ -53,4 +55,68 @@ func (c *Connection) WorkspaceFileContent(ctx context.Context, workspace protoco
 		return nil, err
 	}
 	return &out, nil
+}
+
+// workspaceTextMaxBytes bounds one assembled preview so a multi-gigabyte
+// log file cannot exhaust a phone's memory; a file cut there reports Partial.
+const workspaceTextMaxBytes = 32 << 20
+
+// WorkspaceFileText is a workspace file read to its end by ReadWorkspaceFileText.
+type WorkspaceFileText struct {
+	Text    string
+	Binary  bool
+	Partial bool
+	Size    int64
+}
+
+// ReadWorkspaceFileText pages WorkspaceFileContent until the last page so the
+// preview shows the whole file rather than the tool call's snippet. A NUL byte
+// in the sniffed prefix stops after the first page and marks the file binary.
+func ReadWorkspaceFileText(ctx context.Context, conn *Connection, workspace protocol.ID, path string) (WorkspaceFileText, error) {
+	const pageBytes = 1 << 20
+	var out WorkspaceFileText
+	var b strings.Builder
+	cursor := ""
+	for pageNum := 0; ; pageNum++ {
+		page, err := conn.WorkspaceFileContent(ctx, workspace, path, cursor, pageBytes)
+		if err != nil {
+			return WorkspaceFileText{}, err
+		}
+		out.Size = page.Size
+		if pageNum == 0 {
+			prefix := page.Text
+			if len(prefix) > 8192 {
+				prefix = prefix[:8192]
+			}
+			if strings.ContainsRune(prefix, 0) {
+				out.Binary = true
+				return out, nil
+			}
+		}
+		b.WriteString(page.Text)
+		if !page.NextCursor.Set || page.NextCursor.Value == "" || page.NextCursor.Value == cursor {
+			break
+		}
+		if b.Len() >= workspaceTextMaxBytes {
+			out.Partial = true
+			break
+		}
+		cursor = page.NextCursor.Value
+	}
+	out.Text = b.String()
+	return out, nil
+}
+
+// WorkspaceRelativePath normalizes a tool call's path (relative to the
+// workspace or absolute inside it) to a clean slash-separated relative path
+// so both spellings resolve and dedupe to the same workspace file tab.
+func WorkspaceRelativePath(root, filePath string) string {
+	clean := filepath.Clean(filePath)
+	if root != "" && filepath.IsAbs(clean) {
+		if rel, err := filepath.Rel(root, clean); err == nil &&
+			rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			clean = rel
+		}
+	}
+	return filepath.ToSlash(clean)
 }

@@ -1,0 +1,171 @@
+package ui
+
+import (
+	"encoding/json"
+	"net/http"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/egoist/mygo/ui"
+
+	"github.com/ijkzen/artemis/internal/clientui"
+)
+
+func fileContentBody(t *testing.T, text string) string {
+	t.Helper()
+	raw, err := json.Marshal(map[string]any{"path": "tracked.txt", "size": len(text), "text": text})
+	if err != nil {
+		t.Fatalf("marshal file body: %v", err)
+	}
+	return string(raw)
+}
+
+func countSidepaneTabs(tabs []string, kind string) int {
+	n := 0
+	for _, tab := range tabs {
+		if tab == kind {
+			n++
+		}
+	}
+	return n
+}
+
+// Clicking a Read summary's filename in the live transcript must open a right
+// side pane tab whose body comes from the workspace file API (the whole file,
+// not the Read tool's snippet), keep the tool row's own fold untouched, reuse
+// that tab for the same file (absolute or relative spelling), refresh on
+// demand, and drop its fetch state when closed while remaining restorable.
+func TestTranscriptFileClickOpensReusesAndClosesWorkspaceFileTab(t *testing.T) {
+	h := newDesktopHarnessWith(t, wireCardSync())
+	tt := h.tt
+
+	fullText := "package main\n" + strings.Repeat("// filler line so the file is much longer than the snippet\n", 40) +
+		"FULL_FILE_TAIL_SENTINEL\n"
+	fullText2 := "package main\n// refreshed\nREFRESHED_TAIL_SENTINEL\n"
+	var mu sync.Mutex
+	currentBody := fileContentBody(t, fullText)
+	contentCalls := 0
+	h.fake.setRouteFunc("GET", "/api/v1/workspaces/"+wireWorkspace+"/files/content",
+		func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			body := currentBody
+			mu.Unlock()
+			if r.URL.Query().Get("path") != "tracked.txt" {
+				// An unnormalized path misses the fixture and would leave the
+				// preview empty, failing the sentinel assertion below.
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"path":"missed","size":0,"text":""}`))
+				return
+			}
+			mu.Lock()
+			contentCalls++
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(body))
+		})
+
+	// Expand the folded work history and its group so the Read summary row
+	// (and its chip) is mounted in the transcript list.
+	for i := 0; i < 3; i++ {
+		tt.Frame()
+	}
+	for k, p := range h.d.transcript.open {
+		if strings.HasPrefix(k, "history:") || strings.HasPrefix(k, "workgroup:") {
+			*p = true
+		}
+	}
+	awaitPanel(t, h, func(tt *ui.Tester) bool {
+		_, ok := tt.AccessByRole(ui.RoleButton, "Open tracked.txt")
+		return ok
+	}, "the Read filename chip to mount in the transcript")
+
+	chip, _ := tt.AccessByRole(ui.RoleButton, "Open tracked.txt")
+	tt.ClickAt(chip.Bounds.X+chip.Bounds.W/2, chip.Bounds.Y+chip.Bounds.H/2)
+
+	awaitPanel(t, h, func(tt *ui.Tester) bool {
+		return tt.HasText("FULL_FILE_TAIL_SENTINEL")
+	}, "the side pane tab to fetch and render the whole workspace file")
+
+	tabKind := clientui.WorkspaceFileTabKind("tracked.txt")
+	h.d.mu.Lock()
+	if !h.d.paneOpen || countSidepaneTabs(h.d.paneTabs, tabKind) != 1 || h.d.paneActive < 0 || h.d.paneTabs[h.d.paneActive] != tabKind {
+		t.Fatalf("pane tabs = %v active=%d open=%v, want single active file tab", h.d.paneTabs, h.d.paneActive, h.d.paneOpen)
+	}
+	tab := h.d.paneFiles[workspaceFileStateKey(h.d.paneWorkspace, "tracked.txt")]
+	h.d.mu.Unlock()
+	if tab == nil || !tab.loaded || tab.errText != "" || tab.text != fullText {
+		t.Fatalf("tab fetch state = %+v, want complete file text", tab)
+	}
+	for k, p := range h.d.transcript.open {
+		if strings.HasPrefix(k, "tool:") && *p {
+			t.Errorf("clicking the filename unfolded tool disclosure %q", k)
+		}
+	}
+
+	// Switch away and reopen via an absolute in-workspace path: dedup to the
+	// same tab and do not refetch an already loaded file.
+	h.d.openPaneWith(paneTabFiles)
+	tt.Frame()
+	mu.Lock()
+	callsBeforeReopen := contentCalls
+	mu.Unlock()
+	h.d.openTranscriptFilePreview("/repo/tracked.txt")
+	tt.Frame()
+	h.d.mu.Lock()
+	if countSidepaneTabs(h.d.paneTabs, tabKind) != 1 || h.d.paneActive < 0 || h.d.paneTabs[h.d.paneActive] != tabKind {
+		t.Fatalf("after absolute-path reopen pane tabs = %v active=%d", h.d.paneTabs, h.d.paneActive)
+	}
+	if len(h.d.paneFiles) != 1 {
+		t.Fatalf("paneFiles map entries = %d, want 1", len(h.d.paneFiles))
+	}
+	h.d.mu.Unlock()
+	mu.Lock()
+	if contentCalls != callsBeforeReopen {
+		t.Fatalf("reopening an already loaded file refetched it: calls %d -> %d", callsBeforeReopen, contentCalls)
+	}
+	mu.Unlock()
+
+	// The header's refresh action replaces the body with the latest file text.
+	mu.Lock()
+	currentBody = fileContentBody(t, fullText2)
+	mu.Unlock()
+	if err := tt.Click("Refresh file"); err != nil {
+		t.Fatalf("click refresh file: %v", err)
+	}
+	awaitPanel(t, h, func(tt *ui.Tester) bool {
+		return tt.HasText("REFRESHED_TAIL_SENTINEL")
+	}, "refresh to load and render the updated file text")
+
+	// Closing drops the cached fetch state and remembers the closed tab with
+	// its file icon and leaf title; reopening reconstructs and refetches it.
+	idx := -1
+	for i, k := range h.d.paneTabs {
+		if k == tabKind {
+			idx = i
+			break
+		}
+	}
+	h.d.closePaneTab(idx)
+	tt.Frame()
+	h.d.mu.Lock()
+	remaining := len(h.d.paneFiles)
+	recentFound := false
+	for _, entry := range h.d.recentClosedPaneTabs[h.d.paneWorkspace] {
+		if entry.kind == tabKind {
+			recentFound = true
+		}
+	}
+	h.d.mu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("closing the file tab left %d cached states, want 0", remaining)
+	}
+	if !recentFound {
+		t.Fatalf("closed file tab %q was not remembered in recent tabs", tabKind)
+	}
+
+	h.d.openPaneWith(tabKind)
+	awaitPanel(t, h, func(tt *ui.Tester) bool {
+		return tt.HasText("REFRESHED_TAIL_SENTINEL")
+	}, "reopening a closed file tab to reconstruct its state and refetch")
+}

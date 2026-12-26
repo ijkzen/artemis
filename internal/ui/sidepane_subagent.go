@@ -248,6 +248,7 @@ func (d *Desktop) subagentSessionPane(c *ui.Context, childID string, width float
 		state.revision = rev
 	}
 	state.transcript.copied = func(id string) bool { return d.transcriptCopied[id] }
+	state.transcript.onOpenFile = d.openTranscriptFilePreview
 	state.transcript.view(c, width, d.copyTranscript, d.subagentTranscriptAttachment(proj))
 }
 

@@ -90,6 +90,9 @@ type TranscriptOptions struct {
 	// attachment chips still, as the reference leaves a chip no viewer
 	// covers.
 	OnOpenAttachment func(rowID string, att TranscriptAttachment)
+	// OnOpenFile opens a tool summary's file path in a read-only file
+	// preview tab. Nil leaves the filename chips plain text.
+	OnOpenFile func(path string)
 }
 
 // bodySize is the conversation text's size: the option, or the desktop's
@@ -398,7 +401,7 @@ func transcriptWorkHistory(c *ui.Context, turn *TranscriptTurn, hovered bool, o 
 			ui.Column(c).FillWidth().AlignItems(ui.Stretch).Padding(Space20, 0, 0, 0).Children(func() {
 				transcriptWorkRows(c, turn, hovered, o)
 			})
-		}, true)
+		}, true, false)
 }
 
 // transcriptDisclosure is one folding row: a full-width trigger whose
@@ -410,13 +413,21 @@ func transcriptWorkHistory(c *ui.Context, turn *TranscriptTurn, hovered bool, o 
 // The trigger and the body live in a gap-less wrapper: the disclosure owns
 // the whole distance between its header and its expanded content, so a
 // parent's Gap cannot leak in between them and double that distance.
+//
+// groupHeader marks the trigger as a RoleGroup container rather than a button
+// so a clickable file chip inside its header is not pruned as presentational
+// by the accessibility tree (and remains a distinct hit target from the fold
+// trigger).
 func transcriptDisclosure(c *ui.Context, key, label string, open *bool, o TranscriptOptions, locked bool,
-	header func(hint ui.Color, hovered bool), body func(), rule bool) {
+	header func(hint ui.Color, hovered bool), body func(), rule bool, groupHeader bool) {
 	t := c.Theme()
 	fold := ui.Column(c.Key("fold-" + key)).FillWidth().AlignItems(ui.Stretch)
 	fold.Children(func() {
 		trigger := ui.ButtonBase(c.Key("disclosure-"+key)).FillWidth().AlignItems(ui.Center).
 			Justify(ui.Start).Gap(Space8).Padding(0, 0, 0, 0).Label(label)
+		if groupHeader {
+			trigger.Role(ui.RoleGroup)
+		}
 		if rule {
 			trigger.Padding(0, 0, Space8, 0).BorderWidth(0, 0, 1, 0).BorderColor(t.Border.Alpha(0.5))
 		}
@@ -513,6 +524,14 @@ func transcriptWorkGroup(c *ui.Context, turn *TranscriptTurn, group TranscriptWo
 			}
 		}
 	}
+	previewHasLink := false
+	if running && !*open {
+		current := &group.Rows[len(group.Rows)-1]
+		if active != nil {
+			current = active
+		}
+		previewHasLink = current.Kind == TranscriptTool && toolFileLinkEnabled(current.Card, o)
+	}
 	transcriptDisclosure(c, "workgroup-"+group.Key, stats, open, o, false, func(hint ui.Color, _ bool) {
 		if running && !*open {
 			// ZCode's ConsecutiveSummaryGroup while groupRunning && !open renders
@@ -566,7 +585,7 @@ func transcriptWorkGroup(c *ui.Context, turn *TranscriptTurn, group TranscriptWo
 					})
 			})
 		})
-	}, false)
+	}, false, previewHasLink)
 }
 
 // transcriptReasoningGroupPreview lends a running group's header the thought
@@ -635,7 +654,7 @@ func transcriptCollapsedChangeSummary(c *ui.Context, group TranscriptWorkGroup, 
 	} else {
 		ui.Text(c, label).FontSize(14 * textScale(c)).TextColor(hint).SingleLine().Shrink(0)
 	}
-	transcriptFileSummary(c, path, textScale(c), c.Theme().Text)
+	transcriptFileSummary(c, path, textScale(c), c.Theme().Text, nil, DensityCompact)
 	transcriptDiffCount(c, &card)
 	return true
 }
@@ -767,7 +786,7 @@ func transcriptReasoningRow(c *ui.Context, row TranscriptRow, inGroup bool, o Tr
 					TextColor(t.TextMuted).Selectable()
 			})
 		})
-	}, false)
+	}, false, false)
 }
 
 // transcriptStreamingPreview is the one-line tail of a thought still

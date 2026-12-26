@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"errors"
+	"path"
 	"strings"
 	"time"
 
@@ -265,6 +266,9 @@ func (d *Desktop) closePaneTab(index int) {
 	if key, ok := paneTabAttachmentKey(kind); ok {
 		d.closeTextPane(key)
 	}
+	if rel, ok := clientui.WorkspaceFileTabPath(kind); ok {
+		delete(d.paneFiles, workspaceFileStateKey(d.paneWorkspace, rel))
+	}
 	d.rememberClosedPaneTabLocked(kind)
 	d.paneTabs = append(d.paneTabs[:index], d.paneTabs[index+1:]...)
 	switch {
@@ -450,6 +454,10 @@ func (d *Desktop) paneInner(c *ui.Context, width float32) {
 		d.subagentSessionPane(c, childID, width)
 		return
 	}
+	if _, ok := clientui.WorkspaceFileTabPath(kind); ok {
+		d.workspaceFilePaneView(c, kind)
+		return
+	}
 	body := ui.Column(c.Key("pane-body")).Grow(1).FillWidth().Padding(8, 12).Gap(8)
 	body.Children(func() {
 		if key, ok := paneTabAttachmentKey(kind); ok {
@@ -471,6 +479,14 @@ func (d *Desktop) paneTabViews(c *ui.Context) []clientui.PaneTab {
 	d.mu.Unlock()
 	tabs := make([]clientui.PaneTab, 0, len(kinds))
 	for _, kind := range kinds {
+		if rel, ok := clientui.WorkspaceFileTabPath(kind); ok {
+			tabs = append(tabs, clientui.PaneTab{
+				Key:   kind,
+				Icon:  icons.FileText,
+				Title: path.Base(rel),
+			})
+			continue
+		}
 		if key, ok := paneTabAttachmentKey(kind); ok {
 			// An attachment preview tab carries the file's name, as the
 			// reference's tab does (workspaceSidePane.ts:603-625).
@@ -616,6 +632,9 @@ func (d *Desktop) paneOverviewOptions(c *ui.Context, tabs []clientui.PaneTab, ac
 }
 
 func paneKindLabel(c *ui.Context, kind string) string {
+	if _, ok := clientui.WorkspaceFileTabPath(kind); ok {
+		return msg(c, "sidepane.file", nil)
+	}
 	if _, ok := paneTabAttachmentKey(kind); ok {
 		return msg(c, "sidepane.attachment", nil)
 	}
@@ -633,6 +652,9 @@ func paneKindLabel(c *ui.Context, kind string) string {
 }
 
 func (d *Desktop) closedPaneTabIconTitle(c *ui.Context, kind string) (*ui.SVG, string) {
+	if rel, ok := clientui.WorkspaceFileTabPath(kind); ok {
+		return icons.FileText, path.Base(rel)
+	}
 	if childID, ok := paneTabSubagentChild(kind); ok {
 		server, _, _ := d.activeServer()
 		return icons.Bot, d.subagentPaneTitle(c, server, childID)

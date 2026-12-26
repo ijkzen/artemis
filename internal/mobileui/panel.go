@@ -1,6 +1,7 @@
 package mobileui
 
 import (
+	"path"
 	"strings"
 	"time"
 
@@ -167,6 +168,7 @@ func (m *Mobile) closeMobilePanelTab(index int) {
 		return
 	}
 	kind := m.panelTabs[index]
+	wsKey := m.panelWorkspaceKey
 	m.rememberClosedPanelTabLocked(kind)
 	if kind == mobilePanelTabLauncher && len(m.panelTabs) == 1 {
 		m.panelTabs = nil
@@ -205,6 +207,11 @@ func (m *Mobile) closeMobilePanelTab(index int) {
 	m.mu.Unlock()
 	if strings.HasPrefix(kind, "att:") {
 		m.removeUnusedAttachmentTabState(kind)
+	}
+	if rel, ok := clientui.WorkspaceFileTabPath(kind); ok {
+		m.mu.Lock()
+		delete(m.panelWFiles, mobileWorkspaceFileKey(wsKey, rel))
+		m.mu.Unlock()
 	}
 	m.updateSessionFocus()
 }
@@ -402,6 +409,9 @@ func mobilePanelTabIcon(kind string) *ui.SVG {
 }
 
 func mobilePanelTypeLabel(c *ui.Context, kind string) string {
+	if _, ok := clientui.WorkspaceFileTabPath(kind); ok {
+		return msg(c, "sidepane.file", nil)
+	}
 	if strings.HasPrefix(kind, "att:") {
 		return msg(c, "sidepane.attachment", nil)
 	}
@@ -513,6 +523,9 @@ func (m *Mobile) panelOverviewOptions(c *ui.Context, tabs []clientui.PaneTab, ac
 }
 
 func (m *Mobile) closedPanelTabTitle(c *ui.Context, kind string) string {
+	if rel, ok := clientui.WorkspaceFileTabPath(kind); ok {
+		return path.Base(rel)
+	}
 	if childID, ok := mobileTabSubagentChild(kind); ok {
 		return m.subagentTabTitle(c, childID)
 	}
@@ -527,6 +540,9 @@ func (m *Mobile) closedPanelTabTitle(c *ui.Context, kind string) string {
 }
 
 func (m *Mobile) panelTabTitle(c *ui.Context, kind string) string {
+	if rel, ok := clientui.WorkspaceFileTabPath(kind); ok {
+		return path.Base(rel)
+	}
 	switch kind {
 	case mobilePanelTabReview:
 		return msg(c, "sidepane.review", nil)
@@ -563,6 +579,10 @@ func (m *Mobile) panelTabBody(c *ui.Context, width float32) {
 	case mobilePanelTabLauncher, "":
 		m.panelLauncherView(c)
 	default:
+		if _, ok := clientui.WorkspaceFileTabPath(tab); ok {
+			m.workspaceFilePanelView(c, tab)
+			return
+		}
 		if childID, ok := mobileTabSubagentChild(tab); ok {
 			m.subagentPanelView(c, childID)
 			return

@@ -44,7 +44,14 @@ func transcriptToolRowIn(c *ui.Context, row TranscriptRow, o TranscriptOptions, 
 		ui.Column(c).FillWidth().AlignItems(ui.Stretch).Padding(Space8, 0, 0, 0).Children(func() {
 			transcriptToolDetail(c, card)
 		})
-	}, false)
+	}, false, toolFileLinkEnabled(card, o))
+}
+
+// toolFileLinkEnabled reports whether a tool summary's filename chip opens a
+// file preview rather than toggling only the tool detail.
+func toolFileLinkEnabled(card *ToolCard, o TranscriptOptions) bool {
+	return o.OnOpenFile != nil && card != nil && card.Path != "" &&
+		(card.Family == ToolRead || card.Family == ToolWrite || card.Family == ToolEdit)
 }
 
 func transcriptToolSummaryHeaderIn(c *ui.Context, row TranscriptRow, o TranscriptOptions, hint ui.Color, hovered bool, inGroup bool) {
@@ -60,7 +67,7 @@ func transcriptToolSummaryHeaderIn(c *ui.Context, row TranscriptRow, o Transcrip
 		ui.Text(c, transcriptToolVerb(c, card)).FontSize(14 * textScale(c)).
 			TextColor(hint).SingleLine().Shrink(0)
 	}
-	transcriptToolSummary(c, card, hint, hovered)
+	transcriptToolSummary(c, card, hint, hovered, o)
 	if card.Status == "failed" {
 		ui.Text(c, msg(c, "transcript.tool.failedStatus", nil)).FontSize(14 * textScale(c)).
 			TextColor(t.Danger).SingleLine().Shrink(0)
@@ -158,7 +165,7 @@ func pick(condition bool, yes, no string) string {
 
 // transcriptToolSummary writes the call's target after its verb. The hint
 // is the summary row's animated muted color: it brightens on hover.
-func transcriptToolSummary(c *ui.Context, card *ToolCard, hint ui.Color, hovered bool) {
+func transcriptToolSummary(c *ui.Context, card *ToolCard, hint ui.Color, hovered bool, o TranscriptOptions) {
 	t := c.Theme()
 	scale := textScale(c)
 	text := func(value string, color ui.Color) {
@@ -182,7 +189,11 @@ func transcriptToolSummary(c *ui.Context, card *ToolCard, hint ui.Color, hovered
 		}
 		text(command, color)
 	case ToolRead:
-		transcriptFileSummary(c, card.Path, scale, t.Text)
+		onOpen := o.OnOpenFile
+		if !toolFileLinkEnabled(card, o) {
+			onOpen = nil
+		}
+		transcriptFileSummary(c, card.Path, scale, t.Text, onOpen, o.Density)
 		if card.LineStart > 0 {
 			rangeText := ":" + itoa(card.LineStart)
 			if card.LineEnd >= card.LineStart {
@@ -192,7 +203,11 @@ func transcriptToolSummary(c *ui.Context, card *ToolCard, hint ui.Color, hovered
 				TextColor(hint).SingleLine().Shrink(0)
 		}
 	case ToolWrite, ToolEdit:
-		transcriptFileSummary(c, card.Path, scale, t.Text)
+		onOpen := o.OnOpenFile
+		if !toolFileLinkEnabled(card, o) {
+			onOpen = nil
+		}
+		transcriptFileSummary(c, card.Path, scale, t.Text, onOpen, o.Density)
 		transcriptDiffCount(c, card)
 	case ToolSearch:
 		text(card.Query, t.Text)
@@ -221,17 +236,41 @@ func transcriptToolSummary(c *ui.Context, card *ToolCard, hint ui.Color, hovered
 }
 
 // transcriptFileSummary is the reference's compact file chip: a file icon
-// and the leaf name, with the complete path available in the tooltip.
-func transcriptFileSummary(c *ui.Context, path string, scale float32, color ui.Color) {
+// and the leaf name, with the complete path available in the tooltip. With
+// onOpen non-nil it is ZCode's ReadFileChip button: pointer cursor and an
+// underline on hover, and its own click never toggles the fold.
+func transcriptFileSummary(c *ui.Context, path string, scale float32, color ui.Color, onOpen func(string), density Density) {
 	if path == "" {
 		return
 	}
-	ui.Row(c).Gap(Space4).AlignItems(ui.Center).Shrink(1).Children(func() {
+	if onOpen == nil {
+		ui.Row(c).Gap(Space4).AlignItems(ui.Center).Shrink(1).Children(func() {
+			ui.Icon(c, icons.FileText).FontSize(16).TextColor(color).Shrink(0)
+			leaf := ui.Text(c, pathLeaf(path)).FontSize(14 * scale).TextColor(color).
+				SingleLine().Shrink(1)
+			Tooltip(c, leaf, path)
+		})
+		return
+	}
+	chipH := float32(24)
+	if density == DensityComfortable {
+		chipH = 44
+	}
+	chip := ui.ButtonBase(c.Key("file-link")).Height(chipH).AlignItems(ui.Center).
+		Gap(Space4).Padding(0, 0, 0, 0).Shrink(1).Cursor(ui.CursorPointer).
+		Label(msg(c, "transcript.tool.openFile", map[string]any{"path": path}))
+	Tooltip(c, chip, path)
+	chip.Children(func() {
 		ui.Icon(c, icons.FileText).FontSize(16).TextColor(color).Shrink(0)
 		leaf := ui.Text(c, pathLeaf(path)).FontSize(14 * scale).TextColor(color).
 			SingleLine().Shrink(1)
-		Tooltip(c, leaf, path)
+		if chip.Hovered() {
+			leaf.Underline()
+		}
 	})
+	if chip.Clicked() {
+		onOpen(path)
+	}
 }
 
 // pathLeaf keeps a file summary readable while the tooltip carries its path.
@@ -513,7 +552,7 @@ func transcriptToolSummaryPreviewHeader(c *ui.Context, row TranscriptRow, o Tran
 	ui.Icon(c, transcriptToolIcon(card)).FontSize(16).TextColor(hint)
 	transcriptShimmerText(c, "tool-verb-"+row.ID, transcriptToolVerb(c, card),
 		14*textScale(c), t.Text, 0)
-	transcriptToolSummary(c, card, hint, false)
+	transcriptToolSummary(c, card, hint, false, o)
 	if card.Status == "failed" {
 		ui.Text(c, msg(c, "transcript.tool.failedStatus", nil)).FontSize(14 * textScale(c)).
 			TextColor(t.Danger).SingleLine().Shrink(0)

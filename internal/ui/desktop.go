@@ -209,6 +209,9 @@ type Desktop struct {
 	attRefs          []attachmentRef
 	attLightbox      clientui.LightboxState
 	paneAtt          map[string]*paneAttachment
+	// paneFiles holds the fetch state of open workspace file preview tabs,
+	// keyed by workspace ID + NUL + relative path (mu-guarded map; fields on UI thread).
+	paneFiles map[string]*paneWorkspaceFile
 
 	// The review tab's fetch state, one per session, under mu: the fetch
 	// goroutine reports back through onMain, and the busy mark keeps a

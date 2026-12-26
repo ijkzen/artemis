@@ -754,6 +754,31 @@ func filesNotice(c *ui.Context, t *ui.Theme, icon *ui.SVG, spinner bool, role ui
 	})
 }
 
+// FilePreviewView renders one workspace file preview's body (loading, error,
+// binary, and empty notices, line-numbered code, or rendered Markdown) without
+// the Files tab's directory tree, for standalone file preview tabs.
+func FilePreviewView(c *ui.Context, v FileViewerData) {
+	filesPreviewPane(c, c.Theme(), FilesPaneData{Viewer: &v})
+}
+
+// WorkspaceFileTabPrefix marks a side pane tab kind for one workspace file
+// preview; the remainder of the kind is the workspace-relative path.
+const WorkspaceFileTabPrefix = "wfile:"
+
+// WorkspaceFileTabKind names the file preview tab for one workspace-relative path.
+func WorkspaceFileTabKind(relPath string) string {
+	return WorkspaceFileTabPrefix + relPath
+}
+
+// WorkspaceFileTabPath reports the workspace-relative path a tab kind previews.
+func WorkspaceFileTabPath(kind string) (string, bool) {
+	if !strings.HasPrefix(kind, WorkspaceFileTabPrefix) {
+		return "", false
+	}
+	p := strings.TrimPrefix(kind, WorkspaceFileTabPrefix)
+	return p, p != ""
+}
+
 // filesPreviewPane renders the right-hand side: the reference's picker
 // empty state, the preview states, or the open file's line-numbered text.
 func filesPreviewPane(c *ui.Context, t *ui.Theme, data FilesPaneData) {

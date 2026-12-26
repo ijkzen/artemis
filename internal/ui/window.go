@@ -142,6 +142,7 @@ func (d *Desktop) view(c *ui.Context) {
 								if d.staleSession() {
 									d.staleNotice(c)
 								} else {
+									d.transcript.onOpenFile = d.openTranscriptFilePreview
 									d.transcript.view(c, d.contentWidth, d.copyTranscript, d.openTranscriptAttachment)
 								}
 								d.sheetNoticeView(c)
