@@ -27,15 +27,16 @@ const (
 	statusRowNarrowWidth   float32 = 640
 )
 
-// ComposerStatusRow wraps the capsules in the centered, single-line row that
-// rides above the composer card, matching the reference's ComposerStatusRow.
+// ComposerStatusRow wraps the capsules in the left-aligned row that rides
+// above the composer card, with no extra horizontal inset so the first
+// capsule's left edge meets the composer card's left edge on both shells.
 func ComposerStatusRow(c *ui.Context, children func()) ui.Element {
 	width, _ := c.Size()
 	gap := StatusRowGap
 	if width > 0 && width < statusRowNarrowWidth {
 		gap = StatusRowGapNarrow
 	}
-	row := ui.Row(c).Justify(ui.Center).Gap(gap).Padding(0, Space12).PaddingBottom(Space16).Wrap()
+	row := ui.Row(c).Justify(ui.Start).Gap(gap).PaddingBottom(Space16).Wrap()
 	row.Children(children)
 	return row
 }

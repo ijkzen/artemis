@@ -259,6 +259,11 @@ type mobileComposer struct {
 	// or restoring a draft readies the keyboard without stealing focus on
 	// every rebuild.
 	focusPending bool
+	// composerExpanded is the session composer's unfold state, driven by
+	// the floating corner toggle through CollapsibleBase. Draft composers
+	// never fold. foldSession scopes the folded state to one session.
+	composerExpanded bool
+	foldSession      string
 
 	// slashDismissed keeps the panel closed after a tap outside, until the
 	// draft changes: the dismissal sticks to the trigger word it was made
@@ -299,8 +304,9 @@ func builtinAgents() []AgentOption {
 // newMobileComposer returns a composer.
 func newMobileComposer() *mobileComposer {
 	return &mobileComposer{
-		histIndex: -1,
-		doc:       richtext.NewDocument(richtext.NewText("")),
+		histIndex:        -1,
+		composerExpanded: true,
+		doc:              richtext.NewDocument(richtext.NewText("")),
 	}
 }
 
@@ -317,6 +323,7 @@ func (co *mobileComposer) Reset() {
 	co.notice = ""
 	co.queueEdit = queueEditState{}
 	co.focusPending = false
+	co.composerExpanded = true
 	co.commaSeen = ""
 	co.histIndex = -1
 	co.histSeen = ""
@@ -581,8 +588,9 @@ func slashOfKind(entries []clientui.SlashEntry, kind clientui.SlashKind) []clien
 	return out
 }
 
-// view builds the composer into c, with the pending badge above it.
-func (m *Mobile) composerView(c *ui.Context) {
+// composerView builds the composer into c, with the pending badge above it;
+// only the session detail page passes foldable = true (the draft stays open).
+func (m *Mobile) composerView(c *ui.Context, foldable bool) {
 	m.syncComposerScope()
 	if _, proj, ok := m.activeSession(); ok {
 		m.composer.running = proj.Execution != nil &&
@@ -605,6 +613,14 @@ func (m *Mobile) composerView(c *ui.Context) {
 		m.composer.setPlainText("/" + prompt[len("、"):])
 	}
 	m.composer.commaSeen = m.composer.prompt()
+	if foldable {
+		// Sessions in one workspace share a composer scope, so fold
+		// state is scoped here: opening another session unfolds it.
+		if sid := string(m.topRoute().session); sid != m.composer.foldSession {
+			m.composer.foldSession = sid
+			m.composer.composerExpanded = true
+		}
+	}
 	if prompt := m.composer.prompt(); prompt != m.composer.histSeen {
 		m.composer.histIndex = -1
 		m.composer.histSeen = prompt
@@ -617,7 +633,7 @@ func (m *Mobile) composerView(c *ui.Context) {
 		m.composerFlushPending = true
 		c.After(mobileDraftFlushDelay)
 	}
-	m.composer.view(c)
+	m.composer.view(c, foldable)
 }
 
 // composerBadge is the badge above the composer: the open session's pending
@@ -655,13 +671,13 @@ func (m *Mobile) composerBadge(c *ui.Context) {
 	})
 }
 
-// view builds the composer into c: the status capsules above the card, and
-// the card — the queue sheet joining the well from above — with the editor
-// and the action row behind one hairline, the desktop composer well's
-// touch twin.
-// designlint:allow raw-color: 黑 α 胶囊底色效果层，非调色板 token；2026-12-23 确认
-func (co *mobileComposer) view(c *ui.Context) {
-	t := c.Theme()
+// view builds the composer into c: the status capsules left-aligned above
+// the card, and the card — the queue sheet joining the well from above —
+// with the editor and the action row behind one hairline. On the session
+// page (foldable) a floating direction button riding the top-right corner
+// folds the whole card away with a 200ms ease-out height/clip animation,
+// leaving only the capsules and the toggle; the draft page never folds.
+func (co *mobileComposer) view(c *ui.Context, foldable bool) {
 	// An edit whose item left the queue becomes an ordinary draft.
 	if co.queueEdit.item != "" && co.queueEdit.lockWait == "" &&
 		co.actions.Queue.EditHeld != nil && !co.actions.Queue.EditHeld(co.queueEdit.item) {
@@ -680,6 +696,11 @@ func (co *mobileComposer) view(c *ui.Context) {
 	}
 	if !activityShown {
 		co.activityOpen = false
+	}
+	// A pending focus request unfolds a folded session composer before the
+	// editor builds, so focus never targets an unmounted input.
+	if co.focusPending {
+		co.composerExpanded = true
 	}
 	column.Children(func() {
 		if todoShown || activityShown {
@@ -709,88 +730,50 @@ func (co *mobileComposer) view(c *ui.Context) {
 				}
 			})
 		}
-		if co.notice != "" {
-			ui.Text(c, msg(c, co.notice, nil)).TextColor(t.Danger).FontSize(12)
-			co.notice = ""
-		}
-		if co.error != "" {
-			ui.Text(c, co.error).TextColor(t.Danger).FontSize(12)
-		}
-		if co.actions.Project != nil {
-			if _, name, ok := co.actions.Project(); ok {
-				co.projectChip(c, name)
-			}
-		}
-		// The card carries the queue sheet and the well; the sheet joins the
-		// well from above, its top corners round and its bottom edge meeting
-		// the well's hairline on one straight seam, as the desktop's.
-		card := ui.Column(c.Key("composer-card")).Gap(8)
-		card.Children(func() {
-			if len(queueEntries) > 0 {
-				co.queuePanelView(c)
-			}
-			// The input surface carries the editor and the action row behind
-			// one hairline; its fill is the reference theme's input token.
-			// The reference shell is the 16-corner, half-pixel-hairline card
-			// with a soft shadow in the light theme.
-			well := ui.Column(c.Key("composer-well")).Padding(12).Gap(12).Radius(16).
-				BorderWidth(0.5).BorderColor(t.Border).Background(clientui.InputSurface(t))
-			if len(queueEntries) > 0 {
-				well.Radius(0, 0, 16, 16)
-			}
-			if !t.Dark {
-				well.Shadow(0, 1, 3, 0, ui.RGBA(0, 0, 0, 0.04)).
-					Shadow(0, 6, 18, 0, ui.RGBA(0, 0, 0, 0.04))
-			}
-			var editor ui.Element
-			well.Children(func() {
-				if co.queueEdit.item != "" {
-					co.queueEditBar(c)
+		if !foldable {
+			co.statusMessages(c)
+			if co.actions.Project != nil {
+				if _, name, ok := co.actions.Project(); ok {
+					co.projectChip(c, name)
 				}
-				if len(co.attachments) > 0 {
-					co.attachmentChips(c)
-				}
-				editor = richtext.EditorBase(c, co.doc, richtext.EditorOptions{
-					Label:       msg(c, "composer.inputLabel", nil),
-					Placeholder: co.placeholder(c),
-					Font:        ui.Font{Size: 14, LineHeight: 1.5},
-					NoMarkdown:  true,
-					TagStyle: func(tag string, s *ui.Span) {
-						if kind, _, ok := clientui.PromptTokenOfTag(tag); ok {
-							s.Color = clientui.PromptTokenColor(kind, t)
-							s.Weight = clientui.PromptTokenWeight
-						}
-					},
-					// The paste seam: the clipboard's files, images, and long
-					// texts become attachments before the editor inserts.
-					OnKey:     co.onKey,
-					OnCommand: co.onCommand,
-				}).Grow(1).MinHeight(40).MaxHeight(160).
-					Bind(&co.input)
-				ui.Row(c.Key("composer-actions")).Gap(8).AlignItems(ui.Center).Children(func() {
-					co.actionRow(c)
-				})
+			}
+			card := co.cardView(c, queueEntries, false)
+			if co.slashActive() {
+				co.slashWidth = card.Bounds().W
+				co.slashOverlay(c, card)
+			}
+		} else {
+			if co.composerExpanded {
+				co.statusMessages(c)
+			} else {
+				co.notice = ""
+			}
+			// The absolute toggle rides the card's top-right corner: as
+			// CollapsibleBase's panel shrinks, the corner descends and the
+			// toggle descends with it, never drifting with the well's
+			// changing height. The wrapper's 44x44 minimum height keeps
+			// the touch target onscreen when folded without capsules.
+			// Top(-22) centers the 44x44
+			// button on the card's top edge; PaddingTop(24) on the foldable
+			// well keeps the button's hit box clear of the editor's.
+			foldWrap := ui.Column(c.Key("composer-fold")).FillWidth().
+				MarginTop(8).MinHeight(mobileComposerTouchTarget)
+			var card ui.Element
+			foldWrap.Children(func() {
+				parts := ui.CollapsibleBase(c, &co.composerExpanded)
+				co.foldToggle(c, parts.Trigger)
+				parts.Panel(func() {
+					card = co.cardView(c, queueEntries, true)
+				}).IgnoreInput(!co.composerExpanded || parts.Progress() < 1)
 			})
-			// Focus lives on the editor, so the well carries the state: the
-			// hairline steps up, the reference's border-hover.
-			switch {
-			case editor.Focused():
-				well.BorderColor(clientui.InputBorderFocused(t))
-			case well.Hovered():
-				well.BorderColor(clientui.InputBorderHover(t))
+			if co.composerExpanded && co.slashActive() {
+				co.slashWidth = card.Bounds().W
+				co.slashOverlay(c, card)
 			}
-		})
+		}
 		if co.focusPending {
 			co.input.Focus()
 			co.focusPending = false
-		}
-		// The command panel floats above the card, as the reference's portal
-		// layer does: it covers the conversation instead of squeezing the
-		// layout. Its width spans the card, so it reads the card's laid-out
-		// bounds.
-		if co.slashActive() {
-			co.slashWidth = card.Bounds().W
-			co.slashOverlay(c, card)
 		}
 		if activityShown && co.activityOpen {
 			co.activityPopoverOverlay(c, activityCapsule)
@@ -801,6 +784,116 @@ func (co *mobileComposer) view(c *ui.Context) {
 	co.projectSheet(c)
 	co.contextSheet(c)
 	co.todoSheet(c)
+}
+
+// foldToggle dresses CollapsibleBase's disclosure trigger as a quiet 28×28
+// rounded face inside a 44×44 touch target, floating over the top-right
+// border of the composer card.
+func (co *mobileComposer) foldToggle(c *ui.Context, trigger ui.Element) ui.Element {
+	t := c.Theme()
+	labelKey := "composer.collapse"
+	icon := icons.ChevronDown
+	if !co.composerExpanded {
+		labelKey, icon = "composer.expand", icons.ChevronUp
+	}
+	label := msg(c, labelKey, nil)
+	trigger.Absolute().Top(-22).Right(8).
+		Width(mobileComposerTouchTarget).Height(mobileComposerTouchTarget).
+		MinWidth(mobileComposerTouchTarget).MinHeight(mobileComposerTouchTarget).
+		Padding(0).Radius(mobileComposerVisualRadius).Center().Label(label)
+	clientui.Tooltip(c, trigger, label)
+	trigger.Children(func() {
+		faceBg := clientui.InputSurface(t)
+		switch {
+		case trigger.Pressed():
+			faceBg = t.SurfacePressed
+		case trigger.Hovered():
+			faceBg = t.SurfaceHover
+		}
+		ui.Box(c.Key("composer-fold-face")).Size(mobileComposerVisualSize, mobileComposerVisualSize).
+			Radius(mobileComposerVisualRadius).Center().Shrink(0).
+			Background(faceBg).BorderWidth(0.5).BorderColor(t.Border).Children(func() {
+			ui.Icon(c, icon).FontSize(16).TextColor(t.TextMuted).Shrink(0)
+		})
+	})
+	return trigger
+}
+
+func (co *mobileComposer) statusMessages(c *ui.Context) {
+	t := c.Theme()
+	if co.notice != "" {
+		ui.Text(c, msg(c, co.notice, nil)).TextColor(t.Danger).FontSize(12)
+		co.notice = ""
+	}
+	if co.error != "" {
+		ui.Text(c, co.error).TextColor(t.Danger).FontSize(12)
+	}
+}
+
+// cardView builds the composer card: the queue panel (when non-empty) above
+// the input well. The session well reserves a 24-top band under the floating
+// fold toggle so the toggle's touch box never intersects the editor's.
+// designlint:allow raw-color: 黑 α 胶囊底色效果层，非调色板 token；2026-12-23 确认
+func (co *mobileComposer) cardView(c *ui.Context, queueEntries []QueueEntry, foldable bool) ui.Element {
+	t := c.Theme()
+	card := ui.Column(c.Key("composer-card")).Gap(8)
+	card.Children(func() {
+		if len(queueEntries) > 0 {
+			co.queuePanelView(c)
+		}
+		// The input surface carries the editor and the action row behind
+		// one hairline; its fill is the reference theme's input token.
+		well := ui.Column(c.Key("composer-well")).Padding(12).Gap(12).Radius(16).
+			BorderWidth(0.5).BorderColor(t.Border).Background(clientui.InputSurface(t))
+		if foldable {
+			well.PaddingTop(24)
+		}
+		if len(queueEntries) > 0 {
+			well.Radius(0, 0, 16, 16)
+		}
+		if !t.Dark {
+			well.Shadow(0, 1, 3, 0, ui.RGBA(0, 0, 0, 0.04)).
+				Shadow(0, 6, 18, 0, ui.RGBA(0, 0, 0, 0.04))
+		}
+		var editor ui.Element
+		well.Children(func() {
+			if co.queueEdit.item != "" {
+				co.queueEditBar(c)
+			}
+			if len(co.attachments) > 0 {
+				co.attachmentChips(c)
+			}
+			editor = richtext.EditorBase(c, co.doc, richtext.EditorOptions{
+				Label:       msg(c, "composer.inputLabel", nil),
+				Placeholder: co.placeholder(c),
+				Font:        ui.Font{Size: 14, LineHeight: 1.5},
+				NoMarkdown:  true,
+				TagStyle: func(tag string, s *ui.Span) {
+					if kind, _, ok := clientui.PromptTokenOfTag(tag); ok {
+						s.Color = clientui.PromptTokenColor(kind, t)
+						s.Weight = clientui.PromptTokenWeight
+					}
+				},
+				// The paste seam: the clipboard's files, images, and long
+				// texts become attachments before the editor inserts.
+				OnKey:     co.onKey,
+				OnCommand: co.onCommand,
+			}).Grow(1).MinHeight(40).MaxHeight(160).
+				Bind(&co.input)
+			ui.Row(c.Key("composer-actions")).Gap(8).AlignItems(ui.Center).Children(func() {
+				co.actionRow(c)
+			})
+		})
+		// Focus lives on the editor, so the well carries the state: the
+		// hairline steps up, the reference's border-hover.
+		switch {
+		case editor.Focused():
+			well.BorderColor(clientui.InputBorderFocused(t))
+		case well.Hovered():
+			well.BorderColor(clientui.InputBorderHover(t))
+		}
+	})
+	return card
 }
 
 // attachmentChips renders each attachment as a removable touch row: an
