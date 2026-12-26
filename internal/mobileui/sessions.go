@@ -20,7 +20,7 @@ import (
 //     the session rows scroll (LAY-07: no horizontal or nested page scroll).
 //   - LAY-01, SPC-03: one single column with 16-DIP page margins and a 640-DIP
 //     max content width centered on wide viewports.
-//   - TYP-01, TYP-06: three type sizes — 28 page title, 16 body/controls,
+//   - TYP-01, TYP-06: three type sizes — 14 toolbar title, 16 body/controls,
 //     13 secondary metadata/status — all scaled by TextScale and growing
 //     rather than clipping at 200% text.
 //   - LIST-01..05: rows are 52–64 DIP tall at default text and fully clickable,
@@ -63,24 +63,27 @@ func (m *Mobile) sessionsView(c *ui.Context, workspaceID string) {
 
 	ui.Column(c.Key("sessions-page")).Fill().Background(t.Background).AlignItems(ui.Center).Children(func() {
 		ui.Column(c.Key("sessions-top")).FillWidth().MaxWidth(sessionListMaxWidth).Children(func() {
-			m.pageTitleBar(c, m.workspaceName(c, server, wsID),
-				func() {
-					if clientui.QuietIcon(c, "sessions-back", backLabel, backLabel, icons.ArrowLeft,
-						clientui.QuietIconOptions{Density: clientui.DensityComfortable}).Clicked() {
-						m.popRoute()
-					}
-				},
-				func() {
-					add := clientui.QuietIcon(c, "sessions-new", newLabel, newTooltip, icons.Plus,
-						clientui.QuietIconOptions{Density: clientui.DensityComfortable})
-					// A send in flight holds the composer; a second draft would
-					// race it, and without a server a session cannot be created
-					// (IA-08, STA-05: disabled with its reason in the tooltip).
-					add.Disabled(m.composer.sending || !ok)
-					if add.Clicked() {
-						m.openDraft(workspaceID)
-					}
-				})
+			// The workspace name sits in the 48-DIP toolbar beside Back, in
+			// the session header's shape (14 / 600, single line), instead of a
+			// separate large-title row below the actions.
+			ui.Row(c.Key("sessions-toolbar")).Height(48).FillWidth().Padding(0, clientui.Space16).Gap(4).
+				AlignItems(ui.Center).BorderWidth(0, 0, 1, 0).BorderColor(t.Border.Alpha(0.5)).Children(func() {
+				if clientui.QuietIcon(c, "sessions-back", backLabel, backLabel, icons.ArrowLeft,
+					clientui.QuietIconOptions{Density: clientui.DensityComfortable}).Clicked() {
+					m.popRoute()
+				}
+				ui.Text(c, m.workspaceName(c, server, wsID)).FontSize(14).FontWeight(600).
+					Grow(1).SingleLine().MinWidth(48).Shrink(1).Role(ui.RoleHeading).Level(1)
+				add := clientui.QuietIcon(c, "sessions-new", newLabel, newTooltip, icons.Plus,
+					clientui.QuietIconOptions{Density: clientui.DensityComfortable})
+				// A send in flight holds the composer; a second draft would
+				// race it, and without a server a session cannot be created
+				// (IA-08, STA-05: disabled with its reason in the tooltip).
+				add.Disabled(m.composer.sending || !ok)
+				if add.Clicked() {
+					m.openDraft(workspaceID)
+				}
+			})
 			ui.Column(c.Key("sessions-filter-bar")).FillWidth().
 				Padding(clientui.Space4, clientui.Space16, clientui.Space8, clientui.Space16).Children(func() {
 				clientui.SearchField(c, clientui.SearchFieldOptions{

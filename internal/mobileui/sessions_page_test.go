@@ -39,6 +39,42 @@ func openProjectSessionList(t *testing.T, h *mobileHarness) {
 	h.tt.Frame()
 }
 
+// TestMobileSessionListProjectNameLivesInToolbar protects the 2026-12-26
+// toolbar-title decision: the workspace name is the page's single level-1
+// heading inside the 48-DIP toolbar row alongside Back and New session,
+// single-line and left of New session, with no separate large-title band below.
+func TestMobileSessionListProjectNameLivesInToolbar(t *testing.T) {
+	h := newMobileHarness(t)
+	h.tt.SetSize(390, 844)
+	openProjectSessionList(t, h)
+
+	title, ok := h.tt.AccessByRole(ui.RoleHeading, "repo")
+	if !ok {
+		t.Fatalf("project name heading missing: %q", h.tt.Texts())
+	}
+	back, ok := h.tt.AccessByRole(ui.RoleButton, "Back")
+	if !ok {
+		t.Fatalf("back button missing: %q", h.tt.Texts())
+	}
+	add, ok := h.tt.AccessByRole(ui.RoleButton, "New session")
+	if !ok {
+		t.Fatalf("new session button missing: %q", h.tt.Texts())
+	}
+	titleMid := title.Bounds.Y + title.Bounds.H/2
+	backMid := back.Bounds.Y + back.Bounds.H/2
+	addMid := add.Bounds.Y + add.Bounds.H/2
+	if absF(titleMid-backMid) > 2 || absF(titleMid-addMid) > 2 {
+		t.Errorf("project title center Y %.1f is not in the toolbar row with back %.1f and new %.1f", titleMid, backMid, addMid)
+	}
+	if !(back.Bounds.X < title.Bounds.X && title.Bounds.X+title.Bounds.W <= add.Bounds.X+0.5) {
+		t.Errorf("horizontal order back=%+v title=%+v add=%+v, want back < title < add", back.Bounds, title.Bounds, add.Bounds)
+	}
+	if title.Bounds.H > 24 {
+		t.Errorf("project title height %.1f looks like a large/wrapped title row, want single-line 14pt", title.Bounds.H)
+	}
+	assertWithinWindowHorizontally(t, h.tt, 390)
+}
+
 func findButtonByPrefix(t *testing.T, tt *ui.Tester, prefix string) (ui.AccessInfo, bool) {
 	t.Helper()
 	for _, info := range tt.AccessAll() {
