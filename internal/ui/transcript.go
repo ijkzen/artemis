@@ -262,8 +262,10 @@ func (tr *transcript) view(c *ui.Context, width float32, copy func(*ui.Context, 
 					// animated padding relayouts the whole list every frame,
 					// and the cached row layouts then disagree about the
 					// column's width — the overflow the expanded tool cards
-					// showed. The inset lands in one frame.
-					list.Grow(1).
+					// showed. The inset lands in one frame. MyGo's scrollbar
+					// is an overlay inside the list's box edge, so hide its
+					// indicator while keeping wheel/keyboard scrolling.
+					list.Grow(1).Scrollbars(false).
 						Children(func() {
 							if len(tr.entries) == 0 {
 								clientui.TranscriptEmptyView(c)
