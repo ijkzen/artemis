@@ -820,6 +820,21 @@ func filesPreviewPane(c *ui.Context, t *ui.Theme, data FilesPaneData) {
 		return
 	}
 	if v.Editor != nil {
+		if v.Editor.FitContent {
+			// FitContent hands scrolling to the enclosing native ui.Scroll,
+			// so touch pans and flings run on the real scroll container.
+			col := ui.Column(c.Key("files-editor-preview")).Grow(1).Shrink(1).FillWidth().FillHeight()
+			col.Children(func() {
+				scroll := ui.Scroll(c.Key("files-editor-native-scroll")).Grow(1).Shrink(1).FillWidth().FillHeight()
+				scroll.Children(func() {
+					editor.View(c, v.Editor).FillWidth()
+				})
+				if v.Partial {
+					filesPartialBanner(c, t)
+				}
+			})
+			return
+		}
 		col := ui.Column(c.Key("files-editor-preview")).Grow(1).Shrink(1).FillWidth().FillHeight()
 		col.Children(func() {
 			editor.View(c, v.Editor).Grow(1).Shrink(1).FillWidth().FillHeight()
