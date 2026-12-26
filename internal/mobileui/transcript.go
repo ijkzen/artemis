@@ -276,7 +276,10 @@ func (m *Mobile) transcriptViewWith(c *ui.Context, tr *mobileTranscript) {
 						clientui.TranscriptNoticeView(c, entry.Notice, opts)
 					}
 				})
-				list.Grow(1).Padding(0, clientui.TranscriptInset)
+				// Both callers (sessionPageView, sessionSnapshotView) already
+				// inset this list by Space16, matching the composer's outer
+				// inset; adding TranscriptInset here would double it to 32.
+				list.Grow(1)
 				if !tr.list.AtEnd() {
 					// The reference floats its scroll-to-latest control
 					// over the transcript's bottom edge (TR-06, TR-11).

@@ -117,3 +117,78 @@ func TestMobileSyncHistoryFoldingSkipsForcedOpenTurns(t *testing.T) {
 		t.Fatal("forced-open turn had its open flag cleared")
 	}
 }
+
+// TestMobileTranscriptMarginsMatchComposer protects DESIGN.md's mobile rule
+// that the single-column body and the composer share the 16-DIP page inset:
+// the transcript's content edges sit flush with the composer well's outer
+// box (16 and width-16), never double-inset to 32 by a second list padding.
+func TestMobileTranscriptMarginsMatchComposer(t *testing.T) {
+	h := newMobileHarnessSync(t, wireLongSessionSync(3), "")
+	h.tt.SetSize(390, 844)
+	auditSettle(h.tt, auditMotionPrefs)
+	awaitApproval(t, h, func(tt *ui.Tester) bool { return tt.HasText("answer 2") },
+		"the newest finished reply to render")
+
+	// Left-aligned reply text starts at the content column's left edge.
+	reply, ok := h.tt.Find("answer 2")
+	if !ok {
+		t.Fatalf("reply text geometry missing: %q", h.tt.Texts())
+	}
+	// Bubbles are right-aligned inside the full-width prompt row, so the
+	// lowest visible bubble's right edge is the content column's right edge.
+	var bubbleRight float32
+	for _, info := range h.tt.AccessAll() {
+		if info.Role == ui.RoleGroup && info.Name == "Your message" &&
+			info.Bounds.W > 0 && info.Bounds.Y > 48 && info.Bounds.Y < 600 {
+			if r := info.Bounds.X + info.Bounds.W; r > bubbleRight {
+				bubbleRight = r
+			}
+		}
+	}
+	if bubbleRight == 0 {
+		t.Fatalf("no visible prompt bubble found: %q", h.tt.Texts())
+	}
+
+	// Scan a row through the middle of the composer well (clear of its 16-DIP
+	// rounded corners) for the well's solid InputSurface fill span.
+	editor, ok := h.tt.Access("Message the agent…")
+	if !ok {
+		t.Fatalf("composer editor missing from accessibility tree")
+	}
+	surface := rgba8(clientui.InputSurface(clientui.ThemeFor(false)))
+	img := h.tt.Image()
+	y := int(editor.Bounds.Y) + int(editor.Bounds.H)/2
+	wellMinX, wellMaxX := -1, -1
+	for x := 0; x < 390; x++ {
+		if rgbaAt(img, x, y) == surface {
+			if wellMinX < 0 {
+				wellMinX = x
+			}
+			wellMaxX = x
+		}
+	}
+	if wellMinX < 0 {
+		t.Fatalf("composer well fill not found on scanline y=%d", y)
+	}
+	// The well's 0.5-DIP hairline sits outside its solid interior fill:
+	// interior [17..372] on a 390-wide screen means an outer box of 16..374.
+	wellLeft := float32(wellMinX) - 1
+	wellRight := float32(wellMaxX) + 2
+
+	abs := func(v float32) float32 {
+		if v < 0 {
+			return -v
+		}
+		return v
+	}
+	if abs(reply.X-16) > 1 || abs(wellLeft-16) > 2 {
+		t.Errorf("left edge misaligned: content=%v composer well=%v (want both 16)", reply.X, wellLeft)
+	}
+	if abs(bubbleRight-374) > 1 || abs(wellRight-374) > 2 {
+		t.Errorf("right edge misaligned: content=%v composer well=%v (want both 374)", bubbleRight, wellRight)
+	}
+	if abs(reply.X-wellLeft) > 2 || abs(bubbleRight-wellRight) > 2 {
+		t.Errorf("content and composer edges differ: left %v vs %v, right %v vs %v",
+			reply.X, wellLeft, bubbleRight, wellRight)
+	}
+}
