@@ -21,6 +21,22 @@ func fileContentBody(t *testing.T, text string) string {
 	return string(raw)
 }
 
+func codeEditorVisible(tt *ui.Tester, label string) bool {
+	ed, ok := tt.AccessByRole(ui.RoleTextField, label)
+	return ok && ed.Bounds.W > 50 && ed.Bounds.H > 50
+}
+
+func workspaceTabTextIs(d *Desktop, rel, want string) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, tab := range d.paneFiles {
+		if tab.path == rel {
+			return tab.loaded && tab.text == want && tab.edState != nil && tab.edState.Buffer.String() == want
+		}
+	}
+	return false
+}
+
 func countSidepaneTabs(tabs []string, kind string) int {
 	n := 0
 	for _, tab := range tabs {
@@ -84,8 +100,8 @@ func TestTranscriptFileClickOpensReusesAndClosesWorkspaceFileTab(t *testing.T) {
 	tt.ClickAt(chip.Bounds.X+chip.Bounds.W/2, chip.Bounds.Y+chip.Bounds.H/2)
 
 	awaitPanel(t, h, func(tt *ui.Tester) bool {
-		return tt.HasText("FULL_FILE_TAIL_SENTINEL")
-	}, "the side pane tab to fetch and render the whole workspace file")
+		return codeEditorVisible(tt, "tracked.txt") && workspaceTabTextIs(h.d, "tracked.txt", fullText)
+	}, "the side pane tab to mount the code editor and load the whole workspace file")
 
 	tabKind := clientui.WorkspaceFileTabKind("tracked.txt")
 	h.d.mu.Lock()
@@ -134,8 +150,8 @@ func TestTranscriptFileClickOpensReusesAndClosesWorkspaceFileTab(t *testing.T) {
 		t.Fatalf("click refresh file: %v", err)
 	}
 	awaitPanel(t, h, func(tt *ui.Tester) bool {
-		return tt.HasText("REFRESHED_TAIL_SENTINEL")
-	}, "refresh to load and render the updated file text")
+		return codeEditorVisible(tt, "tracked.txt") && workspaceTabTextIs(h.d, "tracked.txt", fullText2)
+	}, "refresh to load the updated file text into the code editor")
 
 	// Closing drops the cached fetch state and remembers the closed tab with
 	// its file icon and leaf title; reopening reconstructs and refetches it.
@@ -166,6 +182,6 @@ func TestTranscriptFileClickOpensReusesAndClosesWorkspaceFileTab(t *testing.T) {
 
 	h.d.openPaneWith(tabKind)
 	awaitPanel(t, h, func(tt *ui.Tester) bool {
-		return tt.HasText("REFRESHED_TAIL_SENTINEL")
+		return codeEditorVisible(tt, "tracked.txt") && workspaceTabTextIs(h.d, "tracked.txt", fullText2)
 	}, "reopening a closed file tab to reconstruct its state and refetch")
 }

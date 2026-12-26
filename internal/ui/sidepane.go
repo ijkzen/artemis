@@ -347,7 +347,17 @@ func (d *Desktop) paneActiveKind() string {
 // view's shell row drives.
 func (d *Desktop) splitPane(c *ui.Context, fraction float32, content func()) {
 	open := d.paneOpenNow()
-	if open && fraction >= d.panePercent-0.5 {
+	// Once the live split is mounted for an open pane, keep it mounted until
+	// the pane closes. While open, paneFractionTarget animates toward
+	// panePercent, so a drag that widens the pane makes panePercent jump ahead
+	// of the animated fraction; testing fraction >= panePercent-0.5 again on
+	// every frame swapped SplitPercent out for pane-slot on the first drag
+	// frame, canceling the pointer press and losing the rest of the drag.
+	if !open {
+		d.paneSplitMounted = false
+	}
+	if open && (d.paneSplitMounted || fraction >= d.panePercent-0.5) {
+		d.paneSplitMounted = true
 		ui.SplitPercent(c, &d.panePercent, content, func() {
 			d.paneOuter(c, 0)
 		}).

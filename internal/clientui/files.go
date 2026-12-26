@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
 	"github.com/egoist/mygo/ui/markdown"
 
 	"github.com/ijkzen/artemis/internal/clientui/icons"
@@ -48,6 +49,10 @@ type FileViewerData struct {
 	// (ZCode's view menu toggles).
 	Wrap           bool
 	MarkdownSource bool
+	// Editor, when non-nil for a text body, renders the code with the
+	// virtualized read-only syntax-highlighting editor instead of the plain
+	// monochrome line-number text (standalone file preview tabs).
+	Editor *editor.State
 }
 
 // FilesPaneData is one build's face of the Files tab.
@@ -812,6 +817,16 @@ func filesPreviewPane(c *ui.Context, t *ui.Theme, data FilesPaneData) {
 		return
 	case v.Text == "":
 		state(msg(c, "files.emptyFile", nil), t.TextMuted)
+		return
+	}
+	if v.Editor != nil {
+		col := ui.Column(c.Key("files-editor-preview")).Grow(1).Shrink(1).FillWidth().FillHeight()
+		col.Children(func() {
+			editor.View(c, v.Editor).Grow(1).Shrink(1).FillWidth().FillHeight()
+			if v.Partial {
+				filesPartialBanner(c, t)
+			}
+		})
 		return
 	}
 	if isMarkdownPath(v.Path) && !v.MarkdownSource {

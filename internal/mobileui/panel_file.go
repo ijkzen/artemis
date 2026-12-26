@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
 
 	"github.com/ijkzen/artemis/internal/clientcore"
 	"github.com/ijkzen/artemis/internal/clientkit"
@@ -31,6 +32,7 @@ type mobileWorkspaceFile struct {
 	binary  bool
 	partial bool
 	errText string
+	edState *editor.State
 }
 
 func mobileWorkspaceFileKey(workspace, relPath string) string {
@@ -110,6 +112,10 @@ func (m *Mobile) loadMobileWorkspaceFileTab(tab *mobileWorkspaceFile, conn *clie
 		defer cancel()
 		res, err := clientkit.ReadWorkspaceFileText(ctx, conn,
 			clientcore.ParseID(tab.workspace), tab.path)
+		var edState *editor.State
+		if err == nil && !res.Binary {
+			edState = clientui.NewReadOnlyCodeEditor(tab.path, res.Text)
+		}
 		m.mu.Lock()
 		live := m.panelWFiles[mobileWorkspaceFileKey(tab.workspace, tab.path)] == tab && tab.gen == gen
 		if live {
@@ -121,6 +127,7 @@ func (m *Mobile) loadMobileWorkspaceFileTab(tab *mobileWorkspaceFile, conn *clie
 				tab.text = res.Text
 				tab.binary = res.Binary
 				tab.partial = res.Partial
+				tab.edState = edState
 				tab.loaded = true
 			}
 		}
@@ -181,6 +188,7 @@ func (m *Mobile) workspaceFilePanelView(c *ui.Context, kind string) {
 				Error:          errText,
 				Binary:         view.binary,
 				Partial:        view.partial,
+				Editor:         view.edState,
 			})
 		})
 	})
