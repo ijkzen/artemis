@@ -94,11 +94,10 @@ const (
 const (
 	// TranscriptMaxWidth is the conversation column's cap (ZCode max-w-6xl).
 	TranscriptMaxWidth float32 = 1152
-	// TranscriptInset is the message column's horizontal padding below the
-	// wide breakpoint (ZCode px-4).
+	// TranscriptInset is the outer horizontal gutter around the reading
+	// column below the wide breakpoint (ZCode --conversation-inset: 16px).
 	TranscriptInset float32 = Space16
-	// TranscriptWideInset is the horizontal padding at the wide breakpoint
-	// (ZCode px-6 at md).
+	// TranscriptWideInset is the reserved wide-breakpoint inset token.
 	TranscriptWideInset float32 = Space24
 	// TranscriptWideMin is the width from which the wide inset and the query
 	// rail apply (ZCode names the rail breakpoint at 800).
@@ -150,7 +149,7 @@ const (
 	TranscriptRailOpacityMid    float32 = 0.72
 	TranscriptRailOpacityNear   float32 = 0.86
 	TranscriptRailOpacityActive float32 = 0.9
-	// TranscriptRailInset is the message column's horizontal padding while
+	// TranscriptRailInset is the outer horizontal gutter around the reading column while
 	// the query map shows: the reference widens --conversation-inset from
 	// 16 to 48 (ConversationTimeline's min-[800px] rule) so the rail's hit
 	// zone at 12..36 never covers the text, and the composer shares it.

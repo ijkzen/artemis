@@ -39,12 +39,13 @@ func (d *Desktop) approvalDockView(c *ui.Context) bool {
 		return false
 	}
 	options := clientui.ApprovalOptions(&proj, request)
-	width := d.contentWidth
+	inset := d.transcript.inset
+	width := d.contentWidth - 2*inset
 	if width > clientui.TranscriptMaxWidth {
 		width = clientui.TranscriptMaxWidth
 	}
 	dock := ui.Column(c.Key("approval-dock")).FillWidth().
-		Padding(clientui.Space12, clientui.Space16)
+		Padding(clientui.Space12, inset)
 	dock.Children(func() {
 		row := ui.Row(c).FillWidth().MaxWidth(clientui.TranscriptMaxWidth).
 			AlignSelf(ui.Center)

@@ -197,10 +197,12 @@ func containsEntry(ids []string, id string) (int, bool) {
 }
 
 // view builds the transcript into c at the content column's measured width.
-// The wide layout caps the reading column at the reference's 1152, floats
-// the query map over the root's left edge once two turns are held, and
-// widens the message column's inset to the reference's rail-driven 48 so
-// the rail's hit zone never covers the text.
+// As in the reference's .v4-conversation-inset, the horizontal gutter sits
+// outside the centered max-w-6xl (1152) reading column — 16 normally, 48 while
+// the query map floats over the root's left edge (at least two turns and the
+// 800 wide breakpoint) so the rail's hit zone never covers the text. The
+// message column therefore spans min(width - 2*inset, 1152), the exact width
+// and center the composer below takes.
 // designlint:allow raw-color: 黑 α 阴影效果层，非调色板 token；2026-12-23 确认
 func (tr *transcript) view(c *ui.Context, width float32, copy func(*ui.Context, string, string), openAttachment func(string, clientui.TranscriptAttachment)) {
 	wide := width >= clientui.TranscriptWideMin
@@ -237,64 +239,70 @@ func (tr *transcript) view(c *ui.Context, width float32, copy func(*ui.Context, 
 				tr.jumpToTurn(index)
 			}, opts)
 		}
-		content := ui.Row(c).Grow(1).FillWidth().MaxWidth(clientui.TranscriptMaxWidth).
-			AlignSelf(ui.Center)
-		content.Children(func() {
-			ui.Column(c).Grow(1).FillHeight().Children(func() {
-				tr.list.Key = func(i int) any { return tr.entries[i].ID }
-				list := ui.List(c.Key(tr.viewKey("transcript-list")), &tr.list, len(tr.entries), func(i int) {
-					entry := tr.entries[i]
-					if entry.Turn != nil {
-						clientui.TranscriptTurnView(c, entry.Turn, opts)
-					} else if entry.Notice != nil {
-						clientui.TranscriptNoticeView(c, entry.Notice, opts)
+		// .v4-conversation-inset owns the horizontal gutter OUTSIDE the
+		// max-w-6xl column, so the column's width is min(W - 2*inset, 1152)
+		// and the message rows (whose desktop inline padding is 0) share
+		// their exact left/right edges with the composer below.
+		gutter := ui.Column(c).Grow(1).FillWidth().Padding(0, inset)
+		gutter.Children(func() {
+			content := ui.Row(c).Grow(1).FillWidth().MaxWidth(clientui.TranscriptMaxWidth).
+				AlignSelf(ui.Center)
+			content.Children(func() {
+				ui.Column(c).Grow(1).FillHeight().Children(func() {
+					tr.list.Key = func(i int) any { return tr.entries[i].ID }
+					list := ui.List(c.Key(tr.viewKey("transcript-list")), &tr.list, len(tr.entries), func(i int) {
+						entry := tr.entries[i]
+						if entry.Turn != nil {
+							clientui.TranscriptTurnView(c, entry.Turn, opts)
+						} else if entry.Notice != nil {
+							clientui.TranscriptNoticeView(c, entry.Notice, opts)
+						}
+					})
+					// MOT-01 keeps motion on opacity and transform: an
+					// animated padding relayouts the whole list every frame,
+					// and the cached row layouts then disagree about the
+					// column's width — the overflow the expanded tool cards
+					// showed. The inset lands in one frame.
+					list.Grow(1).
+						Children(func() {
+							if len(tr.entries) == 0 {
+								clientui.TranscriptEmptyView(c)
+							}
+						})
+					if !tr.list.AtEnd() {
+						// The reference floats its scroll-to-latest control over
+						// the transcript's bottom edge. It is an opaque input
+						// surface, not a translucent hover layer: a 3-5% layer
+						// over the page reads as no background at all.
+						jump := ui.Row(c).Absolute().Bottom(clientui.Space16).FillWidth().
+							Justify(ui.Center)
+						jump.Children(func() {
+							shadow := ui.RGBA(0, 0, 0, 0.12)
+							if c.Theme().Dark {
+								shadow = ui.RGBA(0, 0, 0, 0.45)
+							}
+							button := ui.ButtonBase(c.Key(tr.viewKey("jump-latest"))).
+								Width(clientui.ControlHeight).Height(clientui.ControlHeight).
+								Radius(clientui.ControlHeight/2).Center().
+								BorderWidth(1).BorderColor(c.Theme().Border).
+								Shadow(0, 6, 16, 0, shadow).
+								Label(msg(c, "transcript.jumpLatest", nil))
+							clientui.Tooltip(c, button, msg(c, "transcript.jumpLatest", nil))
+							background := clientui.InputSurface(c.Theme())
+							if button.Hovered() {
+								background = clientui.InputSurfaceHover(c.Theme())
+							}
+							button.Background(button.AnimateColor("jump-latest-bg", background,
+								ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut}))
+							button.Children(func() {
+								ui.Icon(c, icons.ArrowDown).FontSize(16).TextColor(c.Theme().Text)
+							})
+							if button.Clicked() {
+								tr.list.ScrollToEnd()
+							}
+						})
 					}
 				})
-				// The inset follows the rail's appearance as the reference's
-				// --conversation-inset does, but MOT-01 keeps motion on
-				// opacity and transform: an animated padding relayouts the
-				// whole list every frame, and the cached row layouts then
-				// disagree about the column's width — the overflow the
-				// expanded tool cards showed. The inset lands in one frame.
-				list.Grow(1).Padding(0, inset).
-					Children(func() {
-						if len(tr.entries) == 0 {
-							clientui.TranscriptEmptyView(c)
-						}
-					})
-				if !tr.list.AtEnd() {
-					// The reference floats its scroll-to-latest control over
-					// the transcript's bottom edge. It is an opaque input
-					// surface, not a translucent hover layer: a 3-5% layer
-					// over the page reads as no background at all.
-					jump := ui.Row(c).Absolute().Bottom(clientui.Space16).FillWidth().
-						Justify(ui.Center)
-					jump.Children(func() {
-						shadow := ui.RGBA(0, 0, 0, 0.12)
-						if c.Theme().Dark {
-							shadow = ui.RGBA(0, 0, 0, 0.45)
-						}
-						button := ui.ButtonBase(c.Key(tr.viewKey("jump-latest"))).
-							Width(clientui.ControlHeight).Height(clientui.ControlHeight).
-							Radius(clientui.ControlHeight/2).Center().
-							BorderWidth(1).BorderColor(c.Theme().Border).
-							Shadow(0, 6, 16, 0, shadow).
-							Label(msg(c, "transcript.jumpLatest", nil))
-						clientui.Tooltip(c, button, msg(c, "transcript.jumpLatest", nil))
-						background := clientui.InputSurface(c.Theme())
-						if button.Hovered() {
-							background = clientui.InputSurfaceHover(c.Theme())
-						}
-						button.Background(button.AnimateColor("jump-latest-bg", background,
-							ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut}))
-						button.Children(func() {
-							ui.Icon(c, icons.ArrowDown).FontSize(16).TextColor(c.Theme().Text)
-						})
-						if button.Clicked() {
-							tr.list.ScrollToEnd()
-						}
-					})
-				}
 			})
 		})
 	})

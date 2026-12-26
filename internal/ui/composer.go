@@ -576,9 +576,10 @@ func (co *composer) slashSkillsLoading() bool {
 
 // view builds the composer into c: the draft page's project chip, the slash
 // menu and attachment chips, the editor, and the action row. The draft page
-// supplies the centered column and its page padding; a session keeps the
-// shell's own padding, widened to the query map's inset while the rail
-// shows, as the reference's --conversation-inset keeps the two aligned.
+// supplies the centered column and its page padding; a session sits inside
+// the reference's .v4-conversation-inset gutter (animated --conversation-inset
+// around a centered max-w-6xl column with no width transition), so the card's
+// width and center equal the message column's at every content width.
 // designlint:allow raw-color: 黑 α 胶囊底色效果层，非调色板 token；2026-12-23 确认
 func (co *composer) view(c *ui.Context, inset float32) {
 	t := c.Theme()
@@ -622,13 +623,15 @@ func (co *composer) view(c *ui.Context, inset float32) {
 		// reaches here.
 		c.OnWindowShortcut(0, ui.KeyEscape, co.escapeKey)
 	}
-	outer := ui.Column(c)
+	outer := ui.Column(c).FillWidth()
 	if !draftPage {
-		// The session page's inset tracks the transcript's rail-driven
-		// value, animated as the reference's --conversation-inset is.
+		// The session page's outer gutter tracks the transcript's rail-driven
+		// --conversation-inset, animated as the reference's property is. The
+		// inner column caps at max-w-6xl and is not width-animated, matching
+		// ConversationTimeline's dock content column.
 		outer.Padding(12, outer.Animate("composer-inset", inset, 150*time.Millisecond))
 	}
-	outer.Children(func() {
+	buildBody := func() {
 		// The session's status capsules ride above the card, the reference's
 		// ComposerStatusRow before the queue and the input.
 		var todoCapsule, activityCapsule ui.Element
@@ -761,6 +764,15 @@ func (co *composer) view(c *ui.Context, inset float32) {
 			co.input.Focus()
 			co.focusPending = false
 		}
+	}
+	outer.Children(func() {
+		if draftPage {
+			buildBody()
+			return
+		}
+		col := ui.Column(c).FillWidth().MaxWidth(clientui.TranscriptMaxWidth).
+			AlignSelf(ui.Center)
+		col.Children(buildBody)
 	})
 }
 

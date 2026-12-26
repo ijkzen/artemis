@@ -39,7 +39,7 @@ func (d *Desktop) questionDockView(c *ui.Context) bool {
 	}
 	_, replying := proj.ReplyingRequests[question.ID]
 	dock := ui.Column(c.Key("question-dock")).FillWidth().
-		Padding(clientui.Space12, clientui.Space16)
+		Padding(clientui.Space12, d.transcript.inset)
 	dock.Children(func() {
 		row := ui.Row(c).FillWidth().MaxWidth(clientui.TranscriptMaxWidth).
 			AlignSelf(ui.Center)
