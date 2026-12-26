@@ -114,7 +114,12 @@ func (m *Mobile) loadMobileWorkspaceFileTab(tab *mobileWorkspaceFile, conn *clie
 			clientcore.ParseID(tab.workspace), tab.path)
 		var edState *editor.State
 		if err == nil && !res.Binary {
+			// FitContent + native ui.Scroll lets MyGo's touch recognizer pan the
+			// inner scroll view natively (fling, axis lock, press delay) instead
+			// of treating finger drags as sheet Draggable or editor selection.
 			edState = clientui.NewReadOnlyCodeEditor(tab.path, res.Text)
+			edState.FitContent = true
+			edState.SoftWrap = true
 		}
 		m.mu.Lock()
 		live := m.panelWFiles[mobileWorkspaceFileKey(tab.workspace, tab.path)] == tab && tab.gen == gen
