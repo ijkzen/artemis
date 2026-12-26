@@ -70,6 +70,9 @@ type FilesPaneData struct {
 
 // FilesPaneOptions carries the Files tab's bindings and actions.
 type FilesPaneOptions struct {
+	// Density selects the desktop 28-DIP spec (DensityCompact, the zero
+	// value) or the 44-DIP touch adaptation (DensityComfortable).
+	Density             Density
 	Query               *string
 	MenuOpen            *bool
 	ViewMenuOpen        *bool
@@ -107,7 +110,7 @@ func FilesPane(c *ui.Context, width float32, data FilesPaneData, opts FilesPaneO
 				firstMax := max(FilesTreeMinWidth, width*FilesTreeMaxPercent/100)
 				ui.Split(c, data.TreeWidth, tree, preview).
 					Grow(1).FillHeight().
-					SplitLimits(ui.SplitLimits{FirstMin: FilesTreeMinWidth, FirstMax: firstMax}).
+					SplitLimits(ui.SplitLimits{FirstMin: FilesTreeMinWidth, FirstMax: firstMax, SecondMin: FilesTreeMinWidth}).
 					SplitReset(FilesTreeDefaultWidth)
 			default:
 				preview()
@@ -116,21 +119,35 @@ func FilesPane(c *ui.Context, width float32, data FilesPaneData, opts FilesPaneO
 	})
 }
 
-// filesHeader is the 40-DIP toolbar: the navigation toggle, then either the
-// "Files" title or the open file's breadcrumb, with the partial-preview
-// hint at the trailing edge.
+// filesHeader is the panel toolbar (40-DIP on desktop, 48 on touch): the
+// navigation toggle (a back-to-tree arrow in narrow preview mode on touch),
+// then either the "Files" title or the open file's breadcrumb, with the
+// partial-preview hint on desktop and the wrap/menu actions on touch.
 func filesHeader(c *ui.Context, t *ui.Theme, data FilesPaneData, opts FilesPaneOptions) {
-	bar := ui.Row(c.Key("files-header")).Height(FilesHeaderHeight).FillWidth().AlignItems(ui.Center).
+	touch := opts.Density == DensityComfortable
+	barHeight := float32(FilesHeaderHeight)
+	toggleSize := float32(FilesNavToggleSize)
+	sideInset := float32(FilesNavInsetX)
+	iconSize := float32(FilesTreeFileIconSize)
+	if touch {
+		barHeight = Space48
+		toggleSize = PaneTouchTarget
+		sideInset = Space4
+		iconSize = Space16
+	}
+	bar := ui.Row(c.Key("files-header")).Height(barHeight).FillWidth().AlignItems(ui.Center).
 		Background(t.Surface.Alpha(0.3)).
 		BorderWidth(0, 0, Hairline, 0).BorderColor(t.Border.Alpha(0.5))
 	bar.Children(func() {
-		ui.Box(c).Width(FilesNavInsetX).Height(FilesHeaderHeight)
+		ui.Box(c).Width(sideInset).Height(barHeight)
 		label := msg(c, "files.showNavigation", nil)
 		if data.NavOpen {
 			label = msg(c, "files.hideNavigation", nil)
+		} else if data.Narrow && touch {
+			label = msg(c, "files.backToTree", nil)
 		}
 		toggle := ui.ButtonBase(c.Key("files-nav-toggle")).
-			Size(FilesNavToggleSize, FilesNavToggleSize).Radius(FilesActionRadius).Center().
+			Size(toggleSize, toggleSize).Radius(FilesActionRadius).Center().
 			Label(label).Expanded(data.NavOpen)
 		Tooltip(c, toggle, label)
 		switch {
@@ -139,16 +156,20 @@ func filesHeader(c *ui.Context, t *ui.Theme, data FilesPaneData, opts FilesPaneO
 		case toggle.Hovered():
 			toggle.Background(t.SurfaceHover)
 		}
+		glyph := icons.Folders
+		if data.Narrow && !data.NavOpen && touch {
+			glyph = icons.ArrowLeft
+		}
 		toggle.Children(func() {
-			ui.Icon(c, icons.Folders).FontSize(FilesTreeFileIconSize).TextColor(t.Text)
+			ui.Icon(c, glyph).FontSize(iconSize).TextColor(t.Text)
 		})
 		if toggle.Clicked() && opts.OnToggleNav != nil {
 			opts.OnToggleNav()
 		}
-		ui.Box(c).Width(FilesNavInsetX).Height(FilesHeaderHeight)
+		ui.Box(c).Width(sideInset).Height(barHeight)
 		ui.Box(c).Width(Hairline).Height(FilesNavDividerHeight).Background(t.Border.Alpha(0.5))
 
-		content := ui.Row(c.Key("files-header-content")).Grow(1).Shrink(1).Height(FilesHeaderHeight).
+		content := ui.Row(c.Key("files-header-content")).Grow(1).Shrink(1).Height(barHeight).
 			AlignItems(ui.Center).Gap(FilesHeaderGap).
 			Padding(0, FilesHeaderActionInset, 0, FilesHeaderInsetX).Clip()
 		content.Children(func() {
@@ -157,16 +178,84 @@ func filesHeader(c *ui.Context, t *ui.Theme, data FilesPaneData, opts FilesPaneO
 					FontSize(14 * textScale(c)).TextColor(t.TextMuted).SingleLine()
 				return
 			}
-			filesBreadcrumb(c, t, data)
-			if data.Viewer.Partial {
+			if touch {
+				filesCompactBreadcrumb(c, t, data.Viewer)
+			} else {
+				filesBreadcrumb(c, t, data)
+			}
+			// On touch the preview body already ends with the partial banner;
+			// repeating the long hint in the toolbar crowds the file name out.
+			if data.Viewer.Partial && !touch {
 				ui.Text(c, msg(c, "files.partialPreview", nil)).
 					FontSize(12 * textScale(c)).TextColor(t.Warning).SingleLine().Shrink(0)
 			}
-			if filesViewMenuAvailable(data.Viewer) {
+			if !filesViewMenuAvailable(data.Viewer) {
+				return
+			}
+			if !touch {
+				filesViewMenu(c, t, data.Viewer, opts)
+				return
+			}
+			// Plain code gets a one-tap wrap chip instead of hiding its only
+			// view option behind an overflow menu; Markdown keeps the menu for
+			// the rendered/source switch.
+			if filesWrapAvailable(data.Viewer) {
+				filesWrapButton(c, t, data.Viewer, opts)
+			}
+			if isMarkdownPath(data.Viewer.Path) {
 				filesViewMenu(c, t, data.Viewer, opts)
 			}
 		})
 	})
+}
+
+// filesCompactBreadcrumb is the touch header's file identity: only the icon
+// and leaf name, so long workspace or parent paths never push the file name
+// off a phone screen. The full path stays available in the tooltip.
+func filesCompactBreadcrumb(c *ui.Context, t *ui.Theme, v *FileViewerData) {
+	leaf := v.Name
+	if leaf == "" {
+		norm := strings.ReplaceAll(v.Path, "\\", "/")
+		leaf = norm[strings.LastIndexByte(norm, '/')+1:]
+	}
+	crumb := ui.Row(c.Key("files-breadcrumb")).Grow(1).Shrink(1).MinWidth(0).
+		AlignItems(ui.Center).Gap(Space6).Clip()
+	Tooltip(c, crumb, v.Path)
+	crumb.Children(func() {
+		ui.Icon(c, fileTreeIcon(leaf)).FontSize(16 * textScale(c)).
+			TextColor(t.TextMuted).Shrink(0)
+		ui.Text(c, leaf).FontSize(14 * textScale(c)).TextColor(t.Text).
+			SingleLine().Grow(1).Shrink(1).MinWidth(0)
+	})
+}
+
+func filesWrapAvailable(v *FileViewerData) bool {
+	return filesViewMenuAvailable(v) && (!isMarkdownPath(v.Path) || v.MarkdownSource)
+}
+
+func filesWrapButton(c *ui.Context, t *ui.Theme, v *FileViewerData, opts FilesPaneOptions) {
+	label := msg(c, "files.wrapLines", nil)
+	btn := ui.ButtonBase(c.Key("files-wrap-toggle")).Height(PaneTouchTarget).
+		Padding(0, Space8).Radius(FilesActionRadius).AlignItems(ui.Center).
+		Label(label).AccessSelected(v.Wrap)
+	Tooltip(c, btn, label)
+	switch {
+	case v.Wrap, btn.Pressed():
+		btn.Background(t.SurfacePressed)
+	case btn.Hovered():
+		btn.Background(t.SurfaceHover)
+	}
+	btn.Children(func() {
+		color := t.TextMuted
+		if v.Wrap {
+			color = t.Text
+		}
+		ui.Text(c, msg(c, "files.wrapShort", nil)).
+			FontSize(13 * textScale(c)).FontWeight(500).TextColor(color).SingleLine()
+	})
+	if btn.Clicked() && opts.OnToggleWrap != nil {
+		opts.OnToggleWrap()
+	}
 }
 
 // filesBreadcrumb names the open file from the workspace root: the root
@@ -221,10 +310,15 @@ func filesViewMenuAvailable(v *FileViewerData) bool {
 // view items exposed on their own because this client has no external open
 // action: Markdown preview/source and the code wrap toggle.
 func filesViewMenu(c *ui.Context, t *ui.Theme, v *FileViewerData, opts FilesPaneOptions) {
+	touch := opts.Density == DensityComfortable
 	markdownFile := isMarkdownPath(v.Path)
 	menu := ui.MenuBase(c.Key("files-view-menu"), opts.ViewMenuOpen)
 	trigger := menu.Trigger
-	trigger.Size(FilesNavToggleSize, FilesNavToggleSize).Radius(FilesActionRadius).Center().
+	triggerSize := float32(FilesNavToggleSize)
+	if touch {
+		triggerSize = PaneTouchTarget
+	}
+	trigger.Size(triggerSize, triggerSize).Radius(FilesActionRadius).Center().
 		Label(msg(c, "files.viewOptions", nil))
 	Tooltip(c, trigger, msg(c, "files.viewOptions", nil))
 	switch {
@@ -249,6 +343,9 @@ func filesViewMenu(c *ui.Context, t *ui.Theme, v *FileViewerData, opts FilesPane
 		row := func(label string, icon *ui.SVG, chosen bool) ui.Element {
 			item := menu.Item().Gap(FilesTreeRowGap).AlignItems(ui.Center).
 				Padding(Space4, Space8).Radius(Space6).Label(label)
+			if touch {
+				item.Height(PaneTouchTarget)
+			}
 			if item.Highlighted() {
 				item.Background(t.SurfaceHover)
 			}
@@ -338,21 +435,38 @@ func filesTreePane(c *ui.Context, t *ui.Theme, data FilesPaneData, opts FilesPan
 // trailing clear action while it holds text. The reference's standalone h-2
 // spacer above the row is the row's top padding (FilesSearchInsetTop).
 func filesSearchRow(c *ui.Context, t *ui.Theme, opts FilesPaneOptions) {
+	touch := opts.Density == DensityComfortable
+	searchHeight := float32(FilesSearchHeight)
+	boxHeight := searchHeight
+	clearSize := float32(FilesSearchClearSize)
+	clearInset := float32(FilesSearchClearRight)
+	clearMargin := float32(Space4)
+	if touch {
+		searchHeight = PaneTouchTarget
+		// The hairline border takes 1 DIP from top and bottom inside the box.
+		boxHeight = searchHeight + 2*Hairline
+		clearSize = PaneTouchTarget
+		clearMargin = 0
+	}
 	row := ui.Row(c.Key("files-search-row")).FillWidth().AlignItems(ui.Center).
 		Padding(FilesSearchInsetTop, FilesTreeListInsetX, FilesTreeListInsetX, FilesTreeListInsetX)
 	row.Children(func() {
-		box := ui.Row(c.Key("files-search")).Grow(1).Height(FilesSearchHeight).
-			Radius(FilesSearchRadius).BorderWidth(Hairline).Padding(0, FilesSearchClearRight, 0, FilesTreeRowPaddingLeft).
+		box := ui.Row(c.Key("files-search")).Grow(1).Height(boxHeight).
+			Radius(FilesSearchRadius).BorderWidth(Hairline).Padding(0, clearInset, 0, FilesTreeRowPaddingLeft).
 			AlignItems(ui.Center).Clip()
 		box.Children(func() {
 			ui.Icon(c, icons.Search).FontSize(FilesSearchIconSize).
 				TextColor(TextSubtlest(t)).Shrink(0).MarginRight(Space6)
 			input := ui.TextInputBase(c.Key("files-search-input"), opts.Query).
-				Grow(1).Padding(0).
+				Grow(1).Padding(0)
+			if touch {
+				input.Height(searchHeight)
+			}
+			input.
 				Label(msg(c, "files.searchLabel", nil)).
 				Placeholder(msg(c, "files.searchPlaceholder", nil))
-			slot := ui.Row(c.Key("files-search-slot")).Size(FilesSearchClearSize, FilesSearchClearSize).
-				Shrink(0).MarginLeft(Space4).Center()
+			slot := ui.Row(c.Key("files-search-slot")).Size(clearSize, clearSize).
+				Shrink(0).MarginLeft(clearMargin).Center()
 			slot.Children(func() {
 				query := ""
 				if opts.Query != nil {
@@ -361,7 +475,7 @@ func filesSearchRow(c *ui.Context, t *ui.Theme, opts FilesPaneOptions) {
 				if query != "" {
 					label := msg(c, "files.clearSearch", nil)
 					clear := ui.ButtonBase(c.Key("files-search-clear")).
-						Size(FilesSearchClearSize, FilesSearchClearSize).Radius(Space4).Center().
+						Size(clearSize, clearSize).Radius(Space4).Center().
 						Label(label)
 					Tooltip(c, clear, label)
 					switch {
@@ -382,7 +496,7 @@ func filesSearchRow(c *ui.Context, t *ui.Theme, opts FilesPaneOptions) {
 						c.Invalidate()
 					}
 				} else {
-					ui.Box(c).Size(FilesSearchClearSize, FilesSearchClearSize)
+					ui.Box(c).Size(clearSize, clearSize)
 				}
 			})
 			switch {
@@ -400,6 +514,13 @@ func filesSearchRow(c *ui.Context, t *ui.Theme, opts FilesPaneOptions) {
 // filesTreeTitleRow names the workspace and carries the actions the panel
 // can actually perform: copy the workspace path, and refresh the tree.
 func filesTreeTitleRow(c *ui.Context, t *ui.Theme, data FilesPaneData, opts FilesPaneOptions) {
+	touch := opts.Density == DensityComfortable
+	actionSize := float32(FilesActionSize)
+	titleSize := float32(14)
+	if touch {
+		actionSize = PaneTouchTarget
+		titleSize = 16
+	}
 	row := ui.Row(c.Key("files-tree-head")).FillWidth().AlignItems(ui.Center).
 		Padding(0, FilesTreeListInsetX, FilesTreeListInsetX, FilesTreeListInsetX)
 	row.Children(func() {
@@ -408,7 +529,7 @@ func filesTreeTitleRow(c *ui.Context, t *ui.Theme, data FilesPaneData, opts File
 				FilesToolbarTitleInsetY, FilesToolbarTitleInsetLeft)
 		title.Children(func() {
 			ui.Text(c, data.WorkspaceTitle).
-				FontSize(14 * textScale(c)).FontWeight(500).TextColor(TextSubtlest(t)).
+				FontSize(titleSize * textScale(c)).FontWeight(500).TextColor(TextSubtlest(t)).
 				LineHeight(20.0 / 14.0).SingleLine().Grow(1)
 		})
 
@@ -416,7 +537,7 @@ func filesTreeTitleRow(c *ui.Context, t *ui.Theme, data FilesPaneData, opts File
 		actions.Children(func() {
 			menu := ui.MenuBase(c.Key("files-more-menu"), opts.MenuOpen)
 			trigger := menu.Trigger
-			trigger.Size(FilesActionSize, FilesActionSize).Radius(FilesActionRadius).Center().
+			trigger.Size(actionSize, actionSize).Radius(FilesActionRadius).Center().
 				Label(msg(c, "files.more", nil))
 			Tooltip(c, trigger, msg(c, "files.more", nil))
 			switch {
@@ -440,6 +561,9 @@ func filesTreeTitleRow(c *ui.Context, t *ui.Theme, data FilesPaneData, opts File
 				panel.Width(192).Padding(Space4)
 				item := menu.Item().Gap(Space8).AlignItems(ui.Center).
 					Padding(Space4, Space8).Radius(Space6).Label(msg(c, "files.copyPath", nil))
+				if touch {
+					item.Height(PaneTouchTarget)
+				}
 				if item.Highlighted() {
 					item.Background(t.SurfaceHover)
 				}
@@ -454,7 +578,7 @@ func filesTreeTitleRow(c *ui.Context, t *ui.Theme, data FilesPaneData, opts File
 			})
 
 			refresh := ui.ButtonBase(c.Key("files-refresh")).
-				Size(FilesActionSize, FilesActionSize).Radius(FilesActionRadius).Center().
+				Size(actionSize, actionSize).Radius(FilesActionRadius).Center().
 				Label(msg(c, "files.refresh", nil)).
 				Disabled(data.Refreshing)
 			Tooltip(c, refresh, msg(c, "files.refresh", nil))
@@ -482,13 +606,21 @@ func filesTreeTitleRow(c *ui.Context, t *ui.Theme, data FilesPaneData, opts File
 	})
 }
 
-// filesTreeRow is one 28-DIP row: hierarchy rules behind it, the chevron or
-// file icon, the name, and the loading or error mark at the trailing edge.
+// filesTreeRow is one directory row (28-DIP on desktop, 44-DIP on touch):
+// hierarchy rules behind it, the chevron or file icon, the name, and the
+// loading or error mark at the trailing edge.
 func filesTreeRow(c *ui.Context, t *ui.Theme, row FileTreeRow, selected bool, opts FilesPaneOptions) {
+	touch := opts.Density == DensityComfortable
+	rowHeight := float32(FilesTreeRowHeight)
+	nameSize := float32(14)
+	if touch {
+		rowHeight = PaneTouchTarget
+		nameSize = 16
+	}
 	if row.Kind == "link" {
 		// The workspace files API lists symlinks but never follows them, so
 		// the row is informational only.
-		link := ui.Row(c.Key("file-link-"+row.Path)).FillWidth().Height(FilesTreeRowHeight).
+		link := ui.Row(c.Key("file-link-"+row.Path)).FillWidth().Height(rowHeight).
 			Radius(FilesTreeRowRadius).BorderWidth(Hairline).BorderColor(ui.Transparent).
 			AlignItems(ui.Center).Gap(FilesTreeRowGap).
 			Padding(0, FilesTreeRowPaddingRight, 0,
@@ -502,7 +634,7 @@ func filesTreeRow(c *ui.Context, t *ui.Theme, row FileTreeRow, selected bool, op
 			nameRow := ui.Row(c).Gap(Space4).AlignItems(ui.Center).
 				Grow(1).Shrink(1).Clip()
 			nameRow.Children(func() {
-				ui.Text(c, row.Name).FontSize(14 * textScale(c)).
+				ui.Text(c, row.Name).FontSize(nameSize * textScale(c)).
 					TextColor(t.TextMuted).SingleLine()
 				ui.Text(c, "↝").FontSize(12 * textScale(c)).
 					TextColor(TextSubtlest(t)).Shrink(0)
@@ -511,7 +643,7 @@ func filesTreeRow(c *ui.Context, t *ui.Theme, row FileTreeRow, selected bool, op
 		return
 	}
 	el := ui.ButtonBase(c.Key("file-row-"+row.Path)).Role(ui.RoleTreeItem).
-		FillWidth().Height(FilesTreeRowHeight).
+		FillWidth().Height(rowHeight).
 		Radius(FilesTreeRowRadius).
 		AlignItems(ui.Center).Gap(FilesTreeRowGap).
 		Label(row.Path).AccessSelected(selected).
@@ -544,7 +676,7 @@ func filesTreeRow(c *ui.Context, t *ui.Theme, row FileTreeRow, selected bool, op
 			ui.Icon(c, fileTreeIcon(row.Name)).FontSize(FilesTreeFileIconSize).
 				TextColor(t.TextMuted).Shrink(0)
 		}
-		filesTreeName(c, t, row.Name, t.Text)
+		filesTreeName(c, t, row.Name, t.Text, nameSize)
 		if row.Loading {
 			filesSpinner(c, FilesTreeStatusSize, TextSubtlest(t), msg(c, "panel.loading", nil)).
 				MarginLeft(FilesTreeStatusMargin)
@@ -582,19 +714,19 @@ func filesTreeGuides(el ui.Element, depth int, t *ui.Theme) {
 
 // filesTreeName renders a row name, splitting compacted or search paths on
 // "/" so the separators take the quieter foreground-subtlest tone.
-func filesTreeName(c *ui.Context, t *ui.Theme, name string, color ui.Color) {
+func filesTreeName(c *ui.Context, t *ui.Theme, name string, color ui.Color, fontSize float32) {
 	segments := strings.Split(name, "/")
 	if len(segments) <= 1 {
-		ui.Text(c, name).FontSize(14 * textScale(c)).TextColor(color).SingleLine().Grow(1)
+		ui.Text(c, name).FontSize(fontSize * textScale(c)).TextColor(color).SingleLine().Grow(1)
 		return
 	}
 	ui.Row(c).Gap(Space4).AlignItems(ui.Center).Grow(1).Shrink(1).Clip().Children(func() {
 		for i, segment := range segments {
 			if i > 0 {
-				ui.Text(c, "/").FontSize(14 * textScale(c)).
+				ui.Text(c, "/").FontSize(fontSize * textScale(c)).
 					TextColor(TextSubtlest(t)).Shrink(0)
 			}
-			ui.Text(c, segment).FontSize(14 * textScale(c)).TextColor(color).SingleLine()
+			ui.Text(c, segment).FontSize(fontSize * textScale(c)).TextColor(color).SingleLine()
 		}
 	})
 }

@@ -233,6 +233,19 @@ func (m *Mobile) panelSheet(c *ui.Context) {
 	clientui.MobileSheet(c, &m.panelOpen, clientui.MobileSheetOptions{
 		Detents: []float32{0.92},
 		Label:   msg(c, "mobile.panel.title", nil),
+		OnEscape: func() bool {
+			// On a phone the Files tab is a narrow single-pane stack: step back
+			// from an open preview to its tree before dismissing the sheet.
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			p := m.filesPanel
+			if m.panelTab != mobilePanelTabFiles || p == nil || p.viewer == nil || p.navOpen {
+				return false
+			}
+			p.navOpen = true
+			c.Invalidate()
+			return true
+		},
 	}, func() {
 		ui.Column(c).Padding(4, 16, 24, 16).Gap(8).FillWidth().
 			Grow(1).Basis(0).MinHeight(0).Children(func() {

@@ -636,7 +636,11 @@ func (m *Mobile) filesTabView(c *ui.Context, width float32) {
 			MarkdownSource: markdownSource,
 		}
 	}
-	narrow := width > 0 && width < clientui.FilesNarrowWidth
+	// The phone bottom sheet passes width=0 ("measure inside the pane"), and
+	// is always a narrow single-pane surface; without width<=0 the split view
+	// squeezed the preview beside a 160–192 DIP directory column. A tablet's
+	// persistent right pane enters single-pane mode below FilesNarrowWidth.
+	narrow := width <= 0 || width < clientui.FilesNarrowWidth
 	if m.filesTreeWidth <= 0 {
 		m.filesTreeWidth = clientui.FilesTreeDefaultWidth
 	}
@@ -656,6 +660,7 @@ func (m *Mobile) filesTabView(c *ui.Context, width float32) {
 		Query:        &panel.query,
 		MenuOpen:     &panel.menuOpen,
 		ViewMenuOpen: &panel.viewMenuOpen,
+		Density:      clientui.DensityComfortable,
 		OnToggleNav:  m.toggleFilesNav,
 		OnRefresh: func() {
 			m.refreshFiles(workspace)

@@ -3,10 +3,12 @@ package clientui_test
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
 	"github.com/ijkzen/artemis/internal/clientui"
+	"github.com/ijkzen/artemis/internal/clientui/audit"
 )
 
 // filesTestState holds the bindings and recorded callbacks for a FilesPane
@@ -22,6 +24,7 @@ type filesTestState struct {
 	opened         []string
 	refreshed      int
 	navToggles     int
+	density        clientui.Density
 }
 
 // filesPaneTester renders FilesPane at the given size, applying state to data
@@ -44,6 +47,7 @@ func filesPaneTester(width, height int, dark bool, data clientui.FilesPaneData, 
 			Query:        &state.query,
 			MenuOpen:     &state.menuOpen,
 			ViewMenuOpen: &state.viewMenuOpen,
+			Density:      state.density,
 			OnToggleNav: func() {
 				state.navToggles++
 			},
@@ -431,6 +435,120 @@ func TestFilesPaneNarrowShowsOnePane(t *testing.T) {
 	}
 	if state.navToggles != 1 {
 		t.Errorf("nav toggles = %d, want 1", state.navToggles)
+	}
+}
+
+// TestFilesPaneTouchNarrowPreviewProtectsFileNameAndWrap protects the phone
+// preview's narrow toolbar: long workspace/parent paths never crowd out the
+// file name, the partial hint lives only in the body banner, plain code has a
+// one-tap wrap switch, and every interactive control clears the 44-DIP touch
+// floor.
+func TestFilesPaneTouchNarrowPreviewProtectsFileNameAndWrap(t *testing.T) {
+	t.Parallel()
+	state := &filesTestState{density: clientui.DensityComfortable}
+	data := clientui.FilesPaneData{
+		WorkspaceTitle: "a-very-long-workspace-name-that-would-eat-a-desktop-breadcrumb",
+		Rows:           filesPaneRows(),
+		NavOpen:        false,
+		Narrow:         true,
+		Viewer: &clientui.FileViewerData{
+			Path:    "internal/mobileui/a/deep/parent/chain/session_viewer.go",
+			Name:    "session_viewer.go",
+			Text:    "package mobileui\n\nfunc example() { println(\"hello\") }\n",
+			Partial: true,
+		},
+	}
+	tt := filesPaneTester(360, 700, false, data, state)
+
+	back, ok := tt.AccessByRole(ui.RoleButton, "Back to file tree")
+	if !ok || back.Bounds.W < 44 || back.Bounds.H < 44 {
+		t.Fatalf("touch back-to-tree button = %+v ok=%v, want >=44x44", back.Bounds, ok)
+	}
+	wrap, ok := tt.AccessByRole(ui.RoleButton, "Wrap lines")
+	if !ok || wrap.Bounds.W < 44 || wrap.Bounds.H < 44 {
+		t.Fatalf("touch wrap toggle = %+v ok=%v, want >=44x44", wrap.Bounds, ok)
+	}
+	leaf, ok := tt.Find("session_viewer.go")
+	if !ok || leaf.W <= 0 {
+		t.Fatalf("leaf file name missing from compact header: %q", tt.Texts())
+	}
+	if leaf.X+leaf.W > wrap.Bounds.X || wrap.Bounds.X <= back.Bounds.X+back.Bounds.W {
+		t.Errorf("header overlaps or crowds the leaf: back=%+v leaf=%+v wrap=%+v",
+			back.Bounds, leaf, wrap.Bounds)
+	}
+	if tt.HasText("Showing first 512 KB") {
+		t.Errorf("touch header repeats the partial hint instead of leaving room for the name")
+	}
+	if !tt.HasText("File exceeds the preview limit") {
+		t.Errorf("partial banner missing from the preview body: %q", tt.Texts())
+	}
+	for _, iss := range audit.Audit(tt.AccessAll(), audit.Options{
+		Fixture: "touch-files-preview", WindowW: 360, WindowH: 700, MinHitSide: 44,
+	}) {
+		t.Errorf("touch preview audit %s: %s @ %+v", iss.Rule, iss.Detail, iss.Bounds)
+	}
+
+	if err := tt.Click("Wrap lines"); err != nil {
+		t.Fatalf("tap the quick wrap toggle: %v", err)
+	}
+	tt.Frame()
+	if !state.wrap {
+		t.Errorf("quick wrap toggle did not invoke the wrap callback")
+	}
+}
+
+// TestFilesPaneTouchTreeKeeps44DipControls proves the directory side of the
+// touch adaptation (search, clear, workspace actions, rows, and menu items)
+// clears the mobile hit-target floor without changing desktop defaults.
+func TestFilesPaneTouchTreeKeeps44DipControls(t *testing.T) {
+	t.Parallel()
+	state := &filesTestState{density: clientui.DensityComfortable}
+	data := clientui.FilesPaneData{
+		WorkspaceTitle: "repo",
+		Rows:           filesPaneRows(),
+		NavOpen:        true,
+		Narrow:         true,
+	}
+	tt := filesPaneTester(360, 700, false, data, state)
+
+	row, ok := tt.AccessByRole(ui.RoleTreeItem, "cmd/outer.go")
+	if !ok || row.Bounds.H < 44 {
+		t.Fatalf("touch tree row = %+v ok=%v, want height >=44", row.Bounds, ok)
+	}
+	input, ok := tt.AccessByRole(ui.RoleTextField, "Search files")
+	if !ok || input.Bounds.H < 44 {
+		t.Fatalf("touch search field = %+v ok=%v, want height >=44", input.Bounds, ok)
+	}
+	for _, label := range []string{"Hide file navigation", "Refresh file tree"} {
+		btn, ok := tt.AccessByRole(ui.RoleButton, label)
+		if !ok || btn.Bounds.W < 44 || btn.Bounds.H < 44 {
+			t.Errorf("touch %q button = %+v ok=%v, want >=44x44", label, btn.Bounds, ok)
+		}
+	}
+	more, ok := tt.AccessByRole(ui.RoleMenuButton, "More")
+	if !ok || more.Bounds.W < 44 || more.Bounds.H < 44 {
+		t.Errorf("touch More menu trigger = %+v ok=%v, want >=44x44", more.Bounds, ok)
+	}
+	if err := tt.Click("More"); err != nil {
+		t.Fatalf("open the workspace more menu: %v", err)
+	}
+	tt.Advance(300 * time.Millisecond)
+	tt.Frame()
+	copyItem, ok := tt.AccessByRole(ui.RoleMenuItem, "Copy path")
+	if !ok || copyItem.Bounds.H < 44 {
+		t.Errorf("touch Copy path menu item = %+v ok=%v, want height >=44", copyItem.Bounds, ok)
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+
+	if err := tt.Click("Search files"); err != nil {
+		t.Fatalf("focus the search field: %v", err)
+	}
+	tt.Type("outer")
+	tt.Frame()
+	clear, ok := tt.AccessByRole(ui.RoleButton, "Clear file search")
+	if !ok || clear.Bounds.W < 44 || clear.Bounds.H < 44 {
+		t.Errorf("touch clear-search button = %+v ok=%v, want >=44x44", clear.Bounds, ok)
 	}
 }
 
