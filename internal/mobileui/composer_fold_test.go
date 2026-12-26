@@ -115,14 +115,21 @@ func TestMobileSessionComposerFoldsAndUnfoldsWithAnimation(t *testing.T) {
 		t.Fatalf("editor still visible after collapse settled")
 	}
 	toggle1 := foldToggleBounds(t, tt, foldExpandLabel)
-	// The handle rides the well's top edge down as the card folds, and its
-	// full touch box stays onscreen and clear below the capsule row.
+	// Folded with capsules present, the toggle sits on the SAME row as the
+	// capsules, vertically centered with them and to their right with at
+	// least 8 DIP of horizontal clearance (reserved by PaddingRight(64)).
+	maxCapsuleRight := float32(0)
+	capsuleRowY := float32(-1)
 	for _, info := range tt.AccessAll() {
 		if info.Role == ui.RoleButton && strings.HasPrefix(info.Name, "Todos:") {
-			if gap := toggle1.Y - (info.Bounds.Y + info.Bounds.H); gap < 8 {
-				t.Errorf("collapsed toggle hit box only %.1f below todo capsule, want >= 8", gap)
-			}
+			maxCapsuleRight = max(maxCapsuleRight, info.Bounds.X+info.Bounds.W)
+			capsuleRowY = info.Bounds.Y + info.Bounds.H/2
 		}
+	}
+	requireNearFold(t, "collapsed toggle vertically on capsule row",
+		toggle1.Y+toggle1.H/2, capsuleRowY)
+	if gap := toggle1.X - maxCapsuleRight; gap < 8 {
+		t.Errorf("collapsed toggle left edge only %.1f right of capsule, want >= 8 horizontal gap", gap)
 	}
 	if toggle1.Y < 0 || toggle1.Y+toggle1.H > 844 {
 		t.Errorf("collapsed toggle touch box leaves window: %+v", toggle1)

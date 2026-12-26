@@ -658,9 +658,10 @@ func (co *mobileComposer) view(c *ui.Context, foldable bool) {
 	if co.focusPending {
 		co.composerExpanded = true
 	}
+	hasCapsules := todoShown || activityShown
 	column.Children(func() {
-		if todoShown || activityShown {
-			clientui.ComposerStatusRow(c, func() {
+		if hasCapsules {
+			statusRow := clientui.ComposerStatusRow(c, func() {
 				if todoShown {
 					clientui.TodoCapsule(c, clientui.TodoCapsuleOptions{
 						Todos: co.todos, Open: co.todoOpen,
@@ -685,6 +686,11 @@ func (co *mobileComposer) view(c *ui.Context, foldable bool) {
 					})
 				}
 			})
+			if foldable {
+				// Reserve the toggle's lane on the right so capsules never
+				// wrap or grow under it while it joins this row on fold.
+				statusRow.PaddingRight(64)
+			}
 		}
 		if !foldable {
 			co.statusMessages(c)
@@ -704,23 +710,30 @@ func (co *mobileComposer) view(c *ui.Context, foldable bool) {
 			} else {
 				co.notice = ""
 			}
-			// The absolute toggle rides the card's top-right corner: as
-			// CollapsibleBase's panel shrinks, the corner descends and the
-			// toggle descends with it, never drifting with the well's
-			// changing height. The wrapper's 44x44 minimum height keeps
-			// the touch target onscreen when folded without capsules.
-			// Top(-22) centers the 44x44
-			// button on the card's top edge; PaddingTop(24) on the foldable
-			// well keeps the button's hit box clear of the editor's.
-			foldWrap := ui.Column(c.Key("composer-fold")).FillWidth().
-				MarginTop(8).MinHeight(mobileComposerTouchTarget)
+			// While expanded (progress = 1) the toggle rides the card's
+			// top-right corner (Top(-22), with the well's 24-top padding
+			// keeping its hit box off the editor). As the card folds, the
+			// same progress curve moves it onto the status row's vertical
+			// center: the row's capsule bottom sits at foldWrapTop-32, so
+			// capsule center is -48 from foldWrapTop and the 44-tall
+			// trigger's Top is -70. Without capsules, the wrapper keeps a
+			// 44-high strip and the toggle stays centered inside it (Top 0).
+			foldWrap := ui.Column(c.Key("composer-fold")).FillWidth().MarginTop(8)
+			if !hasCapsules {
+				foldWrap.MinHeight(mobileComposerTouchTarget)
+			}
 			var card ui.Element
 			foldWrap.Children(func() {
 				parts := ui.CollapsibleBase(c, &co.composerExpanded)
-				co.foldToggle(c, parts.Trigger)
+				progress := parts.Progress()
+				topOffset := -22 * progress
+				if hasCapsules {
+					topOffset = -70 + 48*progress
+				}
+				co.foldToggle(c, parts.Trigger, topOffset)
 				parts.Panel(func() {
 					card = co.cardView(c, queueEntries, true)
-				}).IgnoreInput(!co.composerExpanded || parts.Progress() < 1)
+				}).IgnoreInput(!co.composerExpanded || progress < 1)
 			})
 			if co.composerExpanded && co.slashActive() {
 				co.slashWidth = card.Bounds().W
@@ -744,7 +757,7 @@ func (co *mobileComposer) view(c *ui.Context, foldable bool) {
 // foldToggle dresses CollapsibleBase's disclosure trigger as a quiet 28×28
 // rounded face inside a 44×44 touch target, floating over the top-right
 // border of the composer card.
-func (co *mobileComposer) foldToggle(c *ui.Context, trigger ui.Element) ui.Element {
+func (co *mobileComposer) foldToggle(c *ui.Context, trigger ui.Element, topOffset float32) ui.Element {
 	t := c.Theme()
 	labelKey := "composer.collapse"
 	icon := icons.ChevronDown
@@ -752,7 +765,7 @@ func (co *mobileComposer) foldToggle(c *ui.Context, trigger ui.Element) ui.Eleme
 		labelKey, icon = "composer.expand", icons.ChevronUp
 	}
 	label := msg(c, labelKey, nil)
-	trigger.Absolute().Top(-22).Right(8).
+	trigger.Absolute().Top(topOffset).Right(8).
 		Width(mobileComposerTouchTarget).Height(mobileComposerTouchTarget).
 		MinWidth(mobileComposerTouchTarget).MinHeight(mobileComposerTouchTarget).
 		Padding(0).Radius(mobileComposerVisualRadius).Center().Label(label)
