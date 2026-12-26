@@ -62,20 +62,26 @@ func TestSettingsSearchJumpsToTheSetting(t *testing.T) {
 		}
 	}
 
-	// The landed row flashes: its fill differs from the sibling row's plain
-	// card surface, sampled at the same inset of each label's line.
+	// The landed row flashes, and clearing the jump restores its plain fill:
+	// the two samples come from the exact same point on the same row.
 	model, ok := tt.Find("Default model")
 	if !ok {
 		t.Fatalf("the model row is missing: %q", tt.Texts())
 	}
-	agent, ok := tt.Find("Default agent")
-	if !ok {
-		t.Fatalf("the agent row is missing: %q", tt.Texts())
-	}
+	h.d.mu.Lock()
+	h.d.settingsJumpKey = ""
+	h.d.mu.Unlock()
+	tt.Frame()
+	plainImg := tt.Image()
+	h.d.mu.Lock()
+	h.d.settingsJumpKey = "agents.defaultModel"
+	h.d.settingsJumpAt = time.Now().Add(time.Minute)
+	h.d.mu.Unlock()
+	tt.Frame()
 	img := tt.Image()
-	highlighted := img.At(int(model.X-10), int(model.Y+model.H/2))
-	plain := img.At(int(agent.X-10), int(agent.Y+agent.H/2))
-	if highlighted == plain {
-		t.Errorf("the jumped row does not flash against its sibling")
+	px := int(model.X - 10)
+	py := int(model.Y + model.H/2)
+	if img.At(px, py) == plainImg.At(px, py) {
+		t.Errorf("the jumped row does not flash against its plain fill")
 	}
 }

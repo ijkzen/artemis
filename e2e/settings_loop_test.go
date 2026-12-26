@@ -188,27 +188,30 @@ func TestSlashReloadRefreshesExternalCommandFiles(t *testing.T) {
 	})
 }
 
-// TestAgentProfileSelectionReachesModelRequest protects agent profile
-// selection on the wire: choosing Plan in the composer picker changes the
-// model request's system prompt to the plan-mode profile's prompt.
+// TestAgentProfileSelectionReachesModelRequest protects agent switching on
+// the wire without an agent dropdown: /plan switches the session to the
+// read-only Plan profile (and sticks), and /build switches it back.
 func TestAgentProfileSelectionReachesModelRequest(t *testing.T) {
 	t.Parallel()
 
 	f := startApp(t, startOptions{
-		stub:              []stubTurn{{Text: []string{"plan reply"}}},
+		stub: []stubTurn{
+			{Text: []string{"plan reply"}},
+			{Text: []string{"build reply"}},
+		},
 		workspaceFiles:    map[string]string{"README.md": "# e2e workspace\n"},
 		registerWorkspace: true,
 	})
 	f.pressNode(f.waitProjectRow("workspace", 10*time.Second))
 	f.waitComposer()
-	f.press("agent-picker")
-	row := f.waitTree(5*time.Second, "the Plan agent picker item", func(s *treeSnapshot) bool {
-		return s.byRole("menuItem", "Plan") != nil
-	}).byRole("menuItem", "Plan")
-	f.pressNode(row)
-	f.waitTree(5*time.Second, "the agent chip to show Plan", func(s *treeSnapshot) bool {
-		chip := s.byKey("agent-picker")
-		return chip != nil && strings.Contains(chip.Label, "Plan")
+	f.focusComposer()
+	f.typeRaw("/plan")
+	f.waitTree(5*time.Second, "the /plan local command row", func(s *treeSnapshot) bool {
+		return s.byKey("slash-row-command-plan") != nil
+	})
+	f.press("slash-row-command-plan")
+	f.waitTree(5*time.Second, "no agent chip after /plan", func(s *treeSnapshot) bool {
+		return s.byKey("agent-picker") == nil && s.byLabelPrefix("Agent: ") == nil
 	})
 
 	f.typeComposer("plan the change")
@@ -216,15 +219,50 @@ func TestAgentProfileSelectionReachesModelRequest(t *testing.T) {
 	f.waitTree(20*time.Second, "the plan turn to complete", func(s *treeSnapshot) bool {
 		return composerIdle(s) && s.hasText("plan reply")
 	})
+	sawPlan := false
 	for _, req := range f.stub.recorded() {
+		if strings.Contains(req.System, "Write a short session title") {
+			continue
+		}
 		if strings.Contains(strings.Join(req.userTexts(), "\n"), "plan the change") {
-			if !strings.Contains(req.System, "You are in plan mode") {
+			if !strings.Contains(req.System, "You are in Plan mode") {
 				t.Fatalf("the model system prompt did not carry the Plan profile's prompt: %q", req.System[:min(len(req.System), 200)])
 			}
-			return
+			sawPlan = true
 		}
 	}
-	t.Error("no model request carried the plan prompt")
+	if !sawPlan {
+		t.Fatal("no model request carried the /plan-switched prompt")
+	}
+
+	// Switch back with /build: the next turn no longer runs Plan's prompt.
+	f.focusComposer()
+	f.typeRaw("/build")
+	f.waitTree(5*time.Second, "the /build local command row", func(s *treeSnapshot) bool {
+		return s.byKey("slash-row-command-build") != nil
+	})
+	f.press("slash-row-command-build")
+	f.typeComposer("build the change")
+	f.press("primary-send")
+	f.waitTree(20*time.Second, "the build turn to complete", func(s *treeSnapshot) bool {
+		return composerIdle(s) && s.hasText("build reply")
+	})
+	sawBuild := false
+	for _, req := range f.stub.recorded() {
+		if strings.Contains(req.System, "Write a short session title") {
+			continue
+		}
+		if strings.Contains(strings.Join(req.userTexts(), "\n"), "build the change") {
+			if strings.Contains(req.System, "You are in Plan mode") {
+				t.Fatalf("after /build the model request still used the Plan system prompt")
+			}
+			sawBuild = true
+		}
+	}
+	if sawBuild {
+		return
+	}
+	t.Error("no model request carried the /build-switched prompt")
 }
 
 // TestSettingsDefaultModelReachesModelRequest protects the Settings to

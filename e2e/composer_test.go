@@ -260,13 +260,10 @@ func TestComposerPickersModelEffortAndContext(t *testing.T) {
 		return !f.client.tree(f.winID).hasText("last turn")
 	})
 
-	// The composer agent picker lists only main agents (Build and Plan); subagent
-	// profiles General and Explore are never offered there.
-	f.press("agent-picker")
-	agent := f.client.tree(f.winID).byKey("agent-picker")
-	f.chooseMenuNearAt(agent.Bounds.X+agent.Bounds.Width/2, agent.Bounds.Y, "Plan")
-	f.waitTree(5*time.Second, "the agent chip to carry the choice", func(s *treeSnapshot) bool {
-		return s.byLabel("Agent: Plan") != nil
+	// The composer has no agent dropdown and shows no current-agent indicator:
+	// the left action row holds attach alone (agent switching is /plan only).
+	f.waitTree(5*time.Second, "no agent picker chip in the composer", func(s *treeSnapshot) bool {
+		return s.byKey("agent-picker") == nil && s.byLabelPrefix("Agent: ") == nil
 	})
 
 	// Cmd+M opens the model popover; m2 is chosen from its menu rows and

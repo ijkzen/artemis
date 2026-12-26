@@ -39,7 +39,7 @@ func TestMCPSettingsRefetchesOnStatusEvent(t *testing.T) {
 
 // TestAgentsDefaultsRefetchOnExternalChange proves an external config change
 // — another client's edit — refetches the open Agents page's defaults card:
-// the default agent select names the new default without a manual refresh.
+// the default model picker names the new default without a manual refresh.
 // The card fetched against an older revision is what the comparison keys
 // off, and the refetch it starts settles instead of looping.
 func TestAgentsDefaultsRefetchOnExternalChange(t *testing.T) {
@@ -50,10 +50,10 @@ func TestAgentsDefaultsRefetchOnExternalChange(t *testing.T) {
 	// The feed reports a revision newer than the one the card shows.
 	before := h.fake.getHits("/api/v1/config")
 	h.fake.setRoute("GET", "/api/v1/config", http.StatusOK,
-		defaultsConfigBody("cfg_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "", "plan"))
+		defaultsConfigBody("cfg_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "openai/m-alpha", "plan"))
 	h.fake.publish(wireEnvelope("config.updated", "", `{"revision":"cfg_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","scope":"global"}`))
 	awaitSettings(t, tt, func() bool {
-		return h.fake.getHits("/api/v1/config") > before && hasAccessEntry(tt, "Default agent: Plan")
+		return h.fake.getHits("/api/v1/config") > before && hasAccessNamePair(tt, "Default model: Alpha Model")
 	}, "the open card to refetch on the external change")
 
 	// The refetch settles: the card now shows the feed's revision, so no
@@ -75,13 +75,13 @@ func TestAgentsDefaultsRefetchOnExternalChange(t *testing.T) {
 func TestAgentsDefaultsALateReadNeverRollsAPickBack(t *testing.T) {
 	h := newDesktopHarness(t)
 	h.fake.setRoute(http.MethodPatch, "/api/v1/config", http.StatusOK,
-		defaultsConfigBody("cfg_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "", "plan"))
-	tt := openAgentsDefaults(t, h, agentsWireList(),
-		"The default agent. Executes tools based on configured permissions.", "", "Build")
+		defaultsConfigBody("cfg_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "openai/m-beta", "plan"))
+	tt := openAgentsDefaults(t, h, pairSettingsAgentsJSON("", ""), "Build pair row description",
+		"openai/m-alpha", "plan")
 
 	// From here a read parks: the first until firstRelease and then answers
-	// the stale Build — what the server held before the write — the next
-	// until nextRelease. Any later read answers Plan at once.
+	// the stale Alpha Model — what the server held before the write — the
+	// next until nextRelease. Any later read answers Beta Model at once.
 	firstArrived, nextArrived := make(chan struct{}, 1), make(chan struct{}, 1)
 	firstRelease, nextRelease := make(chan struct{}), make(chan struct{})
 	var mu sync.Mutex
@@ -95,13 +95,13 @@ func TestAgentsDefaultsALateReadNeverRollsAPickBack(t *testing.T) {
 		case 1:
 			firstArrived <- struct{}{}
 			<-firstRelease
-			writeRawJSON(w, http.StatusOK, defaultsConfigBody("cfg_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "", "build"))
+			writeRawJSON(w, http.StatusOK, defaultsConfigBody("cfg_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "openai/m-alpha", "plan"))
 			return
 		case 2:
 			nextArrived <- struct{}{}
 			<-nextRelease
 		}
-		writeRawJSON(w, http.StatusOK, defaultsConfigBody("cfg_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "", "plan"))
+		writeRawJSON(w, http.StatusOK, defaultsConfigBody("cfg_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "openai/m-beta", "plan"))
 	})
 
 	// The feed moves the revision, so the card reads — and that read hangs.
@@ -109,10 +109,14 @@ func TestAgentsDefaultsALateReadNeverRollsAPickBack(t *testing.T) {
 	h.fake.publish(wireEnvelope("config.updated", "", `{"revision":"cfg_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","scope":"global"}`))
 	awaitSignal(t, tt, firstArrived, "the card to read the new revision")
 
-	// The pick lands while that read is out: the trigger names Plan at once,
-	// and the write returns — owing one follow-up read.
-	clickMenuTrigger(t, tt, "Default agent: Build")
-	pickMenuItem(t, tt, "Plan")
+	// The pick lands while that read is out: the trigger names Beta Model at
+	// once, and the write returns — owing one follow-up read.
+	clickAccessNamePair(t, tt, "Default model: Alpha Model")
+	overlaySettle(tt)
+	overlaySettle(tt)
+	clickAccessNamePair(t, tt, "Beta Model")
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
 	awaitSettings(t, tt, func() bool { return tt.HasText("Defaults saved") }, "the write to return")
 
 	// The stale answer lands: it must not apply. The follow-up read hangs
@@ -121,7 +125,9 @@ func TestAgentsDefaultsALateReadNeverRollsAPickBack(t *testing.T) {
 	awaitSignal(t, tt, nextArrived, "the settled write to order its follow-up read")
 	for i := 0; i < 5; i++ {
 		tt.Frame()
-		if !hasAccessEntry(tt, "Default agent: Plan") || hasAccessEntry(tt, "Default agent: Build") {
+		_, beta := accessInfoNamed(tt, "Default model: Beta Model")
+		_, alpha := accessInfoNamed(tt, "Default model: Alpha Model")
+		if !beta || alpha {
 			t.Fatalf("the read that left before the write rolled the pick back: %q", tt.Texts())
 		}
 	}
@@ -135,7 +141,8 @@ func TestAgentsDefaultsALateReadNeverRollsAPickBack(t *testing.T) {
 			defer h.d.mu.Unlock()
 			fetching = h.d.configDefaultsFetching
 		})
-		return !fetching && hasAccessEntry(tt, "Default agent: Plan")
+		_, beta := accessInfoNamed(tt, "Default model: Beta Model")
+		return !fetching && beta
 	}, "the follow-up read to land")
 	mu.Lock()
 	got := reads

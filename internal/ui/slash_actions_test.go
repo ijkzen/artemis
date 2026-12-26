@@ -2,6 +2,7 @@ package ui
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 )
@@ -194,5 +195,111 @@ func TestShellSlashCompactRendersCompletedMarkerAtTriggerPoint(t *testing.T) {
 	}
 	if notice.Y <= latest.Y {
 		t.Errorf("compaction marker y = %.1f, want below the latest prompt y = %.1f", notice.Y, latest.Y)
+	}
+}
+
+// Switching agent via /plan and back via /build PATCHes the open session's
+// agent (sticky server-side, as in OpenCode), clears only the draft word,
+// never posts a prompt by itself, and shows no current-agent chip.
+func TestShellSlashPlanAndBuildSwitchSessionAgentWithoutSending(t *testing.T) {
+	h := newDesktopHarness(t)
+	tt := h.tt
+	if err := tt.Click("Message the agent…"); err != nil {
+		t.Fatalf("focus the composer: %v", err)
+	}
+	tt.Type("/plan")
+	tt.Frame()
+	if !tt.HasText("/plan") {
+		t.Fatalf("the /plan command row is missing: %q", tt.Texts())
+	}
+	if err := tt.Click("/plan"); err != nil {
+		t.Fatalf("the /plan command row is not clickable: %v", err)
+	}
+	tt.Frame()
+	awaitSettings(t, tt, func() bool {
+		for _, body := range h.fake.postBodies("/" + wireSession) {
+			if strings.Contains(body, `"agent":"plan"`) {
+				return true
+			}
+		}
+		return false
+	}, "the /plan session agent PATCH")
+
+	if got := h.fake.postHits("/prompt"); got != 0 {
+		t.Fatalf("/plan posted a prompt: %d", got)
+	}
+	if got := h.d.composer.prompt(); got != "" {
+		t.Errorf("draft after /plan = %q, want cleared", got)
+	}
+
+	tt.Type("/build")
+	tt.Frame()
+	if err := tt.Click("/build"); err != nil {
+		t.Fatalf("the /build command row is not clickable: %v", err)
+	}
+	awaitSettings(t, tt, func() bool {
+		for _, body := range h.fake.postBodies("/" + wireSession) {
+			if strings.Contains(body, `"agent":"build"`) {
+				return true
+			}
+		}
+		return false
+	}, "the /build session agent PATCH")
+	if h.fake.postHits("/prompt") != 0 {
+		t.Errorf("/build posted a prompt")
+	}
+	for _, info := range tt.AccessAll() {
+		if strings.HasPrefix(info.Name, "Agent:") {
+			t.Errorf("composer shows a current-agent label after switching: %q", info.Name)
+		}
+	}
+}
+
+// A fresh draft defaults to Build even when defaultAgent=plan is configured;
+// /plan on a draft sets its agent for the first prompt without sending.
+func TestShellDraftSlashPlanOverridesDefaultBuildOnlyOnPick(t *testing.T) {
+	h := newDesktopHarness(t)
+	h.fake.setRoute(http.MethodGet, "/api/v1/config", http.StatusOK,
+		`{"revision":"cfg_0192f3a0-7b1c-7d2e-8f3a-123456789abc","scope":"global","sources":[],"diagnostics":[],
+		"values":{"defaultAgent":"plan"},"updated":1}`)
+	h.d.mu.Lock()
+	h.d.activeSessionID = ""
+	h.d.mu.Unlock()
+	h.d.wireComposerSources()
+	h.d.startDraft(wireWorkspace)
+	tt := h.tt
+	tt.Frame()
+	awaitSettings(t, tt, func() bool { return h.d.draftWorkspace == wireWorkspace }, "draft to open")
+	if got := h.d.liveAgent(); got != "build" {
+		t.Fatalf("fresh draft liveAgent = %q, want build ignoring defaultAgent=plan", got)
+	}
+	if err := tt.Click("Message the agent…"); err != nil {
+		t.Fatalf("focus the draft composer: %v", err)
+	}
+	tt.Type("/pl")
+	tt.Frame()
+	if tt.HasText("AGENTS") {
+		t.Fatalf("slash panel still shows AGENTS section: %q", tt.Texts())
+	}
+	if err := tt.Click("/plan"); err != nil {
+		t.Fatalf("/plan command row is not clickable: %v", err)
+	}
+	tt.Frame()
+	if got := h.d.liveAgent(); got != "plan" {
+		t.Errorf("after /plan draft liveAgent = %q, want plan", got)
+	}
+	if got := h.d.composer.prompt(); got != "" {
+		t.Errorf("draft text after /plan = %q, want cleared", got)
+	}
+	if h.fake.postHits("/prompt") != 0 {
+		t.Errorf("draft /plan posted a prompt")
+	}
+	// Opening a new draft again returns to Build — Plan is not a workspace
+	// default and is never remembered across new drafts.
+	h.d.discardDraft(wireWorkspace)
+	h.d.startDraft(wireWorkspace)
+	tt.Frame()
+	if got := h.d.liveAgent(); got != "build" {
+		t.Errorf("next fresh draft liveAgent = %q, want build", got)
 	}
 }

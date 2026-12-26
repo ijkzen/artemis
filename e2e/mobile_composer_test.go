@@ -77,39 +77,71 @@ func TestMobileModelPickerSelectsModelAndEffort(t *testing.T) {
 	t.Fatal("no recorded model request carried the m2 prompt")
 }
 
-// TestMobileAgentSheetAppliesProfile opens the composer agent sheet,
-// applies Plan, and verifies the chip and the server session profile.
-func TestMobileAgentSheetAppliesProfile(t *testing.T) {
+// TestMobileSlashPlanAndBuildSwitchProfileWithoutAgentChip proves the mobile
+// composer has no agent chip and that /plan and /build local commands switch
+// the session profile on the server, with Plan sticking across plain turns
+// until /build (OpenCode's sticky agent semantics).
+func TestMobileSlashPlanAndBuildSwitchProfileWithoutAgentChip(t *testing.T) {
 	t.Parallel()
 
 	mf := startMobile(t, mobileOptions{
-		stub:           []stubTurn{{Text: []string{"plan reply"}}},
+		stub: []stubTurn{
+			{Text: []string{"alpha plan done"}},
+			{Text: []string{"second plan done"}},
+			{Text: []string{"build turn done"}},
+		},
 		workspaceFiles: map[string]string{"README.md": "# agent\n"},
 	})
 	mf.openWorkspaceByName(mf.primary.workspace.Name)
 	mf.openNewDraft()
-	mf.press("agent-picker")
-	mf.waitTree(10*time.Second, "the agent sheet rows", func(s *treeSnapshot) bool {
-		return s.byKey("agent-row-plan") != nil && s.byKey("agent-row-explore") != nil
+	mf.waitTree(5*time.Second, "no agent chip in mobile composer", func(s *treeSnapshot) bool {
+		return s.byKey("agent-picker") == nil && s.byLabelPrefix("Agent: ") == nil
 	})
-	mf.press("agent-row-plan")
-	mf.waitTree(10*time.Second, "the agent chip to read Plan and sheet to close", func(s *treeSnapshot) bool {
-		return s.byLabel("Agent: Plan") != nil && s.byKey("agent-row-plan") == nil
-	})
+	sessionAgent := func() string {
+		var list struct {
+			Items []struct {
+				Agent string `json:"agentID"`
+			} `json:"items"`
+		}
+		if err := mf.primary.api.do("GET", "/api/v1/sessions", nil, &list); err != nil || len(list.Items) != 1 {
+			t.Fatalf("sessions list = %+v err=%v, want one session", list, err)
+		}
+		return list.Items[0].Agent
+	}
+	runSlash := func(cmd, key string) {
+		t.Helper()
+		mf.typeComposer(cmd)
+		row := mf.waitTree(10*time.Second, "slash row "+key, func(s *treeSnapshot) bool {
+			return s.byKey(key) != nil
+		}).byKey(key)
+		mf.pressNode(row)
+	}
+
+	runSlash("/plan", "slash-row-command-plan")
 	mf.sendPrompt("Plan this change")
 	mf.waitTree(30*time.Second, "the plan turn to finish", func(s *treeSnapshot) bool {
-		return composerIdle(s) && s.hasText("plan reply")
+		return composerIdle(s) && s.hasText("alpha plan done")
 	})
-	var list struct {
-		Items []struct {
-			Agent string `json:"agentID"`
-		} `json:"items"`
+	if got := sessionAgent(); got != "plan" {
+		t.Fatalf("after /plan session agent = %q, want plan", got)
 	}
-	if err := mf.primary.api.do("GET", "/api/v1/sessions", nil, &list); err != nil || len(list.Items) != 1 {
-		t.Fatalf("sessions list = %+v err=%v, want one session", list, err)
+
+	// A plain follow-up with no agent command still runs on Plan: sticky.
+	mf.sendPrompt("Keep planning")
+	mf.waitTree(30*time.Second, "the second plan turn to finish", func(s *treeSnapshot) bool {
+		return composerIdle(s) && s.hasText("second plan done")
+	})
+	if got := sessionAgent(); got != "plan" {
+		t.Errorf("after a plain follow-up session agent = %q, want still plan", got)
 	}
-	if list.Items[0].Agent != "plan" {
-		t.Errorf("server session agent = %q, want plan", list.Items[0].Agent)
+
+	runSlash("/build", "slash-row-command-build")
+	mf.sendPrompt("Build this change")
+	mf.waitTree(30*time.Second, "the build turn to finish", func(s *treeSnapshot) bool {
+		return composerIdle(s) && s.hasText("build turn done")
+	})
+	if got := sessionAgent(); got != "build" {
+		t.Errorf("after /build session agent = %q, want build", got)
 	}
 }
 

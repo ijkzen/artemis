@@ -81,18 +81,15 @@ func TestResolveModelSelectionFallsBackToTheFirstUsable(t *testing.T) {
 	}
 }
 
-// TestResolveAgentSelectionNeverShowsAPlaceholder protects the reference's
-// rule: the agent picker names a profile — the pick, the config default, or
-// the built-in — and has no "default" state.
-func TestResolveAgentSelectionNeverShowsAPlaceholder(t *testing.T) {
-	if got := ResolveAgentSelection("plan", "build"); got != "plan" {
+// TestResolveAgentSelectionFallsBackToBuild protects the default agent
+// rule: only an explicit pick (such as /plan) changes the agent; an empty
+// pick always resolves to Build. Configured defaultAgent is ignored.
+func TestResolveAgentSelectionFallsBackToBuild(t *testing.T) {
+	if got := ResolveAgentSelection("plan"); got != "plan" {
 		t.Errorf("own pick = %q, want plan", got)
 	}
-	if got := ResolveAgentSelection("", "plan"); got != "plan" {
-		t.Errorf("configured default = %q, want plan", got)
-	}
-	if got := ResolveAgentSelection("", ""); got != "build" {
-		t.Errorf("bare default = %q, want build", got)
+	if got := ResolveAgentSelection(""); got != "build" {
+		t.Errorf("empty pick = %q, want build", got)
 	}
 }
 

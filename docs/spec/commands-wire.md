@@ -69,3 +69,16 @@ After any write, the config manager republishes `config.updated`, and the
 next step resolves and pins the new revision. A command's agent and model
 override applies to every step of the turn its expanded item runs, not to
 later turns.
+
+## Client-local slash actions (`/plan`, `/build`, `/compact`, `/reload`)
+
+The composer also appends client-local action rows to the `/` panel's
+Commands section (server commands with the same ID win). `/plan` and
+`/build` switch the draft's (or open session's) agent via `applyAgent` /
+`PATCH session.agent` — they do not insert a `/plan ` token or post a prompt
+by themselves. In contrast to a custom command's per-turn `agent` frontmatter
+override, `/plan` is a sticky session switch (OpenCode's `switchAgent`): the
+session stays on Plan for subsequent turns until `/build` is run, while new
+sessions always start on Build. Choosing a local action row clears the
+typed slash trigger from the draft and returns focus to the editor.
+

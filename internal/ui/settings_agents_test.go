@@ -188,7 +188,7 @@ func TestAgentsSettingsSeparatesPrimaryAndSubagents(t *testing.T) {
 	texts := tt.Texts()
 	for _, want := range []string{
 		"Primary agents", "Subagents",
-		"Agents you talk to directly in a session. Built-in composer choices: Build and Plan.",
+		"Agents you talk to directly in a session. New sessions start on Build; /plan and /build switch the agent.",
 		"Agents a primary agent spawns through the subagent tool. Built-in subagents: General and Explore.",
 	} {
 		if !textsContain(texts, want) {

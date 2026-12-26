@@ -44,22 +44,19 @@ const (
 // SlashKind names what a slash panel row offers.
 type SlashKind uint8
 
-// The panel's section kinds, in the reference's display order.
+// The panel's section kinds, in display order.
 const (
 	SlashKindCommand SlashKind = iota
 	SlashKindSkill
-	SlashKindAgent
 )
 
 // SlashEntry is one row of the slash panel. The shells build them from
 // their own catalogs; the IDs are what the choice leaves in the draft —
-// `/<ID> ` for a command, `$<ID> ` for a skill, an applied profile for an
-// agent.
+// `/<ID> ` for a command, `$<ID> ` for a skill.
 type SlashEntry struct {
 	Kind SlashKind
 	ID   string
-	// Title is the row's first line: the command or skill ID, or the agent
-	// profile's name.
+	// Title is the row's first line: the command or skill ID.
 	Title string
 	// Detail is the row's second line, localized by the shell.
 	Detail string
@@ -101,12 +98,11 @@ func SlashMatch(prefix, id, title, description string) int {
 	return -1
 }
 
-// SlashEntries groups the panel's rows: the sections keep the reference's
-// order — commands, skills, agents — and a section lists its best matches
-// first.
+// SlashEntries groups the panel's rows: commands first, then skills, and a
+// section lists its best matches first.
 func SlashEntries(entries []SlashEntry) []SlashEntry {
 	var out []SlashEntry
-	for kind := SlashKindCommand; kind <= SlashKindAgent; kind++ {
+	for kind := SlashKindCommand; kind <= SlashKindSkill; kind++ {
 		out = appendSlashKind(out, entries, kind)
 	}
 	return out
@@ -253,12 +249,8 @@ func slashRowKey(entry SlashEntry) string {
 
 // slashKindKey names a kind in a build key.
 func slashKindKey(kind SlashKind) string {
-	switch kind {
-	case SlashKindCommand:
-		return "command"
-	case SlashKindSkill:
+	if kind == SlashKindSkill {
 		return "skill"
-	default:
-		return "agent"
 	}
+	return "command"
 }

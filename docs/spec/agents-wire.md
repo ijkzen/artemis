@@ -112,10 +112,18 @@ pair**, never two independent channels:
   list into fallback display and fetches this resolution off the UI thread
   keyed by workspace/session/agent, config revision, and model-catalog
   generation.
-- **Composer agent menu**: the primary agent picker in both shells lists only
-  `build` and `plan`. `general` and `explore` are subagent profiles and are
-  selected by the `subagent` tool (or custom `subagent`/`all` profiles where
-  offered), not offered as main-agent picks in the composer popup.
+- **No composer agent picker; Build default; `/plan` and `/build` commands**:
+  neither shell's composer shows an agent dropdown or a current-agent
+  indicator — the action row's left side holds only the attach button. A new
+  session (and an unpicked draft) defaults to `build` (`session.AgentID` is
+  `build` at creation); explicit agent picks happen through the client-local
+  `/plan` and `/build` slash commands in the `/` panel's Commands section,
+  which switch the draft's pending agent or PATCH the open session's `agent`.
+  Following OpenCode's `switchAgent` contract, `/plan` sticks to the session
+  across turns until `/build` (or a new session, which starts on Build);
+  sending the command itself never posts a prompt. The slash panel has no
+  Agents section (`SlashKindAgent` removed; only Commands and Skills remain),
+  so subagent profiles are never offered as main-agent picks there either.
 
 ## Built-in tool and permission sets (OpenCode V2 alignment)
 
@@ -182,19 +190,20 @@ compatibility but only `read`, `grep`, `glob` are advertised today):
   agent runs (main conversation vs `subagent` tool delegation); create and
   refresh actions live in the page's top bar so they exist even when a group
   is empty.
-- Above both groups sits the session-defaults card — the two entries of the
-  retired Config page that had an effect. **Default agent** is a select over
-  the enabled `primary` profiles only (never a subagent or a disabled
-  profile; a configured default missing from that set stays listed by its ID
-  so the select never shows a value it cannot re-choose). **Default model** is
-  the same model + thought-level picker as the agent form, with an automatic
-  (unset) row. Both are selectors, never text input; each choice is one
-  `PATCH /api/v1/config` on the global scope (`defaultAgent`, or `model` as
+- Above both groups sits the session-defaults card — it now carries only
+  **Default model**, the same model + thought-level picker as the agent form,
+  with an automatic (unset) row. It is a selector, never text input; each
+  choice is one `PATCH /api/v1/config` on the global scope (`model` as
   `provider/model[#level]`, empty meaning unset), shown at once and resynced
   by the read the completed write orders — so a refused write rolls the
   control back as the card's error. The card also refetches when the feed's
   `config.updated` revision moves past the one it shows (another client's
-  edit), at most one read at a time.
+  edit), at most one read at a time. **Default agent has been removed from
+  both shells' settings pages, settings search, and runtime resolution:**
+  the `defaultAgent` config key and `PATCH` field remain parseable for
+  compatibility with existing config files and external API callers, but
+  `contextsnapshot.selectAgent` and both clients ignore it (empty session or
+  draft agent always resolves to `build`).
 - The tools count badge (`All tools` iff `allTools`, `No tools` when
   `effectiveTools` is empty, otherwise `{count, plural, one {# tool} other {# tools}}`)
   is a `CollapsibleBase` disclosure trigger. Clicking it expands a borderless

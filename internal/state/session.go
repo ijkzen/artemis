@@ -185,7 +185,7 @@ func (s *Store) setSessionModel(ctx context.Context, sessionID, model string, ov
 
 // SetSessionAgent appends session.agent.changed and returns the updated
 // session. An empty selection stores verbatim; the turn pins the server's
-// configured default profile when the session names none.
+// built-in build profile when the session names none.
 func (s *Store) SetSessionAgent(ctx context.Context, sessionID, agent string) (*Session, error) {
 	data, err := json.Marshal(protocol.SessionAgentChangedData{Agent: agent})
 	if err != nil {

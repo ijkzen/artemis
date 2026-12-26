@@ -15,16 +15,13 @@ import (
 // explicit pick (protocol.DefaultAgentID; this layer names no protocol).
 const defaultAgentID = "build"
 
-// ResolveAgentSelection resolves the agent picker's value: the session's or
-// draft's own pick, else the config's default agent, else the built-in
-// default. The reference's picker never shows a "default" placeholder — it
-// names the profile the session will run.
-func ResolveAgentSelection(own, configured string) string {
+// ResolveAgentSelection resolves the agent a draft or session runs without
+// an explicit profile: its own pick (set by /plan or /build), else the
+// built-in default Build. The configured defaultAgent setting is ignored —
+// new sessions always start on Build unless the user explicitly switches.
+func ResolveAgentSelection(own string) string {
 	if own != "" {
 		return own
-	}
-	if configured != "" {
-		return configured
 	}
 	return defaultAgentID
 }

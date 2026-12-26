@@ -9,10 +9,24 @@ import (
 )
 
 // slashActions lists the client-local slash commands the composer appends to
-// the Commands section: /compact on an idle open session and /reload while a
-// workspace is focused.
+// the Commands section: /plan and /build switch the session's (or draft's)
+// agent (sticky until switched back, matching OpenCode), plus /compact on an
+// idle open session and /reload while a workspace is focused.
 func (m *Mobile) slashActions() []SlashCommand {
-	var actions []SlashCommand
+	actions := []SlashCommand{
+		{
+			ID:          "plan",
+			Title:       "plan",
+			Description: msgNow("composer.slash.action.plan.description", nil),
+			Run:         func() { m.applyAgent("plan") },
+		},
+		{
+			ID:          "build",
+			Title:       "build",
+			Description: msgNow("composer.slash.action.build.description", nil),
+			Run:         func() { m.applyAgent("build") },
+		},
+	}
 	if _, proj, ok := m.activeSession(); ok && (proj.Execution == nil || string(proj.Execution.Status) != "running") {
 		actions = append(actions, SlashCommand{
 			ID:          "compact",

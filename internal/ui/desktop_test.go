@@ -864,39 +864,26 @@ func TestShellComposerSourcesWired(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 
-	// The agent picker lists only the two main-agent profiles (Build and Plan)
-	// and applies the choice to the session; subagents General and Explore are
-	// never offered here.
-	if err := tt.Click("Agent: Build"); err != nil {
-		t.Fatalf("the agent picker is not clickable: %v", err)
+	// Agent switching goes through the /plan slash command (the composer no
+	// longer has an agent dropdown); choosing it PATCHes the session's agent.
+	if err := tt.Click("Message the agent…"); err != nil {
+		t.Fatalf("focus the composer for /plan: %v", err)
 	}
-	items := tt.Menu()
-	hasMenuLabel := func(want string) bool {
-		for _, label := range items {
-			if label == want {
-				return true
-			}
-		}
-		return false
-	}
-	if !hasMenuLabel("Build") || !hasMenuLabel("Plan") || hasMenuLabel("Explore") || hasMenuLabel("General") {
-		t.Fatalf("agent menu items = %v, want only Build and Plan", items)
-	}
-	if err := tt.ChooseMenuItem("Plan"); err != nil {
-		t.Fatalf("choose Plan in the agent picker: %v", err)
+	tt.Type("/plan")
+	tt.Frame()
+	if err := tt.Click("/plan"); err != nil {
+		t.Fatalf("/plan command row is not clickable: %v", err)
 	}
 	deadline = time.Now().Add(5 * time.Second)
 	for {
 		if body := h.fake.lastPost("/" + wireSession); strings.Contains(body, `"agent":"plan"`) {
 			break
 		}
+		tt.Frame()
 		if time.Now().After(deadline) {
-			t.Fatalf("the agent choice never reached the session: %s", h.fake.lastPost("/"+wireSession))
+			t.Fatalf("the /plan choice never reached the session: %s", h.fake.lastPost("/"+wireSession))
 		}
 		time.Sleep(5 * time.Millisecond)
-	}
-	if got := h.d.agentsSource(); len(got) != 2 {
-		t.Fatalf("agents = %d profiles, want only Build and Plan", len(got))
 	}
 }
 
@@ -1668,21 +1655,39 @@ func TestShellDraftMemoryOnly(t *testing.T) {
 	}
 }
 
-// The draft's agent chip names the profile the session will run — the
-// built-in default, as the reference's resolver lands on — never a
-// "default" placeholder.
-func TestShellDraftAgentNamesTheDefaultProfile(t *testing.T) {
+// The composer never shows the current agent — not in a fresh draft (even
+// with a configured defaultAgent of plan), nor in a draft switched to Plan
+// through /plan.
+func TestShellDraftShowsNoCurrentAgentIndicator(t *testing.T) {
 	h := newDesktopHarness(t)
+	h.fake.setRoute(http.MethodGet, "/api/v1/config", http.StatusOK,
+		`{"revision":"cfg_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","scope":"global","sources":[],"diagnostics":[],
+		"values":{"defaultAgent":"plan"},"updated":1}`)
 	h.d.wireComposerSources()
 	h.d.mu.Lock()
 	h.d.activeSessionID = ""
 	h.d.mu.Unlock()
-	h.tt.Frame()
-	if !h.tt.HasText("Agent: Build") {
-		t.Fatalf("the draft's agent chip does not name the default profile: %q", h.tt.Texts())
+	tt := h.tt
+	tt.Frame()
+	if h.d.liveAgent() != "build" {
+		t.Errorf("draft liveAgent = %q, want build despite defaultAgent plan", h.d.liveAgent())
 	}
-	if h.tt.HasText("默认") {
-		t.Errorf("the agent chip fell back to the placeholder: %q", h.tt.Texts())
+	for _, label := range []string{"Agent: Build", "Agent: Plan"} {
+		if tt.HasText(label) {
+			t.Errorf("composer still shows %q: %q", label, tt.Texts())
+		}
+	}
+	if draft := h.d.currentDraft(); draft != nil {
+		h.d.applyAgent("plan")
+	}
+	tt.Frame()
+	if h.d.liveAgent() != "plan" {
+		t.Errorf("after /plan draft liveAgent = %q, want plan", h.d.liveAgent())
+	}
+	for _, label := range []string{"Agent: Build", "Agent: Plan"} {
+		if tt.HasText(label) {
+			t.Errorf("composer shows current agent after /plan: %q", label)
+		}
 	}
 }
 
@@ -1715,9 +1720,6 @@ func TestShellDraftShowsProjectRememberedModelFromServer(t *testing.T) {
 	h.d.startDraft(wireWorkspace)
 	awaitSettings(t, tt, func() bool { return hasLabelled(tt, "Model: Claude Test") },
 		"the new draft to show the project's remembered model")
-	if !tt.HasText("Agent: Build") {
-		t.Errorf("the agent chip lost its default: %q", tt.Texts())
-	}
 
 	// The client store still keeps the local recency history for reference.
 	store, err := os.ReadFile(h.d.composerStorePath)
@@ -1755,9 +1757,9 @@ func TestShellDraftShowsProjectRememberedReasoningLevel(t *testing.T) {
 	}
 }
 
-// The config's defaults resolve a fresh draft too: the default model names
-// the chip, the default agent names the agent chip.
-func TestShellDraftResolvesTheConfiguredDefaults(t *testing.T) {
+// The config's default model still resolves a fresh draft's model preview,
+// but its defaultAgent is ignored: an unpicked draft always runs Build.
+func TestShellDraftIgnoresConfiguredDefaultAgent(t *testing.T) {
 	h := newDesktopHarness(t)
 	h.fake.setRoute("GET", "/api/v1/config", 200, `{"revision":"cfg_0192f3a0-7b1c-7d2e-8f3a-123456789abc",
 		"scope":"global","sources":[],"diagnostics":[],
@@ -1769,34 +1771,21 @@ func TestShellDraftResolvesTheConfiguredDefaults(t *testing.T) {
 	h.d.wireComposerSources()
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		// The config fetch lands through onMain, which holds viewMu in a
-		// windowless tester; read under the same lock so the poll observes
-		// the write instead of racing it.
-		h.d.viewMu.Lock()
-		model, agent := h.d.configDefaultModel, h.d.configDefaultAgent
-		h.d.viewMu.Unlock()
-		if model != "" && agent != "" {
+		var model string
+		h.d.onMain(func() { model = h.d.configDefaultModel })
+		if model == "anthropic/claude-test" {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("the config values never landed: %q %q", model, agent)
+			t.Fatalf("the config model value never landed")
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	tt := h.tt
-	deadline = time.Now().Add(5 * time.Second)
-	for {
-		tt.Frame()
-		if hasLabelled(tt, "Model: Claude Test") {
-			break
+	h.d.onMain(func() {
+		if got := h.d.liveAgent(); got != "build" {
+			t.Errorf("liveAgent = %q, want build with configured defaultAgent=plan", got)
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the draft does not show the configured model: %q", tt.Texts())
-		}
-	}
-	if !tt.HasText("Agent: Plan") {
-		t.Errorf("the agent chip does not name the configured profile: %q", tt.Texts())
-	}
+	})
 }
 
 // TestShellDraftWithoutManualModelWritesNoModel protects the project/agent
@@ -1812,7 +1801,7 @@ func TestShellDraftWithoutManualModelWritesNoModel(t *testing.T) {
 	loadModelCatalog(t, h, modelPickerCatalog)
 	tt := h.tt
 	tt.Frame()
-	// The user picks no model: only the resolved default agent is written.
+	// The user picks neither model nor agent (no /plan): no override is written.
 	if err := tt.Click("Message the agent…"); err != nil {
 		t.Fatalf("focus the composer: %v", err)
 	}
@@ -1828,17 +1817,10 @@ func TestShellDraftWithoutManualModelWritesNoModel(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	bodies := h.fake.postBodies("/" + draftTestSession)
-	sawAgent := false
 	for _, body := range bodies {
-		if strings.Contains(body, `"model"`) {
-			t.Errorf("unpicked draft wrote a model override to the session: %s", body)
+		if strings.Contains(body, `"model"`) || strings.Contains(body, `"agent"`) {
+			t.Errorf("unpicked draft wrote a model or agent override to the session: %s", body)
 		}
-		if strings.Contains(body, `"agent":"build"`) {
-			sawAgent = true
-		}
-	}
-	if !sawAgent {
-		t.Errorf("session updates = %v, want the resolved default agent PATCH", bodies)
 	}
 }
 
