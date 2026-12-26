@@ -161,8 +161,9 @@ func TestComposerTodoCapsuleStateMatrix(t *testing.T) {
 
 // The capsule's painted geometry is the reference's: 32 high, its label 30.5
 // from the left edge (border 0.5, padding 8, the 16 icon slot, the 6 gap),
-// its count 10.5 from the right edge, the whole pill centered over the
-// composer, and 16 DIP between the row and the card.
+// its count 10.5 from the right edge, its left edge flush with the composer
+// card's left edge (outer padding 12 + inset 16 = 28), and 16 DIP between
+// the row and the card.
 func TestComposerTodoCapsuleGeometry(t *testing.T) {
 	h, tt := todoHarness(t)
 	h.c.todos = todoFixtures()
@@ -183,7 +184,13 @@ func TestComposerTodoCapsuleGeometry(t *testing.T) {
 	}
 	requireNear(t, "count right inset", capsule.X+capsule.W-count.X-count.W, 10.5)
 	requireNear(t, "slot gap", count.X-label.X-label.W, 6)
-	requireNear(t, "capsule center", capsule.X+capsule.W/2, 380)
+	// Flush with the composer's left edge: the well's left hairline sits
+	// 12 DIP left of its editor box, and the capsule starts on that line.
+	editorBox, ok := tt.AccessByRole(ui.RoleTextField, "")
+	if !ok {
+		t.Fatal("composer editor missing from accessibility tree")
+	}
+	requireNear(t, "capsule left edge flush with composer", capsule.X, editorBox.Bounds.X-12)
 	// The row keeps the reference's 16 DIP above the card: the first
 	// light pixel below the capsule is the well's fill, behind the gap
 	// and the half-pixel hairline.
@@ -326,8 +333,9 @@ func TestComposerTodoPopoverRowIcons(t *testing.T) {
 	}
 }
 
-// The popover floats 4 DIP above the capsule, centered on it, 320 wide with
-// 8 DIP of padding around contiguous 32-high rows.
+// The popover floats 4 DIP above the capsule, 320 wide with 8 DIP of
+// padding around contiguous 32-high rows; a left-aligned capsule near the
+// window's left edge lets AttachTo slide the panel right into the window.
 func TestComposerTodoPopoverGeometry(t *testing.T) {
 	h, tt := todoHarness(t)
 	h.c.todos = []clientcore.TodoItem{
@@ -353,10 +361,24 @@ func TestComposerTodoPopoverGeometry(t *testing.T) {
 	}
 	requireNear(t, "row height", rows[0].H, 32)
 	requireNear(t, "rows touch", rows[1].Y-(rows[0].Y+rows[0].H), 0)
-	// w-80 centered over the capsule; the rows start one hairline and 8
-	// DIP inside its outer edge (the reference's 1px border plus p-2).
-	panelLeft := capsule.X + capsule.W/2 - todoPopoverWidth/2
-	requireNear(t, "row left inset", rows[0].X-panelLeft, 9)
+	// Measure the panel's painted left hairline to the left of the row's
+	// transparent background: rows sit 9 DIP inside it (1px border + p-2).
+	// The 320-wide panel would overflow the left edge when centered on the
+	// left-aligned capsule, so AttachTo shifts it onscreen instead.
+	borderX := -1
+	for x := int(rows[0].X) - 4; x >= 0; x-- {
+		if r, _, _ := px(tt, float32(x), rows[0].Y+rows[0].H/2); r < 235 {
+			borderX = x
+			break
+		}
+	}
+	if borderX < 0 {
+		t.Fatal("the popover's left border is missing")
+	}
+	requireNear(t, "row left inset inside panel", rows[0].X-float32(borderX), 9)
+	if right := float32(borderX) + todoPopoverWidth; right > 760 {
+		t.Errorf("popover right edge = %.1f overflows the 760 window", right)
+	}
 	// p-2 above the first row and below the last, with the 4px side
 	// offset down to the capsule: the panel's outer edge sits 4 above it,
 	// and the row-derived bottom stands one hairline inside that edge.

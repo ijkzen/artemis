@@ -26,7 +26,8 @@ func runningActivity() clientcore.SessionActivity {
 
 // TestComposerActivityCapsuleGeometry protects the shared capsule metrics:
 // 32 high, the 16 icon slot and 6 gap putting the label 30.5 from the left,
-// centered over the composer, with the todo capsule first in a shared row.
+// its left edge flush with the composer card's left edge, with the todo
+// capsule first in a shared row.
 func TestComposerActivityCapsuleGeometry(t *testing.T) {
 	h, tt := todoHarness(t)
 	h.c.activity = runningActivity()
@@ -41,9 +42,14 @@ func TestComposerActivityCapsuleGeometry(t *testing.T) {
 		t.Fatalf("the active word is missing: %q", tt.Texts())
 	}
 	requireNear(t, "label left inset", label.X-capsule.X, 30.5)
-	requireNear(t, "capsule center", capsule.X+capsule.W/2, 380)
+	editorBox, ok := tt.AccessByRole(ui.RoleTextField, "")
+	if !ok {
+		t.Fatal("composer editor missing from accessibility tree")
+	}
+	requireNear(t, "capsule left edge flush with composer", capsule.X, editorBox.Bounds.X-12)
 
-	// Both capsules share the row in order: todo then activity, 8 apart.
+	// Both capsules share the row in order: todo then activity, 8 apart,
+	// the todo starting flush with the composer's left edge.
 	h.c.todos = todoFixtures()
 	tt.Frame()
 	todo, ok := labelledRect(tt, "Todos: ")
@@ -54,6 +60,7 @@ func TestComposerActivityCapsuleGeometry(t *testing.T) {
 	if !ok {
 		t.Fatalf("the activity capsule is missing with todos: %q", tt.Texts())
 	}
+	requireNear(t, "todo left edge flush with composer", todo.X, editorBox.Bounds.X-12)
 	if todo.X >= activity.X {
 		t.Errorf("capsule order = todo %.1f activity %.1f, want todo first", todo.X, activity.X)
 	}

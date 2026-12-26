@@ -46,7 +46,7 @@ func (m *Mobile) sessionPageView(c *ui.Context) {
 		}
 		m.failureBanner(c)
 		if !ask {
-			m.composerView(c)
+			m.composerView(c, true)
 		}
 	})
 }
@@ -75,7 +75,7 @@ func (m *Mobile) draftPageView(c *ui.Context, top route) {
 		ui.Column(c).Grow(1).Justify(ui.Center).AlignItems(ui.Center).Padding(24, 16).Children(func() {
 			ui.Text(c, msg(c, "shell.draft.hint", nil)).TextColor(t.TextMuted).Justify(ui.Center)
 		})
-		m.composerView(c)
+		m.composerView(c, false)
 	})
 }
 
