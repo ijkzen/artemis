@@ -70,10 +70,10 @@ func TestMobilePanelStripTouchSpecAndOverviewHistory(t *testing.T) {
 	innerLeft := ov.Bounds.X
 	innerRight := add.Bounds.X + add.Bounds.W
 	stripW := innerRight - innerLeft
-	if !panelNearF(stripW, 358, 1) {
-		t.Errorf("strip inner width = %v, want ~358 (390 - 32)", stripW)
+	if !panelNearF(stripW, 374, 1) {
+		t.Errorf("strip inner width = %v, want ~374 (390 - 16)", stripW)
 	}
-	// Unpinned 2-tab share without a right group: viewport = 358 - 44
+	// Unpinned 2-tab share without a right group: viewport = 374 - 44
 	// (touch left slot); itemCount=3 -> 2 gaps of 4 (8 total) and 44 add.
 	viewportW := stripW - 44
 	wantTabW := (viewportW - 44 - 8) / 2
