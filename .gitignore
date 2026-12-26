@@ -5,3 +5,4 @@
 /.zcode/
 *.test
 /.mygo/
+/.secrets/

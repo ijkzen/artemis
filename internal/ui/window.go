@@ -83,6 +83,7 @@ func (d *Desktop) view(c *ui.Context) {
 		// A pairing link can arrive while Settings owns the window: its
 		// confirmation sits above Settings, not behind it.
 		d.pairConfirmDialog(c)
+		d.updatePromptDialog(c)
 		return
 	}
 	t := c.Theme()
@@ -181,6 +182,7 @@ func (d *Desktop) view(c *ui.Context) {
 	d.jobOutputDialogView(c)
 	d.attachmentViewerView(c)
 	d.pairConfirmDialog(c)
+	d.updatePromptDialog(c)
 	if automationsOpen {
 		clientui.AutomationsDialogs(c, d.automationController())
 	}

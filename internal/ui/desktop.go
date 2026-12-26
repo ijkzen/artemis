@@ -474,6 +474,13 @@ type Desktop struct {
 	prefs desktopPrefs
 	// prefsPath is the preference file's location.
 	prefsPath string
+	// updater manages desktop auto-update checks and staged installs; created
+	// lazily or in NewDesktop before startDesktopUpdates launches its loop.
+	updater *desktopUpdater
+	// updateModalOpen and updateModalVersion are UI-thread modal state for the
+	// post-download upgrade prompt.
+	updateModalOpen    bool
+	updateModalVersion string
 	// notifyLogPath is the notification failures' log beside the prefs.
 	notifyLogPath string
 
@@ -2305,6 +2312,12 @@ func (d *Desktop) Quit() {
 // finishQuit closes the core and stops only a child this app spawned. An
 // attached server keeps running.
 func (d *Desktop) finishQuit() {
+	d.mu.Lock()
+	u := d.updater
+	d.mu.Unlock()
+	if u != nil {
+		u.Close()
+	}
 	_ = d.core.Close()
 	if d.managed != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)

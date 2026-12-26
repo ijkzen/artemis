@@ -139,6 +139,7 @@ func (d *Desktop) startApp() {
 	// pairConfirm, so the first build shows its modal dialog.
 	mygo.App.OnActivate(func(bool) { d.showWindow() })
 	d.win.Show()
+	d.startDesktopUpdates()
 }
 
 // showWindow reveals the main window, the way activation, the tray, and a

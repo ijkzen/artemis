@@ -1,0 +1,10 @@
+{
+  "mobile": {
+    "id": "artemis_apk_install",
+    "android": {
+      "sources": ["android/*.kt"],
+      "class": "ApkInstallPlugin",
+      "permissions": ["REQUEST_INSTALL_PACKAGES"]
+    }
+  }
+}

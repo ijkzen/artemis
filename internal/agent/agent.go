@@ -357,6 +357,9 @@ type Runtime struct {
 	streaming map[string]streamState
 	started   bool
 	closed    bool
+	// paused blocks new actor admissions for an idle server update without
+	// cancelling active executions; cleared on shutdown or UnpauseAdmission.
+	paused bool
 
 	wg      sync.WaitGroup
 	stopped chan struct{}
@@ -723,6 +726,27 @@ func (r *Runtime) Active(sessionID string) bool {
 	return r.active[sessionID] != nil
 }
 
+// PauseIfIdle atomically blocks new actor admissions and reports true only
+// when no session execution or in-process manual compaction is running. An
+// idle server updater holds this pause until Shutdown replaces the process.
+func (r *Runtime) PauseIfIdle() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed || len(r.active) != 0 || len(r.compactInflight) != 0 {
+		return false
+	}
+	r.paused = true
+	return true
+}
+
+// UnpauseAdmission reopens actor admissions after a paused upgrade attempt
+// that did not replace the process.
+func (r *Runtime) UnpauseAdmission() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.paused = false
+}
+
 // Accepting reports whether new admissions may start work. It turns false
 // when shutdown begins.
 func (r *Runtime) Accepting() bool {
@@ -989,7 +1013,7 @@ func (r *Runtime) startActorMode(sessionID, workspaceID string, recovering bool)
 	// taken under the same lock Shutdown uses, so Shutdown's Wait can never
 	// begin before it.
 	r.mu.Lock()
-	if _, exists := r.active[sessionID]; exists || r.closed || r.deleting[sessionID] {
+	if _, exists := r.active[sessionID]; exists || r.closed || r.paused || r.deleting[sessionID] {
 		r.mu.Unlock()
 		return false
 	}

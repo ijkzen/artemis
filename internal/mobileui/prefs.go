@@ -28,13 +28,15 @@ type mobilePrefs struct {
 	Appearance string `json:"appearance"`
 	// Notifications sends attention intents to the system notifier.
 	Notifications bool `json:"notifications"`
+	// AutoCheckUpdates enables background update checks and APK downloads.
+	AutoCheckUpdates bool `json:"autoCheckUpdates"`
 	// PanelWidth is the tablet right pane's saved width in DIP.
 	PanelWidth float32 `json:"panelWidth,omitempty"`
 }
 
 // defaultPrefs are the preferences a fresh app starts with.
 func defaultPrefs() mobilePrefs {
-	return mobilePrefs{Appearance: appearanceSystem, Notifications: true}
+	return mobilePrefs{Appearance: appearanceSystem, Notifications: true, AutoCheckUpdates: true}
 }
 
 // loadPrefs reads the preference file, falling back to the defaults on any
@@ -45,7 +47,7 @@ func loadPrefs(path string) mobilePrefs {
 	if err != nil {
 		return prefs
 	}
-	var saved mobilePrefs
+	saved := prefs
 	if err := json.Unmarshal(data, &saved); err != nil {
 		return prefs
 	}
@@ -54,6 +56,7 @@ func loadPrefs(path string) mobilePrefs {
 		prefs.Appearance = saved.Appearance
 	}
 	prefs.Notifications = saved.Notifications
+	prefs.AutoCheckUpdates = saved.AutoCheckUpdates
 	if saved.PanelWidth >= 240 && saved.PanelWidth <= 900 {
 		prefs.PanelWidth = saved.PanelWidth
 	}

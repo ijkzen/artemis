@@ -508,9 +508,8 @@ func (d *Desktop) generalSettings(c *ui.Context) {
 	})
 }
 
-// aboutSettings is the About & Updates page's block: the versions this build
-// carries and the ones the attached server reports. The page carries no
-// editable setting — nothing in the product reads a release channel.
+// aboutSettings is the About & Updates page's blocks: the versions this
+// build carries, the ones the attached server reports, and desktop updates.
 func (d *Desktop) aboutSettings(c *ui.Context) {
 	clientui.SettingsCard(c, func() {
 		versionRow := clientui.SettingsRow(c, msg(c, "settings.about.versionLabel", nil),
@@ -527,4 +526,5 @@ func (d *Desktop) aboutSettings(c *ui.Context) {
 				TopDivider: true, Control: func() { settingsValueText(c, meta.ProtocolVersion) }})
 		}
 	})
+	d.aboutUpdatesCard(c)
 }

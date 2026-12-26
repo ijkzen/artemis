@@ -440,7 +440,7 @@ func (m *ManagedServer) launch() (*exec.Cmd, <-chan childExit, error) {
 	args := []string{"--state-dir", m.cfg.StateDir, "--listen", "127.0.0.1:0"}
 	args = append(args, m.cfg.SpawnArgs...)
 	cmd := exec.Command(m.cfg.Binary, args...)
-	cmd.Env = append(os.Environ(), m.cfg.Env...)
+	cmd.Env = append(append(os.Environ(), m.cfg.Env...), "ARTEMIS_MANAGED_CHILD=1")
 	stderr := m.cfg.Stderr
 	if stderr == nil {
 		stderr = os.Stderr

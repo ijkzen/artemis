@@ -32,6 +32,22 @@ VERSION ?= $(shell $(artemis_version))
 VERSION_CORE = $(firstword $(subst -, ,$(subst +, ,$(VERSION))))
 BUILD_LDFLAGS = -X $(VERSION_PKG).Version=$(VERSION)
 
+# BUILD_NUMBER is the monotonic integer CFBundleVersion derived from VERSION_CORE.
+define artemis_build_number
+v='$(VERSION_CORE)'; major=$${v%%.*}; rest=$${v#*.}; minor=$${rest%%.*}; patch=$${rest#*.}; case "$$major" in ''|*[!0-9]*) major=0;; esac; case "$$minor" in ''|*[!0-9]*) minor=0;; esac; case "$$patch" in ''|*[!0-9]*) patch=0;; esac; printf '%s' "$$((major*10000+minor*100+patch))"
+endef
+BUILD_NUMBER ?= $(shell $(artemis_build_number))
+
+# UPDATE_PUBLIC_KEY (base64 Ed25519) turns a make app bundle into a release
+# bundle that enables mygo.Updater and verifies artemis-release.json. Plain
+# dev `make app` leaves it empty, so dev bundles never auto-update. MyGo's
+# packageUpdateFeed only satisfies mygo.Updater.Enabled; the actual feed is
+# served by mygoDesktopUpdateSource via SetSource.
+UPDATE_PUBLIC_KEY ?=
+CODESIGN_IDENTITY ?= -
+APP_UPDATE_LDFLAGS = $(if $(UPDATE_PUBLIC_KEY),-X github.com/egoist/mygo.production=1 -X github.com/egoist/mygo.packageVersion=$(VERSION) -X github.com/egoist/mygo.packageUpdateFeed=https://github.com/ijkzen/artemis/releases/latest/download/update-darwin-arm64.json -X github.com/egoist/mygo.packageUpdateKey=$(UPDATE_PUBLIC_KEY) -X github.com/ijkzen/artemis/internal/update.publicKeyB64=$(UPDATE_PUBLIC_KEY),)
+APP_LDFLAGS = $(BUILD_LDFLAGS) $(APP_UPDATE_LDFLAGS)
+
 GO_FILES := $(shell find . -name '*.go' \
 	-not -path './prototype/*' \
 	-not -path './bin/*' \
@@ -174,7 +190,32 @@ designlint:
 # The root mygo.json is the app project; Main points at cmd/artemis-mobile.
 mobile-apk:
 	$(announce)
-	$(GO) tool mygo build -platform android -debug .
+	MYGO_LDFLAGS="-X $(VERSION_PKG).Version=$(VERSION)" $(GO) tool mygo build -platform android -debug -version "$(VERSION)" .
+
+# mobile-apk-release builds a release APK signed with the local persistent
+# release keystore (generated once under gitignored .secrets/ on first run).
+TAG ?=
+ALLOW_DIRTY ?= 0
+MACOS_ARCHES ?= $(shell $(GO) env GOARCH)
+
+.PHONY: release-files release mobile-apk-release
+
+release-files:
+	$(announce)
+	@test -n "$(TAG)" || { echo "usage: make release-files TAG=vX.Y.Z" >&2; exit 1; }
+	TAG="$(TAG)" ALLOW_DIRTY="$(ALLOW_DIRTY)" MACOS_ARCHES="$(MACOS_ARCHES)" CODESIGN_IDENTITY="$(CODESIGN_IDENTITY)" bash scripts/release.sh --local
+
+# release builds, self-verifies, and publishes a GitHub Release: a draft is
+# created first, assets uploaded next, artemis-release.json and .sig last, and
+# only then is the draft published so clients never see a partial manifest.
+release: release-files
+	$(announce)
+	TAG="$(TAG)" bash scripts/release.sh --publish
+
+mobile-apk-release:
+	$(announce)
+	@test -n "$(TAG)" || { echo "usage: make mobile-apk-release TAG=vX.Y.Z" >&2; exit 1; }
+	TAG="$(TAG)" ALLOW_DIRTY="$(ALLOW_DIRTY)" bash scripts/release.sh --apk-only
 
 # The embedded models.dev snapshot is a supply-chain trust anchor (SUP-5): its
 # SHA-256 digest is committed next to it and every build verifies it, so a
@@ -226,19 +267,20 @@ app: snapshot-check
 	@mkdir -p "$(APP_DIR)"
 	@for binary in $(BINARIES); do \
 		echo "building $(APP_DIR)/$$binary"; \
-		CGO_ENABLED=0 $(GO) build -trimpath -ldflags '$(BUILD_LDFLAGS)' -o "$(APP_DIR)/$$binary" ./cmd/$$binary || exit 1; \
+		CGO_ENABLED=0 $(GO) build -trimpath -ldflags '$(APP_LDFLAGS)' -o "$(APP_DIR)/$$binary" ./cmd/$$binary || exit 1; \
 	done
 	@echo "assembling $(APP_DIR)/Artemis.app"
 	@rm -rf "$(APP_DIR)/Artemis.app"
 	@mkdir -p "$(APP_DIR)/Artemis.app/Contents/MacOS" "$(APP_DIR)/Artemis.app/Contents/Resources"
 	@cp "$(APP_DIR)/artemis" "$(APP_DIR)/Artemis.app/Contents/MacOS/artemis"
 	@cp "$(APP_DIR)/artemisd" "$(APP_DIR)/Artemis.app/Contents/Resources/artemisd"
-	@sed 's|<string>0\.0\.0</string>|<string>$(VERSION_CORE)</string>|' scripts/darwin/Info.plist > "$(APP_DIR)/Artemis.app/Contents/Info.plist"
+	@sed -e 's|<string>0\.0\.0</string>|<string>$(VERSION_CORE)</string>|' -e '/<key>CFBundleVersion<\/key>/{n;s|<string>.*</string>|<string>$(BUILD_NUMBER)</string>|;}' scripts/darwin/Info.plist > "$(APP_DIR)/Artemis.app/Contents/Info.plist"
 	@cp resources/icon.icns "$(APP_DIR)/Artemis.app/Contents/Resources/Artemis.icns"
 	@python3 scripts/ripgrep_dev.py --platform "$(HOST_PLATFORM)" --out-dir "$(APP_DIR)"
 	@python3 scripts/ripgrep_dev.py --cache-only --platform "$(HOST_PLATFORM)" --out-dir "$(APP_DIR)/Artemis.app/Contents/Resources"
 	@if [ "$$(uname)" = "Darwin" ]; then \
-		codesign --force --sign - "$(APP_DIR)/Artemis.app" || exit 1; \
+		codesign --force --sign "$(CODESIGN_IDENTITY)" "$(APP_DIR)/Artemis.app/Contents/Resources/artemisd" || exit 1; \
+		codesign --force --sign "$(CODESIGN_IDENTITY)" "$(APP_DIR)/Artemis.app" || exit 1; \
 	fi
 
 # run opens the assembled app, so it launches as a bundled macOS application

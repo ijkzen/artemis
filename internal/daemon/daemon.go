@@ -1112,6 +1112,12 @@ func (s *Server) Handler() http.Handler {
 	return s.handler
 }
 
+// Runtime returns the session runtime owning active executions; the standalone
+// binary uses it to pause admission atomically during an idle self-update.
+func (s *Server) Runtime() *agent.Runtime {
+	return s.runtime
+}
+
 // Endpoint returns the HTTPS base URL, or an empty string when the server has
 // no listener.
 func (s *Server) Endpoint() string {

@@ -77,6 +77,12 @@ type Mobile struct {
 	// mu-guarded because a change writes the file off the UI thread.
 	prefsPath string
 	prefs     mobilePrefs
+	// updater handles Android APK update checks, downloads, and install
+	// requests; created lazily or started in startApp. updatePromptOpen and
+	// updatePromptVersion are UI-thread sheet state.
+	updater             *mobileUpdater
+	updatePromptOpen    bool
+	updatePromptVersion string
 
 	// openFileDialog opens the system's multi-file document picker; tests
 	// stub it. Defaults to mygo.Dialog.Open.
@@ -699,6 +705,7 @@ func (m *Mobile) startApp() {
 		}
 	})
 	m.win.Show()
+	m.startMobileUpdates()
 }
 
 // Start brings the shell's data plane up: every server the registry carries

@@ -38,6 +38,9 @@ func run(args []string) int {
 	if len(args) > 0 && args[0] == "relay" {
 		return runRelay(args[1:])
 	}
+	if len(args) > 0 && args[0] == "update" {
+		return runUpdate(args[1:])
+	}
 	if err := serve(args); err != nil {
 		slog.Error("artemisd", "error", err)
 		return 1
@@ -104,12 +107,20 @@ func serveContext(ctx context.Context, args []string) error {
 	// back to the OS once now instead of holding them into steady-state serving.
 	debug.FreeOSMemory()
 
-	<-ctx.Done()
-	logger.Info("artemisd shutting down", "reason", ctx.Err())
+	readyUpdate, updateExe, stopUpdater := startServerAutoUpdate(server, logger)
+	defer stopUpdater()
 
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	return server.Shutdown(shutdownCtx)
+	select {
+	case <-ctx.Done():
+		logger.Info("artemisd shutting down", "reason", ctx.Err())
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		return server.Shutdown(shutdownCtx)
+	case staged := <-readyUpdate:
+		logger.Info("artemisd idle and staged update verified; restarting into new version", "version", staged.Version)
+		stopUpdater()
+		return restartWithStagedBinary(staged.Path, updateExe, server.Shutdown, syscall.Exec)
+	}
 }
 
 // newLogger writes to stderr and to the state directory's bounded log file.

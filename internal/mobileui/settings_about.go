@@ -6,9 +6,7 @@ import (
 	"github.com/ijkzen/artemis/internal/version"
 )
 
-// The About & Updates page: the versions this build carries. The page
-// carries no editable setting — nothing in the product reads a release
-// channel.
+// The About & Updates page: versions, Android update settings and state.
 
 // aboutSettingsPage is the About category's page. The remote-only note
 // closes it, the flat Settings tab's closing line.
@@ -20,6 +18,8 @@ func (m *Mobile) aboutSettingsPage(c *ui.Context) {
 			ui.Column(c).Padding(4, 16, 24, 16).Gap(16).FillWidth().Children(func() {
 				m.settingsIntro(c, "about")
 				m.settingsJumpBlock(c, "about.version", m.versionsCard)
+				m.settingsJumpBlock(c, "about.autoCheck", m.mobileAutoCheckRow)
+				m.settingsJumpBlock(c, "about.updateStatus", m.mobileUpdateStatusBlock)
 				ui.Column(c).Gap(4).Children(func() {
 					ui.Text(c, "Artemis").FontWeight(600)
 					ui.Text(c, msg(c, "mobile.settings.remoteOnly", nil)).

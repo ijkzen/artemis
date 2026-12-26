@@ -29,6 +29,7 @@ func (m *Mobile) settingsOverlays(c *ui.Context) {
 	m.commandDeleteDialog(c)
 	m.agentDeleteDialog(c)
 	m.tileActionSheet(c)
+	m.updatePromptSheet(c)
 }
 
 // settingsCategoryList is the Settings tab's root page: the platform's

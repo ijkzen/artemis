@@ -47,6 +47,8 @@ var SettingsSearchIndex = []SettingsSearchItem{
 		Keywords: []string{"default model", "model", "fallback", "模型", "默认"}},
 	{Key: "about.version", Category: "about", LabelKey: "settings.about.versionLabel",
 		Keywords: []string{"version", "build", "版本"}},
+	{Key: "about.autoCheck", Category: "about", LabelKey: "settings.about.autoCheckLabel",
+		Keywords: []string{"update", "upgrade", "auto update", "更新", "升级"}},
 }
 
 // SettingsJumpWindow is how long a search jump's highlight stays live.

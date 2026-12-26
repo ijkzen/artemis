@@ -17,6 +17,12 @@ func (m *Mobile) onAppInactive() {
 func (m *Mobile) onAppActive() {
 	m.resumeServerScanner()
 	m.Resume()
+	m.mu.Lock()
+	u := m.updater
+	m.mu.Unlock()
+	if u != nil {
+		u.onForeground()
+	}
 }
 
 // Suspend parks every attached server: the connections close their streams
