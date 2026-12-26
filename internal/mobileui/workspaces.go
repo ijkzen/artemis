@@ -32,7 +32,11 @@ func (m *Mobile) workspacesView(c *ui.Context) {
 				ui.Text(c, msg(c, "shell.noServer", nil)).TextColor(t.TextMuted).TextAlign(ui.Center)
 			})
 		} else {
-			ui.Scroll(c).Grow(1).FillWidth().Children(func() {
+			scroll := ui.Scroll(c.Key("workspaces-scroll")).Grow(1).FillWidth()
+			if m.pullToRefresh(pullTargetWorkspaces, scroll, &m.workspacesRefresh) {
+				m.startPullRefresh(server, &m.workspacesRefresh)
+			}
+			scroll.Children(func() {
 				// SPC-03: the page's own margin is 16 on mobile; SPC-04 keeps the
 				// sections 12 apart under one scroll.
 				ui.Column(c).Padding(4, 0, 24, 0).Gap(12).FillWidth().Children(func() {
