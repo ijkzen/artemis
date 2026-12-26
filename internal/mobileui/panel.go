@@ -254,7 +254,7 @@ func (m *Mobile) panelSheet(c *ui.Context) {
 			return true
 		},
 	}, func() {
-		ui.Column(c).Padding(4, 16, 24, 16).Gap(8).FillWidth().
+		ui.Column(c).Padding(4, 8, 24, 8).Gap(8).FillWidth().
 			Grow(1).Basis(0).MinHeight(0).Children(func() {
 			m.panelInner(c, 0)
 		})
@@ -348,13 +348,13 @@ func (m *Mobile) panelTabStrip(c *ui.Context, width float32) {
 	}
 
 	// width is 0 from the phone sheet (full window width minus the sheet
-	// body's 16+16 horizontal padding) and the split panel width from the
+	// body's 8+8 horizontal padding) and the split panel width from the
 	// tablet (whose container has a 1px left border). Measure the wrapper
 	// once laid out and use the exact fallback on the very first pass.
 	fallbackW := width - 1
 	if width <= 0 {
 		winW, _ := c.Size()
-		fallbackW = winW - 32
+		fallbackW = winW - 16
 	}
 	// The phone's modal sheet closes by drag, outside tap, or back gesture,
 	// so only the tablet's persistent right pane carries the trailing toggle.

@@ -356,3 +356,36 @@ func absDiff255(x, y uint32) float64 {
 	}
 	return float64(d)
 }
+
+// On the phone bottom sheet the file preview header and code body sit 8 DIP
+// from each screen edge (sheet outer 8 + preview inner 0), aligned with the
+// tab strip's left edge, instead of the old 24-DIP double gutter.
+func TestMobileFilePreviewMarginsAreEightDIP(t *testing.T) {
+	fake := newWireServer()
+	fake.setSync(wireSession, wireSessionSync())
+	fake.setSummaries(wireSummaries())
+	fake.setRoute("GET", "/api/v1/workspaces/"+wireWorkspace+"/files/content", 200,
+		`{"path":"src/a.go","size":120,"text":"package demo\nfunc a() int { return 1 }\n"}`)
+	h := newMobileHarnessWithFake(t, fake, MobileConfig{})
+	tt := h.tt
+	h.m.openWorkspaceFilePreview("src/a.go")
+	auditSettle(tt, auditMotionPrefs)
+	awaitMobile(t, tt, func(tt *ui.Tester) bool {
+		ed, ok := tt.AccessByRole(ui.RoleTextField, "src/a.go")
+		return ok && ed.Bounds.W > 100
+	}, "file code editor mounted on phone sheet")
+	auditSettle(tt, auditMotionPrefs)
+
+	ed, _ := tt.AccessByRole(ui.RoleTextField, "src/a.go")
+	left := float64(ed.Bounds.X)
+	right := 390 - float64(ed.Bounds.X+ed.Bounds.W)
+	t.Logf("code editor margins: left=%.2f DIP, right=%.2f DIP, width=%.2f DIP", left, right, ed.Bounds.W)
+	if absFloat32(float32(left-8)) > 1.5 || absFloat32(float32(right-8)) > 1.5 {
+		t.Fatalf("code body margins = left %.2f, right %.2f, want 8 DIP each", left, right)
+	}
+	// Tab strip's overview button shares the 8-DIP left gutter.
+	ov, ok := tt.AccessByRole(ui.RoleButton, "Search tabs")
+	if !ok || absFloat32(ov.Bounds.X-8) > 1.5 {
+		t.Fatalf("tab strip left edge = %+v, want 8 DIP", ov.Bounds.X)
+	}
+}

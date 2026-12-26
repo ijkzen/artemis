@@ -157,7 +157,7 @@ func (m *Mobile) workspaceFilePanelView(c *ui.Context, kind string) {
 
 	refreshLabel := msg(c, "sidepane.refreshFile", nil)
 	root := ui.Column(c.Key("wfile-panel-"+kind)).Grow(1).MinHeight(0).FillWidth().Gap(4).
-		Padding(4, 8)
+		Padding(4, 0, 0, 0)
 	root.Children(func() {
 		header := ui.Row(c.Key("wfile-panel-header")).FillWidth().AlignItems(ui.Center).Gap(8)
 		header.Children(func() {
