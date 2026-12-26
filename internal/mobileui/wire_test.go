@@ -422,6 +422,7 @@ type mobileHarness struct {
 	fake   *wireServer
 	server *clientcore.ServerCore
 	tt     *ui.Tester
+	pull   *pullTestDriver
 }
 
 // awaitLive waits for one attached server's connection to go live.
@@ -522,6 +523,7 @@ func newMobileHarnessWithFake(t *testing.T, fake *wireServer, cfg MobileConfig) 
 	m.selectServer("wire")
 	m.selectSession(wireWorkspace, wireSession)
 	awaitSession(t, server)
+	h.pull = installTestPullBinder(m)
 	h.tt = ui.NewTester(m.view, 390, 844)
 	t.Cleanup(func() {
 		m.Close()

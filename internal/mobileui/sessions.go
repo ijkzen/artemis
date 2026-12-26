@@ -97,7 +97,15 @@ func (m *Mobile) sessionsView(c *ui.Context, workspaceID string) {
 			}
 		})
 
-		ui.Scroll(c.Key("sessions-scroll")).Grow(1).FillWidth().Children(func() {
+		scroll := ui.Scroll(c.Key("sessions-scroll")).Grow(1).FillWidth()
+		if m.pullToRefresh(pullTargetSessions, scroll, &m.sessionsRefresh) {
+			if ok {
+				m.startPullRefresh(server, &m.sessionsRefresh)
+			} else {
+				m.sessionsRefresh.Refreshing = false
+			}
+		}
+		scroll.Children(func() {
 			ui.Column(c).FillWidth().AlignItems(ui.Center).Children(func() {
 				_, _, bottomInset, _ := c.SafeArea()
 				bottomPad := max(clientui.Space24, bottomInset)

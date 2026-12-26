@@ -205,6 +205,7 @@ type Connection struct {
 	fastPathBytes  int64
 
 	mu            sync.Mutex
+	refreshMu     sync.Mutex // serializes manual RefreshLists calls
 	state         State
 	stateErr      error
 	meta          protocol.Meta

@@ -55,6 +55,7 @@ func TestMobileComposerChipUsesServerResolvedModelOnUntouchedSession(t *testing.
 	m.selectServer("wire")
 	m.selectSession(wireWorkspace, wireSession)
 	awaitSession(t, server)
+	h.pull = installTestPullBinder(m)
 	h.tt = ui.NewTester(m.view, 390, 844)
 	t.Cleanup(func() { m.Close() })
 

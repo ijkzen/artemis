@@ -130,7 +130,18 @@ type Mobile struct {
 	// (PERF-04). View-thread state.
 	sessionLimits        map[string]int
 	sessionsLoadingSince time.Time
-	transcript           mobileTranscript
+	// workspacesRefresh and sessionsRefresh drive MyGo's native pull-to-refresh
+	// indicators on the project list and a project's session list. View-thread
+	// state; only the async completion touches them through onMain.
+	workspacesRefresh ui.RefreshState
+	sessionsRefresh   ui.RefreshState
+	// bindPullRefresh overrides the pull-to-refresh binding for view-thread
+	// tests. Nil uses MyGo's Element.PullToRefresh directly. Tests sharing a
+	// process inject it because MyGo v0.11.1's PullToRefresh writes the
+	// package-global refreshPainter on every call, which races with parallel
+	// Testers' paints under -race; one sequential test links the native painter.
+	bindPullRefresh func(key string, e ui.Element, s *ui.RefreshState) bool
+	transcript      mobileTranscript
 	// open keeps the collapsible rows' state across streaming rebuilds, and
 	// scroll keeps the transcript rows' scroll places: a streaming thought
 	// follows its newest text in both.
