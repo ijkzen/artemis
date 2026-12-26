@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/ijkzen/artemis/internal/clientui"
@@ -190,5 +191,89 @@ func TestMobileTranscriptMarginsMatchComposer(t *testing.T) {
 	if abs(reply.X-wellLeft) > 2 || abs(bubbleRight-wellRight) > 2 {
 		t.Errorf("content and composer edges differ: left %v vs %v, right %v vs %v",
 			reply.X, wellLeft, bubbleRight, wellRight)
+	}
+}
+
+// TestMobileTranscriptScrollsWithoutScrollbar protects the mobile session
+// reading surface: the transcript list draws no overlay scrollbar (proven by
+// a sentinel magenta theme scrollbar color while the pointer hovers over the
+// list and while scrolling), while scrolling still moves the list and the
+// content keeps its 16-DIP right margin.
+func TestMobileTranscriptScrollsWithoutScrollbar(t *testing.T) {
+	h := newMobileHarnessSync(t, wireLongSessionSync(45), "")
+	h.tt.SetSize(390, 844)
+	auditSettle(h.tt, auditMotionPrefs)
+	awaitApproval(t, h, func(tt *ui.Tester) bool { return tt.HasText("question 44") },
+		"the newest turn to load into the shell transcript")
+
+	const sentinelR, sentinelG, sentinelB = 255, 0, 255
+	magentaPixels := func(tt *ui.Tester) int {
+		img := tt.Image()
+		n := 0
+		for y := 0; y < img.Bounds().Dy(); y++ {
+			for x := 0; x < img.Bounds().Dx(); x++ {
+				c := img.RGBAAt(x, y)
+				if c.R == sentinelR && c.G == sentinelG && c.B == sentinelB {
+					n++
+				}
+			}
+		}
+		return n
+	}
+
+	tr := newMobileTranscript()
+	tr.setEntries(transcriptEntriesForSession(h.m, wireSession), true)
+	tt := ui.NewTester(func(c *ui.Context) {
+		th := clientui.ThemeFor(false)
+		th.Scrollbar = ui.RGB(sentinelR, sentinelG, sentinelB)
+		c.SetTheme(th)
+		ui.Column(c).Fill().Background(th.Background).Padding(0, clientui.Space16).Children(func() {
+			h.m.transcriptViewWith(c, &tr)
+		})
+	}, 390, 844)
+	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+	tt.Frame()
+	if !tr.list.AtEnd() {
+		tr.list.ScrollToEnd()
+		tt.Frame()
+	}
+	if !tr.list.AtEnd() {
+		t.Fatalf("transcript did not open at its newest end")
+	}
+
+	// Hover in the middle of the list: an unhidden overlay scrollbar shows
+	// its track/thumb on hover, and would sit over the content's right edge.
+	tt.Move(195, 300)
+	tt.Frame()
+	tt.Advance(200 * time.Millisecond)
+	tt.Frame()
+	if n := magentaPixels(tt); n != 0 {
+		t.Fatalf("scrollbar painted on hover: %d sentinel scrollbar pixels", n)
+	}
+
+	// Scrolling still moves the visible window and still draws no scrollbar.
+	beforeFirst, _ := tr.list.Visible()
+	tt.Scroll(195, 300, 0, -1200)
+	tt.Frame()
+	afterFirst, _ := tr.list.Visible()
+	if afterFirst >= beforeFirst || tr.list.AtEnd() {
+		t.Fatalf("transcript did not scroll away from the end: first row %d -> %d, atEnd=%v",
+			beforeFirst, afterFirst, tr.list.AtEnd())
+	}
+	if n := magentaPixels(tt); n != 0 {
+		t.Fatalf("scrollbar painted while scrolling: %d sentinel scrollbar pixels", n)
+	}
+
+	// Content right edge still aligns with the composer inset (390-16=374).
+	var bubbleRight float32
+	for _, info := range tt.AccessAll() {
+		if info.Role == ui.RoleGroup && info.Name == "Your message" && info.Bounds.W > 0 {
+			if r := info.Bounds.X + info.Bounds.W; r > bubbleRight {
+				bubbleRight = r
+			}
+		}
+	}
+	if bubbleRight < 373 || bubbleRight > 375 {
+		t.Fatalf("content right edge moved: bubble right=%v, want 374", bubbleRight)
 	}
 }
