@@ -123,9 +123,10 @@ func TestLiveProjectionMaintenanceRoutesThroughTheDaemon(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
 	srv, err := daemon.Start(ctx, daemon.Options{
-		StateDir: dir,
-		Listen:   "127.0.0.1:0",
-		Logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
+		StateDir:   dir,
+		ConfigHome: t.TempDir(),
+		Listen:     "127.0.0.1:0",
+		Logger:     slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
 	if err != nil {
 		t.Fatalf("daemon.Start: %v", err)
