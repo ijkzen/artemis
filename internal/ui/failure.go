@@ -84,11 +84,17 @@ func (d *Desktop) failureBanner(c *ui.Context) {
 	}
 	options.OnCopy = d.copyFailure
 	// The slot keeps the banner's independent surface off the composer card
-	// by the reference's 24 DIP gap: 12 here plus the composer's own 12.
-	ui.Column(c.Key("session-failure-slot")).FillWidth().Padding(0, 16).PaddingBottom(12).
-		Children(func() {
+	// by the reference's 24 DIP gap: 12 here plus the composer's own 12. Its
+	// column shares the composer's gutter and max-w-6xl cap.
+	slot := ui.Column(c.Key("session-failure-slot")).FillWidth().
+		Padding(0, d.transcript.inset).PaddingBottom(clientui.Space12)
+	slot.Children(func() {
+		col := ui.Column(c).FillWidth().MaxWidth(clientui.TranscriptMaxWidth).
+			AlignSelf(ui.Center)
+		col.Children(func() {
 			clientui.FailureBanner(c, options)
 		})
+	})
 }
 
 // copyFailure writes one failure's full text and confirms it in the banner's
