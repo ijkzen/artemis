@@ -4,19 +4,18 @@
 package ui
 
 import (
-	"net/http"
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo/ui"
 )
 
 // TestSettingsSearchJumpsToTheSetting proves the search indexes settings,
 // not just categories: "model" lists the Default model entry with its
-// category, picking it lands on the Config page, and the row flashes while
-// its sibling keeps the plain card fill.
+// category, picking it lands on the Agents page where the session defaults
+// live, and the row flashes while its sibling keeps the plain card fill.
 func TestSettingsSearchJumpsToTheSetting(t *testing.T) {
 	h := newDesktopHarness(t)
-	h.fake.setRoute("GET", "/api/v1/config", http.StatusOK,
-		`{"revision":"cfg_0192f3a0-7b1c-7d2e-8f3a-123456789abc","scope":"global","sources":[],"diagnostics":[],"values":{},"updated":1}`)
 	tt := h.tt
 	tt.Frame()
 	if err := tt.Click("Settings"); err != nil {
@@ -32,25 +31,34 @@ func TestSettingsSearchJumpsToTheSetting(t *testing.T) {
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		tt.Frame()
-		if tt.HasText("Default model") && tt.HasText("Config") {
+		if tt.HasText("Default model") && tt.HasText("Agents") && !tt.HasText("Config") {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("the search never listed the Default model setting: %q", tt.Texts())
+			t.Fatalf("the search never listed the Default model setting on Agents: %q", tt.Texts())
 		}
 	}
 	if err := tt.Click("Default model"); err != nil {
 		t.Fatalf("pick the Default model result: %v", err)
 	}
 
-	// The jump lands on the Config page: the fetched revision renders.
+	// The jump lands on the Agents page and the dialog is gone: the page's
+	// defaults card renders the server's default model trigger. The header's
+	// own search button stays, so the dialog is told apart by its field.
+	deadline = time.Now().Add(5 * time.Second)
 	for {
 		tt.Frame()
-		if tt.HasText("cfg_0192f3a0") {
+		if _, open := tt.AccessByRole(ui.RoleTextField, "Search settings"); open {
+			if time.Now().After(deadline) {
+				t.Fatalf("the search dialog never closed after the jump: %q", tt.Texts())
+			}
+			continue
+		}
+		if hasAccessEntry(tt, "Default model: Automatic (newest available model)") {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("the jump never landed on the config page: %q", tt.Texts())
+			t.Fatalf("the jump never landed on the Agents page: %q", tt.Texts())
 		}
 	}
 

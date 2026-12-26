@@ -166,6 +166,18 @@ func hasAccessEntry(tt *ui.Tester, name string) bool {
 	return false
 }
 
+// hasExactText matches a whole rendered text node: ui.Tester.HasText does
+// substring matching, which a page's own description could satisfy on its
+// own.
+func hasExactText(tt *ui.Tester, want string) bool {
+	for _, text := range tt.Texts() {
+		if text == want {
+			return true
+		}
+	}
+	return false
+}
+
 // The listing separates primary agents from subagents by OpenCode V2's mode
 // rules (`all` in both groups), labels each row's source, and shows effective
 // tool counts from the server's runtime summary rather than raw allowlists.
@@ -196,13 +208,14 @@ func TestAgentsSettingsSeparatesPrimaryAndSubagents(t *testing.T) {
 
 	// Mode membership: build/plan only primary, explore/general only subagent,
 	// and `all` (solo, inline config) in BOTH with distinct accessible names.
-	// Presence in the accessibility tree is checked without a Bounds filter
-	// because the second solo row sits below the 1000pt window's fold.
-	if !hasAccessNamePair(tt, "Agent model for Build (Primary agents): Inherit default") ||
+	// Presence in the accessibility tree is checked without a Bounds filter:
+	// the defaults card sits above the groups, and the lower rows sit below
+	// the 1000pt window's fold.
+	if !hasAccessEntry(tt, "Agent model for Build (Primary agents): Inherit default") ||
 		hasAccessPrefix(tt, "Agent model for Build (Subagents)") {
 		t.Errorf("build placement wrong: want primary only (%v)", tt.Texts())
 	}
-	if !hasAccessNamePair(tt, "Agent model for Explore (Subagents): Inherit default") ||
+	if !hasAccessEntry(tt, "Agent model for Explore (Subagents): Inherit default") ||
 		hasAccessPrefix(tt, "Agent model for Explore (Primary agents)") {
 		t.Errorf("explore placement wrong: want subagent only (%v)", tt.Texts())
 	}
@@ -222,8 +235,8 @@ func TestAgentsSettingsSeparatesPrimaryAndSubagents(t *testing.T) {
 	if switches != 2 {
 		t.Errorf("switches = %d, want one per user file", switches)
 	}
-	if !hasAccessNamePair(tt, "Enable reviewer (Subagents)") ||
-		!hasAccessNamePair(tt, "Enable archived (Subagents)") {
+	if !hasAccessEntry(tt, "Enable reviewer (Subagents)") ||
+		!hasAccessEntry(tt, "Enable archived (Subagents)") {
 		t.Errorf("row-scoped switch names missing")
 	}
 

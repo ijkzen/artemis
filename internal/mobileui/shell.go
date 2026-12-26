@@ -168,7 +168,6 @@ type Mobile struct {
 	workspaceErr             string
 	workspaceImportBusy      bool
 	workspaceOverview        *clientcore.WorkspaceOverview
-	workspaceBrowseOpen      bool
 	workspaceShowHidden      bool
 	workspaceBrowse          *clientcore.ServerDirectoryList
 	workspaceBrowseTarget    string
@@ -292,30 +291,22 @@ type Mobile struct {
 	mcpResourceReadErr string
 	mcpResourceReading string
 
-	// The Settings pages' select menus' open flags and the about/config
-	// pages' fetched config, under mu beside the fetched data; the select
-	// bindings are view-thread owned.
-	appearanceSelectOpen    bool
-	localeSelectOpen        bool
-	aboutChannelSelectOpen  bool
-	configDoc               *mobileConfigView
-	configTried             map[string]bool
-	configForm              mobileConfigForm
-	configReset             bool
-	configChannelSelectOpen bool
-	configErr               string
-	configNote              string
-	configChannelBusy       bool
+	// The Settings pages' select menus' open flags, under mu beside the
+	// fetched data; the select bindings are view-thread owned.
+	appearanceSelectOpen         bool
+	localeSelectOpen             bool
+	agentsDefaultAgentSelectOpen bool
 
-	// The Permissions page's state: the workspace's saved rules and the
-	// fetch outcome under mu, with the inline edit's target, draft, and
-	// in-flight mark beside them.
-	rules         []mobileRuleRow
-	rulesTried    map[string]bool
-	rulesErr      string
-	ruleEditID    clientcore.ID
-	ruleEditDraft string
-	ruleEditBusy  bool
+	// The Agents page's defaults card: the outcome of its last write to the
+	// server's global config, under mu. The values it shows are the
+	// composer's config defaults (composerConfig). configDefaultWrites
+	// counts the defaults writes issued and configDefaultSettled the ones
+	// that returned: a config read that left with a write still out only
+	// stamps its revision, never applying — the write's own read applies.
+	configDefaultErr     string
+	configDefaultNote    string
+	configDefaultWrites  uint64
+	configDefaultSettled uint64
 
 	// The Providers page's state, the desktop page's shape: the fetched
 	// list, the selected provider's document and models, and the save
@@ -482,8 +473,12 @@ type Mobile struct {
 	// composerConfig holds each server's redacted default model, default
 	// agent, and per-agent model overrides for the composer's resolution;
 	// configValuesTried marks the servers whose fetch already ran.
-	composerConfig    map[string]composerConfigDefaults
-	configValuesTried map[string]bool
+	// configValuesFetching holds a config read in flight and
+	// configValuesDirty the follow-up a call during it is owed.
+	composerConfig       map[string]composerConfigDefaults
+	configValuesTried    map[string]bool
+	configValuesFetching bool
+	configValuesDirty    bool
 
 	// The failure banner above the composer: the dismissals this shell
 	// remembers, the failure currently rendered, the open details overlay,

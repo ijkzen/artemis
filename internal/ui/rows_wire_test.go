@@ -86,6 +86,9 @@ type wireServer struct {
 	pairClaim        string
 	pairClaims       int
 	routes           map[string]routeAnswer
+	// routeFuncs answers a route from a test function, for timing a script
+	// cannot: one request held while a later one answers.
+	routeFuncs map[string]func(http.ResponseWriter, *http.Request)
 	// holds parks a scripted route's answer until its gate is released, so a
 	// test controls when the shell sees the response.
 	holds map[string]chan *routeAnswer
@@ -313,6 +316,18 @@ func (f *wireServer) holdRoute(method, path string) (release func(status int, bo
 	}
 }
 
+// setRouteFunc answers a method and path from fn, ahead of the scripted
+// answer: a test parks one request and lets the next through, which a
+// static body or a held route — one gate for every request — cannot.
+func (f *wireServer) setRouteFunc(method, path string, fn func(http.ResponseWriter, *http.Request)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.routeFuncs == nil {
+		f.routeFuncs = map[string]func(http.ResponseWriter, *http.Request){}
+	}
+	f.routeFuncs[method+" "+path] = fn
+}
+
 // setMeta scripts the /meta response, for the pairing probe.
 func (f *wireServer) setMeta(body string) {
 	f.mu.Lock()
@@ -411,6 +426,12 @@ func (f *wireServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.mu.Unlock()
 	}
 	f.mu.Lock()
+	serve, scripted := f.routeFuncs[r.Method+" "+r.URL.Path]
+	if scripted {
+		f.mu.Unlock()
+		serve(w, r)
+		return
+	}
 	answer, routed := f.routes[r.Method+" "+r.URL.Path]
 	gate := f.holds[r.Method+" "+r.URL.Path]
 	f.mu.Unlock()

@@ -688,6 +688,11 @@ type composerConfigDefaults struct {
 	defaultModel string
 	defaultAgent string
 	agentModels  map[string]string
+	// revision is the config revision these values were stamped at — the
+	// one they were read at, or the one a failed or pre-write read
+	// attempted. The Agents page's defaults card refetches once the feed
+	// reports a newer one.
+	revision string
 }
 
 func (m *Mobile) composerDefaults() composerConfigDefaults {
@@ -719,39 +724,77 @@ func (m *Mobile) ensureConfigValues() {
 	}
 }
 
-// refreshConfigValues fetches one server's redacted default model, default
-// agent, and per-agent model overrides off the UI thread.
+// refreshConfigValues fetches the active server's redacted default model,
+// default agent, and per-agent model overrides off the UI thread.
+//
+// One read is out at a time, so no answer lands over a newer one: a call
+// during a read is owed one follow-up instead. An answer stamps the revision
+// it was read at, which is what the defaults card compares the feed's
+// against; a failed read stamps the revision it attempted, so the card does
+// not retry it every frame. A read that left with a defaults write still out
+// only stamps: it may predate the write, whose completion orders the read
+// that applies.
 func (m *Mobile) refreshConfigValues() {
 	server, serverID, ok := m.activeServer()
 	if !ok {
 		return
 	}
+	attempted := server.ConfigRevision()
+	m.mu.Lock()
+	if m.configValuesFetching {
+		m.configValuesDirty = true
+		m.mu.Unlock()
+		return
+	}
+	m.configValuesFetching = true
+	settled := m.configDefaultSettled
+	m.mu.Unlock()
 	go func() {
 		revision, err := server.Connection().Config(context.Background())
 		m.onMain(func() {
-			if err != nil {
-				return
-			}
 			defaults := composerConfigDefaults{}
-			if raw, ok := revision.Values["model"]; ok {
-				_ = json.Unmarshal(raw, &defaults.defaultModel)
-			}
-			if raw, ok := revision.Values["defaultAgent"]; ok {
-				_ = json.Unmarshal(raw, &defaults.defaultAgent)
-			}
-			if raw, ok := revision.Values["agents"]; ok {
-				var agents any
-				if err := json.Unmarshal(raw, &agents); err == nil {
-					defaults.agentModels = composerConfigAgentModels(agents)
+			if err == nil {
+				defaults.revision = revision.Revision
+				if raw, ok := revision.Values["model"]; ok {
+					_ = json.Unmarshal(raw, &defaults.defaultModel)
+				}
+				if raw, ok := revision.Values["defaultAgent"]; ok {
+					_ = json.Unmarshal(raw, &defaults.defaultAgent)
+				}
+				if raw, ok := revision.Values["agents"]; ok {
+					var agents any
+					if err := json.Unmarshal(raw, &agents); err == nil {
+						defaults.agentModels = composerConfigAgentModels(agents)
+					}
 				}
 			}
 			m.mu.Lock()
+			m.configValuesFetching = false
 			if m.composerConfig == nil {
 				m.composerConfig = map[string]composerConfigDefaults{}
 			}
-			m.composerConfig[serverID] = defaults
+			if m.configValuesTried == nil {
+				m.configValuesTried = map[string]bool{}
+			}
 			m.configValuesTried[serverID] = true
+			if err != nil {
+				// The values stay; only the stamp moves.
+				shown := m.composerConfig[serverID]
+				shown.revision = attempted
+				m.composerConfig[serverID] = shown
+			} else if m.configDefaultWrites == settled {
+				m.composerConfig[serverID] = defaults
+			} else {
+				shown := m.composerConfig[serverID]
+				shown.revision = defaults.revision
+				m.composerConfig[serverID] = shown
+			}
+			dirty := m.configValuesDirty
+			m.configValuesDirty = false
 			m.mu.Unlock()
+			if dirty {
+				m.refreshConfigValues()
+			}
 		})
 	}()
 }

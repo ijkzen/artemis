@@ -1319,7 +1319,7 @@ func (d *Desktop) projectManagementMenu(c *ui.Context, m *ui.Menu, server *clien
 		d.mu.Lock()
 		d.settingsNav = settingsPage("workspaces")
 		d.mu.Unlock()
-		d.editWorkspaceRoot(workspace)
+		d.startWorkspaceRelocation(workspace)
 		d.openSettings()
 	}
 	if m.Item(msg(c, "sidebar.copyProjectPath", nil)).ID("copy-" + id).Chosen() {

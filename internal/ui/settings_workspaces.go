@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -14,8 +13,31 @@ import (
 	"github.com/ijkzen/artemis/internal/clientcore"
 	"github.com/ijkzen/artemis/internal/clientkit"
 	"github.com/ijkzen/artemis/internal/clientui"
+	"github.com/ijkzen/artemis/internal/clientui/icons"
 )
 
+// The Projects page: the server's projects as one list, its add action on
+// the top bar. The folder forms — add and relocate — are the page's third
+// level (workspaceFolderPage), and the sidebar's add opens the same picker in
+// a dialog (workspace_picker.go). Neither takes a typed path: a project's
+// folder always comes from the server's own folder picker.
+
+// resetWorkspaceBrowseLocked drops the picker's listing, so the next browse
+// starts at the server's home and a late reply from an earlier request is
+// ignored. mu must be held.
+func (d *Desktop) resetWorkspaceBrowseLocked() {
+	d.workspaceBrowse = nil
+	d.workspaceBrowseTarget = ""
+	d.workspaceSelectedPath = ""
+	d.workspaceShowHidden = false
+	d.workspaceBrowseBusy = false
+	d.workspaceBrowseError = ""
+	d.workspaceBrowseGen++
+	d.workspaceListsReset = true
+}
+
+// quickAddWorkspace opens the sidebar's add-project dialog and browses the
+// server's home.
 func (d *Desktop) quickAddWorkspace() {
 	if _, _, ok := d.activeServer(); !ok {
 		return
@@ -23,13 +45,7 @@ func (d *Desktop) quickAddWorkspace() {
 	d.mu.Lock()
 	d.workspaceErr = ""
 	d.workspaceNote = ""
-	d.workspaceBrowse = nil
-	d.workspaceBrowsePath = ""
-	d.workspaceBrowseTarget = ""
-	d.workspaceSelectedPath = ""
-	d.workspaceShowHidden = false
-	d.workspaceBrowseError = ""
-	d.resetWorkspaceFolderListsLocked()
+	d.resetWorkspaceBrowseLocked()
 	d.mu.Unlock()
 	d.workspaceDialog = true
 	if d.win != nil {
@@ -39,39 +55,69 @@ func (d *Desktop) quickAddWorkspace() {
 	d.browseWorkspaceDirectories("")
 }
 
-// startWorkspaceRegistration puts the Projects page back in its add form:
-// no selected project, no stale result, and no listing from an earlier
-// browse.
+// startWorkspaceRegistration opens the add page from the Projects listing,
+// with no chosen folder and no listing from an earlier browse.
 func (d *Desktop) startWorkspaceRegistration() {
+	if _, _, ok := d.activeServer(); !ok {
+		return
+	}
 	d.mu.Lock()
-	d.workspaceMode = "register"
-	d.workspaceSelected = ""
-	d.workspaceRoot = ""
-	d.workspaceName = ""
 	d.workspaceErr = ""
 	d.workspaceNote = ""
-	d.workspaceBrowse = nil
-	d.workspaceBrowsePath = ""
-	d.workspaceBrowseTarget = ""
-	d.workspaceSelectedPath = ""
-	d.workspaceShowHidden = false
-	d.workspaceBrowseError = ""
-	d.workspaceBrowseGen++
+	d.resetWorkspaceBrowseLocked()
+	d.workspaceFormMode = "register"
+	d.workspaceFormTarget = ""
+	d.mu.Unlock()
+	d.workspaceFormOpen = true
+	d.browseWorkspaceDirectories("")
+}
+
+// startWorkspaceRelocation opens the relocate page for one project: the
+// same picker, pointed at a new folder for it.
+func (d *Desktop) startWorkspaceRelocation(workspace clientcore.Workspace) {
+	d.mu.Lock()
+	d.workspaceSelected = string(workspace.ID)
+	d.workspaceName = workspace.Name
+	d.workspaceMode = "overview"
 	d.workspaceOverview = nil
 	d.workspaceOverviewTried = false
+	d.workspaceErr = ""
+	d.resetWorkspaceBrowseLocked()
+	d.workspaceFormMode = "relocate"
+	d.workspaceFormTarget = string(workspace.ID)
+	d.mu.Unlock()
+	d.workspaceFormOpen = true
+	d.browseWorkspaceDirectories("")
+}
+
+// closeWorkspaceForm leaves the add or relocate page without applying it:
+// a relocation returns to the project's summary, an add to the listing.
+func (d *Desktop) closeWorkspaceForm() {
+	if !d.workspaceFormOpen {
+		return
+	}
+	d.workspaceFormOpen = false
+	d.mu.Lock()
+	d.workspaceErr = ""
+	d.resetWorkspaceBrowseLocked()
 	d.mu.Unlock()
 }
 
-// cancelWorkspaceEdit leaves rename or relocation without applying it.
+// selectWorkspacePath records the folder the user clicked: it is the choice
+// the form page and the dialog commit, until another folder is opened.
+func (d *Desktop) selectWorkspacePath(path string) {
+	d.mu.Lock()
+	d.workspaceSelectedPath = path
+	d.mu.Unlock()
+}
+
+// cancelWorkspaceEdit leaves the rename form without applying it.
 func (d *Desktop) cancelWorkspaceEdit() {
 	d.mu.Lock()
 	d.workspaceErr = ""
-	d.workspaceBrowse = nil
-	d.workspaceBrowseError = ""
-	d.workspaceBrowseGen++
 	d.workspaceMode = "overview"
 	if d.workspaceSelected == "" {
-		d.workspaceMode = "register"
+		d.workspaceMode = ""
 	}
 	d.mu.Unlock()
 }
@@ -91,26 +137,36 @@ func (d *Desktop) workspacesSettings(c *ui.Context) {
 	errText := d.workspaceErr
 	note := d.workspaceNote
 	overview := d.workspaceOverview
-	browse := d.workspaceBrowse
-	browseBusy := d.workspaceBrowseBusy
-	browseErr := d.workspaceBrowseError
 	overviewTried := d.workspaceOverviewTried
 	d.mu.Unlock()
-	if mode == "" {
-		mode = "register"
-	}
+	workspaces := server.Workspaces()
+
+	// The top bar keeps the Agents page's anatomy: the count on the left,
+	// the add action on the right.
+	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(clientui.Space8).Children(func() {
+		ui.Text(c, msg(c, "settings.workspaces.count", map[string]any{"count": len(workspaces)})).
+			FontSize(clientui.SettingsIntroSize).TextColor(t.TextMuted)
+		ui.Spacer(c)
+		addLabel := msg(c, "settings.workspaces.add", nil)
+		add := ui.ButtonBase(c.Key("workspaces-add")).
+			Width(clientui.IconControlSize).Height(clientui.IconControlSize).Radius(6).Center().
+			Label(addLabel)
+		clientui.Tooltip(c, add, addLabel)
+		add.Children(func() { ui.Icon(c, icons.Plus).FontSize(14).TextColor(t.TextMuted) })
+		if add.Clicked() {
+			d.startWorkspaceRegistration()
+		}
+		d.jumpScroll(add, "workspaces.add")
+	})
+
 	if errText != "" {
 		settingsError(c, errText)
 	}
 	if note != "" {
 		settingsSuccess(c, note)
 	}
-	if mode == "register" || mode == "relocate" {
-		settingsNote(c, "settings.workspaces.registerHint", nil)
-	}
 
-	switch mode {
-	case "rename":
+	if mode == "rename" {
 		if workspace, ok := d.selectedWorkspace(); ok {
 			settingsNote(c, "settings.workspaces.renameHint", map[string]any{"name": workspace.Name})
 		}
@@ -128,30 +184,6 @@ func (d *Desktop) workspacesSettings(c *ui.Context) {
 			}
 			ui.Spacer(c)
 		})
-	case "relocate":
-		if workspace, ok := d.selectedWorkspace(); ok {
-			settingsNote(c, "settings.workspaces.relocateHint", map[string]any{"name": workspace.Name})
-		}
-		d.workspacePathField(c, busy, mode)
-	case "overview":
-		addRow := ui.Row(c).Children(func() {
-			if ui.Button(c, msg(c, "settings.workspaces.add", nil)).Clicked() {
-				d.startWorkspaceRegistration()
-			}
-			ui.Spacer(c)
-		})
-		d.jumpScroll(addRow, "workspaces.add")
-	default:
-		d.workspacePathField(c, busy, "register")
-	}
-
-	if browse != nil || browseBusy || browseErr != "" {
-		d.workspaceBrowser(c, workspaceBrowserOptions{
-			key:        "settings-workspace-picker",
-			listHeight: workspaceSettingsList,
-			list:       &d.settingsFolderList,
-			selected:   &d.settingsFolderSelected,
-		})
 	}
 
 	if selected != "" && overview == nil && !busy && !overviewTried {
@@ -164,103 +196,128 @@ func (d *Desktop) workspacesSettings(c *ui.Context) {
 		})).FontSize(12).TextColor(t.TextMuted)
 	}
 
-	workspaces := server.Workspaces()
 	if len(workspaces) == 0 {
 		settingsNote(c, "settings.workspaces.none", nil)
-	} else {
-		clientui.SettingsListCard(c, func() {
-			for i, workspace := range workspaces {
-				workspace, i := workspace, i
-				clientui.SettingsListRow(c, clientui.SettingsListRowOptions{TopDivider: i > 0}, func() {
-					ui.Column(c.Key("workspace-" + string(workspace.ID))).Gap(4).Children(func() {
-						ui.Text(c, workspace.Name).FontSize(clientui.SettingsIntroSize)
-						root := ui.Text(c, workspace.Root).Font("monospace").FontSize(12).
-							TextColor(t.TextMuted).SingleLine().TruncateMiddle()
-						clientui.Tooltip(c, root, workspace.Root)
-						ui.Row(c).Gap(8).Children(func() {
-							if ui.Button(c.Key("workspace-view"), msg(c, "settings.workspaces.details", nil)).Clicked() {
-								d.selectWorkspaceOverview(workspace)
-							}
-							if ui.Button(c.Key("workspace-rename"), msg(c, "settings.workspaces.rename", nil)).Clicked() {
-								d.editWorkspaceName(workspace)
-							}
-							if ui.Button(c.Key("workspace-relocate"), msg(c, "settings.workspaces.relocate", nil)).Clicked() {
-								d.editWorkspaceRoot(workspace)
-							}
-							if ui.Button(c.Key("workspace-delete"), msg(c, "settings.workspaces.delete", nil)).Disabled(busy).Clicked() {
-								d.deleteWorkspace(workspace)
-							}
-							if ui.Button(c.Key("workspace-import"), msg(c, "settings.workspaces.import", nil)).
-								Disabled(importBusy).Clicked() {
-								d.importSessions(server, workspace)
-							}
-						})
-					})
-				})
-			}
-		})
-	}
-}
-
-// workspacePathField is the add/relocate form: a typed path and the
-// server's folder browser, with the primary action that commits it.
-func (d *Desktop) workspacePathField(c *ui.Context, busy bool, mode string) {
-	caption := ui.Text(c, msg(c, "settings.workspaces.root", nil)).FontSize(12).
-		TextColor(c.Theme().TextMuted)
-	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-		path := ui.TextInput(c.Key("workspace-root"), &d.workspaceRoot).
-			Label(msg(c, "settings.workspaces.root", nil)).Font("monospace").
-			Grow(1).LabelledBy(caption)
-		if path.Submitted() && strings.TrimSpace(d.workspaceRoot) != "" && !busy {
-			d.submitWorkspaceRoot(mode)
-		}
-		if ui.Button(c, msg(c, "settings.workspaces.browse", nil)).Clicked() {
-			d.browseWorkspaceDirectories("")
-		}
-	})
-	ui.Row(c).Gap(8).Children(func() {
-		label := msg(c, "settings.workspaces.register", nil)
-		if mode == "relocate" {
-			label = msg(c, "settings.workspaces.relocate", nil)
-		}
-		if busy {
-			label = msg(c, "settings.workspaces.adding", nil)
-			if mode == "relocate" {
-				label = msg(c, "settings.workspaces.updating", nil)
-			}
-		}
-		if ui.PrimaryButton(c.Key("workspace-submit-root"), label).
-			Disabled(busy || strings.TrimSpace(d.workspaceRoot) == "").Clicked() {
-			d.submitWorkspaceRoot(mode)
-		}
-		if mode == "relocate" {
-			if ui.Button(c, msg(c, "common.cancel", nil)).Clicked() {
-				d.cancelWorkspaceEdit()
-			}
-		}
-		ui.Spacer(c)
-	})
-}
-
-// submitWorkspaceRoot runs the form's primary action for its mode.
-func (d *Desktop) submitWorkspaceRoot(mode string) {
-	if mode == "relocate" {
-		d.relocateWorkspace()
 		return
 	}
-	d.registerWorkspace()
+	clientui.SettingsListCard(c, func() {
+		for i, workspace := range workspaces {
+			workspace, i := workspace, i
+			clientui.SettingsListRow(c, clientui.SettingsListRowOptions{TopDivider: i > 0}, func() {
+				ui.Column(c.Key("workspace-" + string(workspace.ID))).Gap(4).Children(func() {
+					ui.Text(c, workspace.Name).FontSize(clientui.SettingsIntroSize)
+					root := ui.Text(c, workspace.Root).Font("monospace").FontSize(12).
+						TextColor(t.TextMuted).SingleLine().TruncateMiddle()
+					clientui.Tooltip(c, root, workspace.Root)
+					ui.Row(c).Gap(8).Children(func() {
+						if ui.Button(c.Key("workspace-view"), msg(c, "settings.workspaces.details", nil)).Clicked() {
+							d.selectWorkspaceOverview(workspace)
+						}
+						if ui.Button(c.Key("workspace-rename"), msg(c, "settings.workspaces.rename", nil)).Clicked() {
+							d.editWorkspaceName(workspace)
+						}
+						if ui.Button(c.Key("workspace-relocate"), msg(c, "settings.workspaces.relocate", nil)).Clicked() {
+							d.startWorkspaceRelocation(workspace)
+						}
+						if ui.Button(c.Key("workspace-delete"), msg(c, "settings.workspaces.delete", nil)).Disabled(busy).Clicked() {
+							d.deleteWorkspace(workspace)
+						}
+						if ui.Button(c.Key("workspace-import"), msg(c, "settings.workspaces.import", nil)).
+							Disabled(importBusy).Clicked() {
+							d.importSessions(server, workspace)
+						}
+					})
+				})
+			})
+		}
+	})
+}
+
+// workspaceFolderPage is the add and relocate page, the listing's third
+// level: a breadcrumb back to the projects, the title with its one-line
+// hint, and the server's folder picker in one card. There is no path field —
+// the folder always comes from the picker — and the primary action commits
+// the chosen folder.
+func (d *Desktop) workspaceFolderPage(c *ui.Context) {
+	t := c.Theme()
+	_, _, serverOK := d.activeServer()
+	d.mu.Lock()
+	busy := d.workspaceBusy
+	browseBusy := d.workspaceBrowseBusy
+	errText := d.workspaceErr
+	relocate := d.workspaceFormMode == "relocate"
+	chosen := d.workspaceSelectedPath
+	d.mu.Unlock()
+	title := msg(c, "settings.workspaces.add", nil)
+	hint := msg(c, "settings.workspaces.registerHint", nil)
+	if relocate {
+		title = msg(c, "settings.workspaces.relocate", nil)
+		hint = ""
+		if workspace, ok := d.selectedWorkspace(); ok {
+			hint = msg(c, "settings.workspaces.relocateHint", map[string]any{"name": workspace.Name})
+		}
+	}
+	clientui.SettingsBreadcrumb(c, []clientui.SettingsCrumb{
+		{Label: msg(c, "settings.cat.workspaces", nil), OnPress: d.closeWorkspaceForm},
+		{Label: title},
+	})
+	ui.Column(c).FillWidth().Gap(clientui.SettingsTitleToIntro).Children(func() {
+		clientui.SettingsTitle(c, title)
+		clientui.SettingsIntro(c, hint)
+	})
+	clientui.SettingsCard(c, func() {
+		ui.Column(c).FillWidth().Padding(clientui.SettingsRowInsetY+4, 16).
+			Gap(12).Children(func() {
+			d.agentField(c, msg(c, "settings.workspaces.folderPath", nil), false, func() {
+				d.workspaceBrowser(c, workspaceBrowserOptions{
+					key:        "workspace-form",
+					listHeight: workspaceFormList,
+				})
+			})
+			// The choice under the list: the current folder, or the row the
+			// user clicked.
+			ui.Text(c, msg(c, "settings.workspaces.selectedFolder", nil)).FontSize(12).TextColor(t.TextMuted)
+			if chosen == "" {
+				ui.Text(c, msg(c, "settings.workspaces.noSelection", nil)).FontSize(12).TextColor(t.TextMuted)
+			} else {
+				clientui.Tooltip(c, ui.Text(c, chosen).Font("monospace").FontSize(12).SingleLine().TruncateMiddle(), chosen)
+			}
+			if errText != "" {
+				settingsError(c, errText)
+			}
+			ui.Row(c).FillWidth().Gap(clientui.Space8).Children(func() {
+				ui.Spacer(c)
+				label := title
+				if busy {
+					label = msg(c, "settings.workspaces.adding", nil)
+					if relocate {
+						label = msg(c, "settings.workspaces.updating", nil)
+					}
+				}
+				submit := ui.PrimaryButton(c.Key("workspace-submit-folder"), label).
+					Disabled(!serverOK || busy || browseBusy || chosen == "")
+				if submit.Clicked() {
+					if relocate {
+						d.relocateWorkspace()
+					} else {
+						d.registerWorkspace()
+					}
+				}
+				if ui.Button(c, msg(c, "common.cancel", nil)).Clicked() {
+					d.closeWorkspaceForm()
+				}
+			})
+		})
+	})
 }
 
 func (d *Desktop) selectWorkspaceOverview(workspace clientcore.Workspace) {
 	d.mu.Lock()
 	d.workspaceMode = "overview"
 	d.workspaceSelected = string(workspace.ID)
-	d.workspaceRoot = workspace.Root
 	d.workspaceName = workspace.Name
 	d.workspaceOverview = nil
 	d.workspaceOverviewTried = false
-	d.workspaceBrowse = nil
-	d.workspaceBrowseGen++
 	d.workspaceErr = ""
 	d.mu.Unlock()
 }
@@ -272,20 +329,19 @@ func (d *Desktop) editWorkspaceName(workspace clientcore.Workspace) {
 	d.mu.Unlock()
 }
 
-func (d *Desktop) editWorkspaceRoot(workspace clientcore.Workspace) {
-	d.selectWorkspaceOverview(workspace)
-	d.mu.Lock()
-	d.workspaceMode = "relocate"
-	d.mu.Unlock()
-}
-
+// registerWorkspace adds the chosen folder as a project. The add page and
+// the sidebar's dialog share it; each closes itself when the write lands.
 func (d *Desktop) registerWorkspace() {
 	server, _, ok := d.activeServer()
 	if !ok {
 		return
 	}
 	d.mu.Lock()
-	root := strings.TrimSpace(d.workspaceRoot)
+	root := d.workspaceSelectedPath
+	if root == "" {
+		d.mu.Unlock()
+		return
+	}
 	d.workspaceBusy = true
 	d.workspaceErr = ""
 	d.mu.Unlock()
@@ -306,11 +362,15 @@ func (d *Desktop) registerWorkspace() {
 			d.workspaceNote = msgNow("settings.workspaces.registered", nil)
 			d.workspaceSelected = string(workspace.ID)
 			d.workspaceMode = "overview"
-			d.workspaceRoot = workspace.Root
+			d.workspaceName = workspace.Name
 			d.workspaceOverview = nil
 			d.workspaceOverviewTried = false
 			d.mu.Unlock()
-			d.closeWorkspaceDialog()
+			if d.workspaceDialog {
+				d.closeWorkspaceDialog()
+				return
+			}
+			d.workspaceFormOpen = false
 		})
 	}()
 }
@@ -352,13 +412,18 @@ func (d *Desktop) renameWorkspace() {
 	d.updateWorkspace(workspace, clientcore.UpdateWorkspaceName(workspace.Revision, name), "settings.workspaces.renamed")
 }
 
+// relocateWorkspace points the project at the folder the picker chose.
 func (d *Desktop) relocateWorkspace() {
 	workspace, ok := d.selectedWorkspace()
 	if !ok {
 		return
 	}
 	d.mu.Lock()
-	root := strings.TrimSpace(d.workspaceRoot)
+	root := d.workspaceSelectedPath
+	if root == "" {
+		d.mu.Unlock()
+		return
+	}
 	d.workspaceBusy = true
 	d.workspaceErr = ""
 	d.mu.Unlock()
@@ -383,13 +448,11 @@ func (d *Desktop) updateWorkspace(workspace clientcore.Workspace, req clientcore
 			d.workspaceErr = ""
 			d.workspaceNote = msgNow(note, nil)
 			d.workspaceMode = "overview"
-			d.workspaceRoot = updated.Root
 			d.workspaceName = updated.Name
 			d.workspaceOverview = nil
 			d.workspaceOverviewTried = false
-			d.workspaceBrowse = nil
-			d.workspaceBrowseGen++
 			d.mu.Unlock()
+			d.workspaceFormOpen = false
 		})
 	}()
 }
@@ -501,11 +564,9 @@ func (d *Desktop) deleteWorkspace(workspace clientcore.Workspace) {
 			d.workspaceErr = ""
 			d.workspaceNote = msgNow("settings.workspaces.deleted", nil)
 			d.workspaceSelected = ""
-			d.workspaceMode = "register"
+			d.workspaceMode = ""
 			d.workspaceOverview = nil
 			d.workspaceOverviewTried = false
-			d.workspaceBrowse = nil
-			d.workspaceBrowseGen++
 			if clearActive {
 				d.activeSessionID = ""
 			}
@@ -566,6 +627,8 @@ func (d *Desktop) selectedWorkspace() (clientcore.Workspace, bool) {
 	return clientcore.Workspace{}, false
 }
 
+// browseWorkspaceDirectories asks the server for one folder's subfolders. An
+// empty path is the server's home.
 func (d *Desktop) browseWorkspaceDirectories(path string) {
 	server, _, ok := d.activeServer()
 	if !ok {
@@ -577,46 +640,30 @@ func (d *Desktop) browseWorkspaceDirectories(path string) {
 	d.workspaceBrowseBusy = true
 	d.workspaceBrowseError = ""
 	d.workspaceBrowseTarget = path
-	d.workspaceBrowsePath = path
 	d.mu.Unlock()
 	go func() {
 		listing, err := server.Connection().ServerDirectories(context.Background(), path)
 		d.onMain(func() {
 			d.mu.Lock()
 			if gen != d.workspaceBrowseGen {
-				// The dialog closed or another browse superseded this one.
+				// The form closed or another browse superseded this one.
 				d.mu.Unlock()
 				return
 			}
 			d.workspaceBrowseBusy = false
 			if err != nil {
 				d.workspaceBrowseError = workspaceBrowseErrorText(err)
-				// The failed path was never opened: keep the current folder's
-				// path in the field so the field and the list still agree.
-				if d.workspaceBrowse != nil {
-					d.workspaceBrowsePath = d.workspaceBrowse.Path
-				}
 				d.mu.Unlock()
 				return
 			}
 			d.workspaceBrowseError = ""
 			d.workspaceBrowse = listing
-			d.workspaceBrowsePath = listing.Path
+			// The opened folder is the choice until a row is clicked.
 			d.workspaceSelectedPath = listing.Path
-			d.workspaceRoot = listing.Path
-			d.resetWorkspaceFolderListsLocked()
+			d.workspaceListsReset = true
 			d.mu.Unlock()
 		})
 	}()
-}
-
-// resetWorkspaceFolderListsLocked asks the next browser build to start
-// both folder lists afresh: a new folder begins at its top with no row
-// chosen (the folder itself is the selection). The list state is read by
-// layout outside mu, so the reset happens on the UI thread in the build,
-// not here. mu must be held.
-func (d *Desktop) resetWorkspaceFolderListsLocked() {
-	d.workspaceListsReset = true
 }
 
 func workspaceAPIError(err error) (*clientkit.APIError, bool) {

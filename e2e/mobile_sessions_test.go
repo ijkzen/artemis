@@ -308,26 +308,59 @@ func TestMobileDraftSurvivesBackWithoutCreatingSession(t *testing.T) {
 	})
 }
 
+// pickMobileFolder presses the folder row or chevron of the key — the sheet
+// and the add page take their folder from the server's list, never a typed
+// path — and waits for wantPath to read as the choice under the list and the
+// primary action to arm. The press retries once: a press can land between
+// two frames of a list still settling.
+func pickMobileFolder(mf *mobileFixture, key, wantPath string) {
+	mf.t.Helper()
+	picked := func(s *treeSnapshot) bool {
+		submit := s.byKey("mobile-workspace-submit")
+		if submit == nil {
+			submit = s.byKey("workspace-add-submit")
+		}
+		return submit != nil && !submit.Disabled() && s.hasText(wantPath)
+	}
+	for attempt := 0; attempt < 2; attempt++ {
+		mf.press(key)
+		if mf.waitTreeOk(5*time.Second, picked) {
+			return
+		}
+	}
+	mf.waitTree(5*time.Second, "the choice under the list to read "+filepath.Base(wantPath), picked)
+}
+
 // TestMobileWorkspaceRegisterRenameAndCopyPath registers a folder through
-// the workspace sheet, copies its path from the row action sheet, renames
-// it, and verifies both the registry/daemon and the root row.
+// the workspace sheet — picked from the server's folder list, never typed —
+// copies its path from the row action sheet, renames it, and verifies both
+// the registry/daemon and the root row.
 func TestMobileWorkspaceRegisterRenameAndCopyPath(t *testing.T) {
 	t.Parallel()
 
 	mf := startMobile(t, mobileOptions{
-		// A folder outside the pre-registered workspace.
+		// A folder outside the pre-registered workspace, under the daemon's
+		// home where the sheet's folder list starts.
 		workspaceFiles: map[string]string{"README.md": "# primary\n"},
 	})
-	extraDir := mf.dir + "/unregistered-proj"
+	extraDir := mf.primary.home + "/unregistered-proj"
 	if err := writeFiles(extraDir, map[string]string{"README.md": "# extra\n"}); err != nil {
 		t.Fatal(err)
 	}
+	// The server lists and records the resolved path: macOS resolves
+	// /var/folders through /private/var.
+	extraDir = evalSymlinks(t, extraDir)
 
 	mf.pressMenuButton("workspaces-more", "Add project")
-	mf.waitTree(5*time.Second, "the register workspace sheet", func(s *treeSnapshot) bool {
-		return s.byKey("mobile-workspace-root") != nil
+	mf.waitTree(10*time.Second, "the register sheet listing the extra folder", func(s *treeSnapshot) bool {
+		return s.byKey("mobile-workspace-body") != nil && s.byKey("mobile-dir-pick-"+extraDir) != nil
 	})
-	mf.setField("mobile-workspace-root", extraDir)
+	if tree := mf.client.tree(mf.winID); tree.byRolePrefix("textField", "Folder path") != nil {
+		t.Error("the register sheet still takes a folder path as typed text")
+	}
+
+	// Tapping the folder's row makes it the sheet's choice and arms Add.
+	pickMobileFolder(mf, "mobile-dir-pick-"+extraDir, extraDir)
 	mf.press("mobile-workspace-submit")
 	mf.waitTree(15*time.Second, "the post-register overview or root", func(s *treeSnapshot) bool {
 		return s.byKey("mobile-workspace-close") != nil || s.byLabel("Workspace unregistered-proj") != nil
@@ -336,6 +369,7 @@ func TestMobileWorkspaceRegisterRenameAndCopyPath(t *testing.T) {
 	mf.waitTree(15*time.Second, "the newly registered workspace row", func(s *treeSnapshot) bool {
 		return s.byLabel("Workspace unregistered-proj") != nil
 	})
+	mf.waitServerWorkspaceRoot("unregistered-proj", extraDir)
 
 	mf.openMenuLabel("Workspace unregistered-proj")
 	mf.waitTree(5*time.Second, "the workspace action sheet", func(s *treeSnapshot) bool {
@@ -381,34 +415,41 @@ func TestMobileWorkspaceRegisterRenameAndCopyPath(t *testing.T) {
 	})
 }
 
-// TestMobileWorkspaceBrowseSelectsFolder opens the inline server folder
-// browser and picks a child folder by tapping its row.
+// TestMobileWorkspaceBrowseSelectsFolder walks the server's folder list —
+// into a folder from its chevron — and picks a child folder by tapping its
+// row. The picker takes no typed path.
 func TestMobileWorkspaceBrowseSelectsFolder(t *testing.T) {
 	t.Parallel()
 
 	mf := startMobile(t, mobileOptions{})
-	baseDir := mf.dir + "/browse-root"
-	if err := writeFiles(baseDir+"/child-project/README.md", map[string]string{}); err != nil {
-		_ = os.MkdirAll(baseDir+"/child-project", 0o755)
-	}
+	// Both folders sit under the daemon's home, where the list starts.
+	baseDir := mf.primary.home + "/browse-root"
 	if err := writeFiles(baseDir+"/child-project/seed.txt", map[string]string{"seed.txt": "hi\n"}); err != nil {
 		t.Fatal(err)
 	}
+	baseDir = evalSymlinks(t, baseDir)
+	childDir := evalSymlinks(t, baseDir+"/child-project")
 
 	mf.pressMenuButton("workspaces-more", "Add project")
-	mf.waitTree(5*time.Second, "the register sheet", func(s *treeSnapshot) bool {
-		return s.byKey("mobile-workspace-browse") != nil
+	mf.waitTree(10*time.Second, "the register sheet listing the home's folders", func(s *treeSnapshot) bool {
+		return s.byKey("mobile-workspace-body") != nil && s.byKey("mobile-dir-open-"+baseDir) != nil
 	})
-	mf.setField("mobile-workspace-root", baseDir)
-	mf.press("mobile-workspace-browse")
-	mf.waitTree(10*time.Second, "the child folder row in the browser", func(s *treeSnapshot) bool {
-		return s.byRole("button", "child-project") != nil
+	if tree := mf.client.tree(mf.winID); tree.byRolePrefix("textField", "Folder path") != nil ||
+		tree.byKey("mobile-workspace-browse") != nil {
+		t.Errorf("the register sheet still takes a folder path as typed text or hides its folder list\n%s", tree.summarize(80))
+	}
+
+	// The trailing chevron enters browse-root; its child is listed there.
+	pickMobileFolder(mf, "mobile-dir-open-"+baseDir, baseDir)
+	child := mf.waitTree(10*time.Second, "the child folder row in the browser", func(s *treeSnapshot) bool {
+		return s.byKey("mobile-dir-pick-"+childDir) != nil
 	})
-	mf.pressNode(mf.client.tree(mf.winID).byRole("button", "child-project"))
-	mf.waitTree(5*time.Second, "the folder picker to fill the path", func(s *treeSnapshot) bool {
-		n := s.byKey("mobile-workspace-root")
-		return n != nil && strings.Contains(n.Value, "child-project")
-	})
+	if child.byKey("mobile-dir-pick-"+baseDir) != nil {
+		t.Error("the browser did not enter browse-root: its own row is still listed")
+	}
+
+	// Tapping the child's row makes it the sheet's choice.
+	pickMobileFolder(mf, "mobile-dir-pick-"+childDir, childDir)
 	mf.press("mobile-workspace-submit")
 	mf.waitTree(15*time.Second, "the post-register overview or root", func(s *treeSnapshot) bool {
 		return s.byKey("mobile-workspace-close") != nil || s.byLabel("Workspace child-project") != nil
@@ -416,6 +457,30 @@ func TestMobileWorkspaceBrowseSelectsFolder(t *testing.T) {
 	closeWorkspaceOverviewIfOpen(mf)
 	mf.waitTree(15*time.Second, "the browsed folder registered as a workspace", func(s *treeSnapshot) bool {
 		return s.byLabel("Workspace child-project") != nil
+	})
+	mf.waitServerWorkspaceRoot("child-project", childDir)
+}
+
+// waitServerWorkspaceRoot waits for the server to carry a project of the
+// name pointing at root: the registry followed the pick, not a typed path.
+func (mf *mobileFixture) waitServerWorkspaceRoot(name, root string) {
+	mf.t.Helper()
+	mf.waitTree(15*time.Second, "the server to carry "+name+" at "+filepath.Base(root), func(s *treeSnapshot) bool {
+		var list struct {
+			Items []struct {
+				Name string `json:"name"`
+				Root string `json:"root"`
+			} `json:"items"`
+		}
+		if err := mf.primary.api.do("GET", "/api/v1/workspaces", nil, &list); err != nil {
+			return false
+		}
+		for _, ws := range list.Items {
+			if ws.Name == name && ws.Root == root {
+				return true
+			}
+		}
+		return false
 	})
 }
 

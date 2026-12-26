@@ -1,13 +1,17 @@
 // The feed-driven freshness tests: an MCP status event refetches the open
-// page, an external config change refetches the config page, and a server
-// restart clears the shell's volatile flags and toasts its notice.
+// page, an external config change refetches the Agents page's defaults
+// card, and a server restart clears the shell's volatile flags and toasts
+// its notice.
 
 package ui
 
 import (
 	"net/http"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo/ui"
 )
 
 // TestMCPSettingsRefetchesOnStatusEvent proves a background MCP status
@@ -33,30 +37,130 @@ func TestMCPSettingsRefetchesOnStatusEvent(t *testing.T) {
 	}, "the open page to refetch on the status event")
 }
 
-// TestConfigPageRefetchesOnExternalChange proves an external config change —
-// another client's edit — refetches the open page: the revision row names
-// the new revision without a manual refresh. The page fetched against an
-// older revision is what the comparison keys off.
-func TestConfigPageRefetchesOnExternalChange(t *testing.T) {
+// TestAgentsDefaultsRefetchOnExternalChange proves an external config change
+// — another client's edit — refetches the open Agents page's defaults card:
+// the default agent select names the new default without a manual refresh.
+// The card fetched against an older revision is what the comparison keys
+// off, and the refetch it starts settles instead of looping.
+func TestAgentsDefaultsRefetchOnExternalChange(t *testing.T) {
 	h := newDesktopHarness(t)
-	h.fake.setRoute("GET", "/api/v1/config", http.StatusOK,
-		`{"revision":"cfg_0192f3a0-7b1c-7d2e-8f3a-123456789abc","scope":"global","sources":[],"diagnostics":[],"values":{},"updated":1}`)
-	tt := settingsTester(t, h)
-	tt.Frame()
-	if err := tt.Click("Config"); err != nil {
-		t.Fatalf("the config category is not clickable: %v", err)
-	}
-	awaitSettings(t, tt, func() bool {
-		return textsContain(tt.Texts(), "cfg_0192f3a0")
-	}, "the config listing")
-	before := h.fake.getHits("/api/v1/config")
+	tt := openAgentsDefaults(t, h, agentsWireList(),
+		"The default agent. Executes tools based on configured permissions.", "", "Build")
 
+	// The feed reports a revision newer than the one the card shows.
+	before := h.fake.getHits("/api/v1/config")
 	h.fake.setRoute("GET", "/api/v1/config", http.StatusOK,
-		`{"revision":"cfg_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","scope":"global","sources":[],"diagnostics":[],"values":{},"updated":2}`)
+		defaultsConfigBody("cfg_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "", "plan"))
 	h.fake.publish(wireEnvelope("config.updated", "", `{"revision":"cfg_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","scope":"global"}`))
 	awaitSettings(t, tt, func() bool {
-		return h.fake.getHits("/api/v1/config") > before && textsContain(tt.Texts(), "cfg_bbbb")
-	}, "the open page to refetch on the external change")
+		return h.fake.getHits("/api/v1/config") > before && hasAccessEntry(tt, "Default agent: Plan")
+	}, "the open card to refetch on the external change")
+
+	// The refetch settles: the card now shows the feed's revision, so no
+	// further fetch leaves over the frames that follow.
+	settled := h.fake.getHits("/api/v1/config")
+	for i := 0; i < 30; i++ {
+		tt.Frame()
+	}
+	if got := h.fake.getHits("/api/v1/config"); got != settled {
+		t.Errorf("the card kept refetching a revision it already shows: %d fetches became %d", settled, got)
+	}
+}
+
+// TestAgentsDefaultsALateReadNeverRollsAPickBack proves a config read that
+// left before a defaults write settled never rolls the shown choice back:
+// its answer is held until the write has returned, and once it lands the
+// trigger still names the pick — not the stale answer — while the read that
+// postdates the write is itself held, and that read's landing applies.
+func TestAgentsDefaultsALateReadNeverRollsAPickBack(t *testing.T) {
+	h := newDesktopHarness(t)
+	h.fake.setRoute(http.MethodPatch, "/api/v1/config", http.StatusOK,
+		defaultsConfigBody("cfg_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "", "plan"))
+	tt := openAgentsDefaults(t, h, agentsWireList(),
+		"The default agent. Executes tools based on configured permissions.", "", "Build")
+
+	// From here a read parks: the first until firstRelease and then answers
+	// the stale Build — what the server held before the write — the next
+	// until nextRelease. Any later read answers Plan at once.
+	firstArrived, nextArrived := make(chan struct{}, 1), make(chan struct{}, 1)
+	firstRelease, nextRelease := make(chan struct{}), make(chan struct{})
+	var mu sync.Mutex
+	reads := 0
+	h.fake.setRouteFunc(http.MethodGet, "/api/v1/config", func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		reads++
+		n := reads
+		mu.Unlock()
+		switch n {
+		case 1:
+			firstArrived <- struct{}{}
+			<-firstRelease
+			writeRawJSON(w, http.StatusOK, defaultsConfigBody("cfg_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "", "build"))
+			return
+		case 2:
+			nextArrived <- struct{}{}
+			<-nextRelease
+		}
+		writeRawJSON(w, http.StatusOK, defaultsConfigBody("cfg_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "", "plan"))
+	})
+
+	// The feed moves the revision, so the card reads — and that read hangs.
+	// Frames keep coming while it is awaited: the card reads during a build.
+	h.fake.publish(wireEnvelope("config.updated", "", `{"revision":"cfg_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","scope":"global"}`))
+	awaitSignal(t, tt, firstArrived, "the card to read the new revision")
+
+	// The pick lands while that read is out: the trigger names Plan at once,
+	// and the write returns — owing one follow-up read.
+	clickMenuTrigger(t, tt, "Default agent: Build")
+	pickMenuItem(t, tt, "Plan")
+	awaitSettings(t, tt, func() bool { return tt.HasText("Defaults saved") }, "the write to return")
+
+	// The stale answer lands: it must not apply. The follow-up read hangs
+	// in turn, so nothing else can correct the trigger while this is checked.
+	close(firstRelease)
+	awaitSignal(t, tt, nextArrived, "the settled write to order its follow-up read")
+	for i := 0; i < 5; i++ {
+		tt.Frame()
+		if !hasAccessEntry(tt, "Default agent: Plan") || hasAccessEntry(tt, "Default agent: Build") {
+			t.Fatalf("the read that left before the write rolled the pick back: %q", tt.Texts())
+		}
+	}
+
+	// The read that postdates the write applies, and the card settles.
+	close(nextRelease)
+	awaitSettings(t, tt, func() bool {
+		fetching := true
+		h.d.onMain(func() {
+			h.d.mu.Lock()
+			defer h.d.mu.Unlock()
+			fetching = h.d.configDefaultsFetching
+		})
+		return !fetching && hasAccessEntry(tt, "Default agent: Plan")
+	}, "the follow-up read to land")
+	mu.Lock()
+	got := reads
+	mu.Unlock()
+	if got != 2 {
+		t.Errorf("the card read the config %d times, want the parked read and its follow-up", got)
+	}
+}
+
+// awaitSignal renders frames until sig fires, so the shell keeps building —
+// and so keeps issuing requests — while the test waits on the fake.
+func awaitSignal(t *testing.T, tt *ui.Tester, sig <-chan struct{}, what string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		select {
+		case <-sig:
+			return
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s: %q", what, tt.Texts())
+		}
+		tt.Frame()
+	}
 }
 
 // TestShellRestartNotice proves a server restart the feed reports toasts

@@ -10,11 +10,6 @@ import (
 	"github.com/ijkzen/artemis/internal/clientui/icons"
 )
 
-func (m *Mobile) settingsJumpField(c *ui.Context, key, label string, build func()) {
-	field := clientui.SettingsField(c, label, build)
-	m.jumpDecorate(c, field, key)
-}
-
 // settingsJumpBlock wraps one single-root block so a search jump can tint
 // and scroll its element without changing the surrounding layout.
 func (m *Mobile) settingsJumpBlock(c *ui.Context, key string, build func(*ui.Context)) {
@@ -78,12 +73,8 @@ func (m *Mobile) refetchMobileSettingsCategory(category string) {
 		m.agentTried = nil
 	case "commands":
 		m.commandTried = nil
-	case "config", "about":
-		m.configTried = nil
 	case "skills":
 		m.skillTried = nil
-	case "permissions":
-		m.rulesTried = nil
 	case "mcp":
 		m.mcpTried = nil
 	case "workspaces":

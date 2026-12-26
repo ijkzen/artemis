@@ -1,16 +1,11 @@
 package ui
 
 import (
-	"context"
-	"encoding/json"
-	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
-	"github.com/ijkzen/artemis/internal/clientcore"
-	"github.com/ijkzen/artemis/internal/clientkit"
 	"github.com/ijkzen/artemis/internal/clientui"
 	"github.com/ijkzen/artemis/internal/clientui/icons"
 	"github.com/ijkzen/artemis/internal/version"
@@ -18,11 +13,11 @@ import (
 
 // The Settings page. It is the main window's second level, not a window of
 // its own: opening it replaces the shell with the page, and its back row
-// returns. Eleven categories in three groups: General, Servers, About &
-// Updates; Providers & Models, Agents, Commands, Skills, Permissions, MCP;
-// Workspaces and Config. Agents and Commands edit the user's definition
-// files; Skills is read-only. The data pages fetch once per server or
-// workspace and repaint when the workers land.
+// returns. Nine categories in three groups: General, Servers, About &
+// Updates; Providers & Models, Agents, Commands, Skills, MCP; and Projects.
+// Agents and Commands edit the user's definition files; Skills is read-only.
+// The data pages fetch once per server or workspace and repaint when the
+// workers land.
 
 // settingsGroups is the Settings page's nav, three titled groups the way the
 // reference's settingsPageConfig stacks basics, agentCapabilities and
@@ -255,6 +250,12 @@ func (d *Desktop) settingsPage(c *ui.Context) {
 							d.mcpFormPage(c)
 							return
 						}
+						if category == "workspaces" && d.workspaceFormOpen {
+							// The add and relocate forms are the same kind of
+							// page: the folder picker replaces the listing.
+							d.workspaceFolderPage(c)
+							return
+						}
 						ui.Column(c).FillWidth().Gap(clientui.SettingsTitleToIntro).Children(func() {
 							clientui.SettingsTitle(c, msg(c, settingsCategoryKey(category), nil))
 							// The MCP page carries no intro line, as the
@@ -277,10 +278,6 @@ func (d *Desktop) settingsPage(c *ui.Context) {
 								d.commandsSettings(c)
 							case "skills":
 								d.skillsSettings(c)
-							case "permissions":
-								d.permissionsSettings(c)
-							case "config":
-								d.configSettings(c)
 							case "mcp":
 								d.mcpSettings(c)
 							case "about":
@@ -391,23 +388,10 @@ func (d *Desktop) refetchSettingsPage(nav int) {
 		d.commandTried = nil
 		d.commandErr = ""
 		d.mu.Unlock()
-	case "config":
-		d.mu.Lock()
-		d.configTried = nil
-		d.mu.Unlock()
-	case "about":
-		d.mu.Lock()
-		d.configTried = nil
-		d.configErr = ""
-		d.mu.Unlock()
 	case "skills":
 		d.mu.Lock()
 		d.skillTried = nil
 		d.skillErr = ""
-		d.mu.Unlock()
-	case "permissions":
-		d.mu.Lock()
-		d.rulesTried = nil
 		d.mu.Unlock()
 	case "mcp":
 		d.mu.Lock()
@@ -524,441 +508,9 @@ func (d *Desktop) generalSettings(c *ui.Context) {
 	})
 }
 
-// configSettings is the Config page's blocks: the redacted resolution's
-// diagnostics and sources, and the narrow global allowlist. Every editable
-// field saves itself — Enter or leaving the field patches the value, the
-// reference's two commit gestures; the page carries no Apply button.
-func (d *Desktop) configSettings(c *ui.Context) {
-	server, _, ok := d.activeServer()
-	if !ok {
-		settingsNote(c, "settings.servers.none", nil)
-		return
-	}
-	d.mu.Lock()
-	err := d.configErr
-	note := d.configNote
-	doc := d.configDoc
-	d.mu.Unlock()
-	// A fixed-height status slot: the commit result arrives off-thread,
-	// and inserting or clearing its line must never push the fields below
-	// it up or down while the user is clicking another control.
-	ui.Column(c).Height(c.Theme().Space(7)).FillWidth().Children(func() {
-		if err != "" {
-			settingsError(c, err)
-		} else if note != "" {
-			settingsSuccess(c, note)
-		}
-	})
-	d.mu.Lock()
-	tried := d.configTried[server.ID()]
-	d.mu.Unlock()
-	if !tried {
-		d.refreshConfig(server)
-	}
-	if doc == nil {
-		ui.Text(c, "…").TextColor(c.Theme().TextMuted)
-		return
-	}
-	if revision := server.ConfigRevision(); revision != "" && revision != doc.revision && d.settingsFocus == "" {
-		// An external config change — another client's edit — refetches the
-		// open page; this client's own patches refetch through their action
-		// paths, and a focused field keeps its draft.
-		d.refreshConfig(server)
-	}
-	d.mu.Lock()
-	reset := d.configReset
-	d.configReset = false
-	d.mu.Unlock()
-	if reset {
-		d.resetConfigForm()
-	}
-
-	clientui.SettingsCard(c, func() {
-		clientui.SettingsRow(c, msg(c, "settings.config.revision", nil),
-			clientui.SettingsRowOptions{Control: func() { settingsValueText(c, doc.revision) }})
-		clientui.SettingsRow(c, msg(c, "settings.config.scope", nil),
-			clientui.SettingsRowOptions{TopDivider: true, Control: func() { settingsValueText(c, doc.scope) }})
-		clientui.SettingsRow(c, msg(c, "settings.config.sourcesLabel", nil),
-			clientui.SettingsRowOptions{TopDivider: true, Control: func() { settingsValueText(c, itoa(doc.sources)) }})
-	})
-
-	if len(doc.diagnostics) == 0 {
-		clientui.SettingsCard(c, func() {
-			clientui.SettingsRow(c, msg(c, "settings.config.diagnostics", nil), clientui.SettingsRowOptions{
-				Description: msg(c, "settings.config.diagnosticsNone", nil),
-			})
-		})
-	} else {
-		clientui.SettingsCard(c, func() {
-			clientui.SettingsRow(c, msg(c, "settings.config.diagnostics", nil), clientui.SettingsRowOptions{
-				Detail: func() {
-					t := c.Theme()
-					ui.Column(c).FillWidth().Gap(clientui.Space8).Children(func() {
-						for i, diagnostic := range doc.diagnostics {
-							i, diagnostic := i, diagnostic
-							ui.Row(c.Key("diag-" + itoa(i))).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-								ui.Text(c, diagnostic.severity).FontSize(12).TextColor(diagnosticColor(t, diagnostic.severity))
-								ui.Text(c, diagnostic.code).FontSize(12)
-								ui.Text(c, diagnostic.message).FontSize(12).TextColor(t.TextMuted)
-							})
-						}
-					})
-				},
-			})
-		})
-	}
-
-	clientui.SettingsCard(c, func() {
-		modelRow := clientui.SettingsRow(c, msg(c, "settings.config.model", nil), clientui.SettingsRowOptions{
-			Description: msg(c, "settings.config.allowlist", nil),
-			Highlight:   d.jumpActive("config.model"),
-			Control: func() {
-				input := ui.TextInput(c.Key("cfg-model"), &d.configForm.model).
-					Label(msg(c, "settings.config.model", nil)).Placeholder(doc.model).FillWidth()
-				lost := d.settingsFieldLostFocus("cfg-model", input.Focused())
-				if input.Submitted() || lost {
-					d.patchConfigField(server, configKeyModel, doc, func(text string) clientkit.ConfigPatchValues {
-						return clientkit.ConfigPatchValues{Model: &text}
-					}, strings.TrimSpace(d.configForm.model), doc.model)
-				}
-			},
-		})
-		d.jumpScroll(modelRow, "config.model")
-		agentRow := clientui.SettingsRow(c, msg(c, "settings.config.defaultAgent", nil), clientui.SettingsRowOptions{
-			TopDivider: true,
-			Highlight:  d.jumpActive("config.defaultAgent"),
-			Control: func() {
-				input := ui.TextInput(c.Key("cfg-agent"), &d.configForm.defaultAgent).
-					Label(msg(c, "settings.config.defaultAgent", nil)).Placeholder(doc.defaultAgent).FillWidth()
-				lost := d.settingsFieldLostFocus("cfg-agent", input.Focused())
-				if input.Submitted() || lost {
-					d.patchConfigField(server, configKeyDefaultAgent, doc, func(text string) clientkit.ConfigPatchValues {
-						return clientkit.ConfigPatchValues{DefaultAgent: &text}
-					}, strings.TrimSpace(d.configForm.defaultAgent), doc.defaultAgent)
-				}
-			},
-		})
-		d.jumpScroll(agentRow, "config.defaultAgent")
-		channelRow := clientui.SettingsRow(c, msg(c, "settings.config.updateChannel", nil), clientui.SettingsRowOptions{
-			TopDivider:   true,
-			ControlWidth: clientui.SettingsRowControlWide,
-			Highlight:    d.jumpActive("config.channel"),
-			Control: func() {
-				channelItems := []clientui.SettingsSelectItem{
-					{Value: "stable", Label: msg(c, "settings.config.channelStable", nil)},
-					{Value: "beta", Label: msg(c, "settings.config.channelBeta", nil)},
-				}
-				clientui.SettingsSelect(c, "cfg-channel", &d.settingsChannelSelectOpen,
-					clientui.SettingsSelectWidth, d.configForm.channel, channelItems, func(choice string) {
-						d.configForm.channel = choice
-						if doc != nil && choice != doc.channel {
-							d.patchConfigValues(server, clientkit.ConfigPatchValues{UpdateChannel: &choice})
-						}
-					})
-			},
-		})
-		d.jumpScroll(channelRow, "config.channel")
-		defaultTimeoutRow := clientui.SettingsRow(c, msg(c, "settings.config.defaultTimeout", nil), clientui.SettingsRowOptions{
-			TopDivider:  true,
-			Description: msg(c, "settings.config.shellTimeouts", nil),
-			Highlight:   d.jumpActive("config.defaultTimeout"),
-			Control: func() {
-				input := ui.TextInput(c.Key("cfg-timeout-default"), &d.configForm.defaultTimeoutMs).
-					Label(msg(c, "settings.config.defaultTimeout", nil)).FillWidth()
-				lost := d.settingsFieldLostFocus("cfg-timeout-default", input.Focused())
-				if input.Submitted() || lost {
-					d.patchConfigTimeout(server, doc, true, d.configForm.defaultTimeoutMs, doc.defaultTimeoutMs)
-				}
-			},
-		})
-		d.jumpScroll(defaultTimeoutRow, "config.defaultTimeout")
-		maxTimeoutRow := clientui.SettingsRow(c, msg(c, "settings.config.maxTimeout", nil), clientui.SettingsRowOptions{
-			TopDivider: true,
-			Highlight:  d.jumpActive("config.maxTimeout"),
-			Control: func() {
-				input := ui.TextInput(c.Key("cfg-timeout-max"), &d.configForm.maxTimeoutMs).
-					Label(msg(c, "settings.config.maxTimeout", nil)).FillWidth()
-				lost := d.settingsFieldLostFocus("cfg-timeout-max", input.Focused())
-				if input.Submitted() || lost {
-					d.patchConfigTimeout(server, doc, false, d.configForm.maxTimeoutMs, doc.maxTimeoutMs)
-				}
-			},
-		})
-		d.jumpScroll(maxTimeoutRow, "config.maxTimeout")
-	})
-}
-
-const (
-	configKeyModel        = "model"
-	configKeyDefaultAgent = "defaultAgent"
-	configKeyDefTimeoutMs = "defaultTimeoutMs"
-	configKeyMaxTimeoutMs = "maxTimeoutMs"
-)
-
-// configForm are the Config page's editable fields, owned by the UI thread.
-// The zero form starts with the resolution's own values as placeholders.
-type configForm struct {
-	model            string
-	defaultAgent     string
-	channel          string
-	defaultTimeoutMs string
-	maxTimeoutMs     string
-}
-
-// configDiagnosticRow is one diagnostic for the Config page.
-type configDiagnosticRow struct {
-	severity, code, message string
-}
-
-// configViewState is the fetched redacted resolution the Config page shows.
-type configViewState struct {
-	serverID            string
-	revision, scope     string
-	model, defaultAgent string
-	channel             string
-	defaultTimeoutMs    int64
-	maxTimeoutMs        int64
-	sources             int
-	diagnostics         []configDiagnosticRow
-}
-
-// diagnosticColor maps a severity to its color.
-func diagnosticColor(t *ui.Theme, severity string) ui.Color {
-	switch severity {
-	case "error":
-		return t.Danger
-	case "warning":
-		return t.Warning
-	}
-	return t.TextMuted
-}
-
-// refreshConfig fetches the redacted resolution once per server. The tried
-// mark goes on before the fetch leaves, so a repaint during the fetch does
-// not start a second one; the view rebuilds the form from the answer on the
-// UI thread.
-func (d *Desktop) refreshConfig(server *clientcore.ServerCore) {
-	serverID := server.ID()
-	d.mu.Lock()
-	if d.configTried == nil {
-		d.configTried = map[string]bool{}
-	}
-	d.configTried[serverID] = true
-	d.configFetchSeq++
-	seq := d.configFetchSeq
-	pendingSnapshot := make(map[string]string, len(d.configPending))
-	for key, value := range d.configPending {
-		pendingSnapshot[key] = value
-	}
-	d.mu.Unlock()
-	go func() {
-		revision, err := server.Connection().Config(context.Background())
-		d.onMain(func() {
-			d.mu.Lock()
-			// Never apply an older response over one already applied (two
-			// overlapping refetches can finish out of order and roll the
-			// form back); a lone late answer after leaving the page still
-			// lands, as before.
-			if seq < d.configAppliedSeq {
-				d.mu.Unlock()
-				return
-			}
-			d.configAppliedSeq = seq
-			if err != nil {
-				d.configErr = err.Error()
-				// Leaving the config page resets the marks; the late answer
-				// rebuilds the map instead of writing into the nil one.
-				if d.configTried == nil {
-					d.configTried = map[string]bool{}
-				}
-				d.configTried[serverID] = false
-				d.clearConfigPendingLocked(pendingSnapshot)
-
-				d.mu.Unlock()
-				return
-			}
-			d.configErr = ""
-			// The view is built from the revision's fields alone; the page
-			// never names the wire type.
-			view := &configViewState{
-				serverID: serverID,
-				revision: revision.Revision,
-				scope:    string(revision.Scope),
-				sources:  len(revision.Sources),
-			}
-			for _, diagnostic := range revision.Diagnostics {
-				view.diagnostics = append(view.diagnostics, configDiagnosticRow{
-					severity: string(diagnostic.Severity),
-					code:     diagnostic.Code,
-					message:  diagnostic.Message,
-				})
-			}
-			for key, into := range map[string]*string{
-				configKeyModel:        &view.model,
-				configKeyDefaultAgent: &view.defaultAgent,
-				"updateChannel":       &view.channel,
-			} {
-				if raw, ok := revision.Values[key]; ok {
-					_ = json.Unmarshal(raw, into)
-				}
-			}
-			if raw, ok := revision.Values["shell"]; ok {
-				var shell any
-				if err := json.Unmarshal(raw, &shell); err == nil {
-					view.defaultTimeoutMs, view.maxTimeoutMs = shellTimeouts(shell)
-				}
-			}
-			d.configDoc = view
-			d.configReset = true
-			// Writes captured when this GET left are reflected in (or
-			// superseded by) the fresh resolution; drop their dedupe marks.
-			// A write made after this GET started carries a different
-			// pending value or is cleared on its own later refetch.
-			d.clearConfigPendingLocked(pendingSnapshot)
-
-			d.mu.Unlock()
-		})
-	}()
-}
-
-// resetConfigForm rebinds the Config page's form from the fetched
-// resolution. It runs on the UI thread only: the worker that fetched the
-// resolution leaves configReset set, and the view applies it before the
-// fields bind.
-func (d *Desktop) resetConfigForm() {
-	d.mu.Lock()
-	doc := d.configDoc
-	d.mu.Unlock()
-	if doc == nil {
-		return
-	}
-	form := configForm{
-		model:            doc.model,
-		defaultAgent:     doc.defaultAgent,
-		channel:          "stable",
-		defaultTimeoutMs: strconv.FormatInt(doc.defaultTimeoutMs, 10),
-		maxTimeoutMs:     strconv.FormatInt(doc.maxTimeoutMs, 10),
-	}
-	if doc.channel != "" {
-		form.channel = doc.channel
-	}
-	d.configForm = form
-}
-
-// shellTimeouts reads the shell timeout values out of a decoded shell
-// object.
-func shellTimeouts(shell any) (defaultMs, maxMs int64) {
-	object, ok := shell.(map[string]any)
-	if !ok {
-		return 0, 0
-	}
-	if value, ok := object["defaultTimeoutMs"].(float64); ok {
-		defaultMs = int64(value)
-	}
-	if value, ok := object["maxTimeoutMs"].(float64); ok {
-		maxMs = int64(value)
-	}
-	return defaultMs, maxMs
-}
-
-// patchConfigValues patches the global allowlist off-thread; the result
-// lands under the shell's lock as the page's note or error.
-func (d *Desktop) patchConfigValues(server *clientcore.ServerCore, values clientkit.ConfigPatchValues) {
-	d.patchConfigValuesKey(server, "", values)
-}
-
-// patchConfigValuesKey is patchConfigValues for one tracked field key:
-// failures release its pending marker so the next commit can retry, while
-// successes keep the marker until a fresh config GET clears it — so an
-// Enter commit followed immediately by the focus loss Enter causes cannot
-// send a second identical PATCH against a stale doc baseline.
-func (d *Desktop) patchConfigValuesKey(server *clientcore.ServerCore, key string, values clientkit.ConfigPatchValues) {
-	go func() {
-		_, err := server.Connection().PatchConfigValues(context.Background(), values)
-		d.onMain(func() {
-			d.mu.Lock()
-			if err != nil {
-				d.configErr = err.Error()
-				d.configNote = ""
-				if key != "" && d.configPending != nil {
-					delete(d.configPending, key)
-				}
-			} else {
-				d.configErr = ""
-				d.configNote = msgNow("settings.config.applied", nil)
-				delete(d.configTried, server.ID())
-			}
-			d.mu.Unlock()
-			if err == nil {
-				d.refreshConfigValues()
-			}
-		})
-	}()
-}
-
-// claimConfigPending records an in-flight field value, returning false
-// when that exact value is already awaiting confirmation.
-func (d *Desktop) claimConfigPending(key, value string) bool {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.configPending[key] == value {
-		return false
-	}
-	if d.configPending == nil {
-		d.configPending = map[string]string{}
-	}
-	d.configPending[key] = value
-	return true
-}
-
-// clearConfigPendingLocked drops the snapshot's pending marks once a
-// matching fresh resolution has arrived. The caller holds d.mu.
-func (d *Desktop) clearConfigPendingLocked(snapshot map[string]string) {
-	for key, value := range snapshot {
-		if d.configPending[key] == value {
-			delete(d.configPending, key)
-		}
-	}
-}
-
-// patchConfigField patches one allowlist text value when the field commits:
-// a changed, non-empty value not already awaiting confirmation.
-func (d *Desktop) patchConfigField(server *clientcore.ServerCore, key string, doc *configViewState,
-	values func(string) clientkit.ConfigPatchValues, text, current string) {
-	if text == "" || text == current || doc == nil || !d.claimConfigPending(key, text) {
-		return
-	}
-	d.patchConfigValuesKey(server, key, values(text))
-}
-
-// patchConfigTimeout patches one shell timeout when its field commits; a
-// value that does not parse or is already being committed never leaves twice.
-func (d *Desktop) patchConfigTimeout(server *clientcore.ServerCore, doc *configViewState, defaultOne bool, text string, current int64) {
-	if doc == nil {
-		return
-	}
-	value, err := strconv.ParseInt(strings.TrimSpace(text), 10, 64)
-	if err != nil || value == current {
-		return
-	}
-	key := configKeyDefTimeoutMs
-	values := clientkit.ConfigPatchValues{}
-	if defaultOne {
-		values.DefaultTimeoutMs = &value
-	} else {
-		key = configKeyMaxTimeoutMs
-		values.MaxTimeoutMs = &value
-	}
-	if !d.claimConfigPending(key, strconv.FormatInt(value, 10)) {
-		return
-	}
-	d.patchConfigValuesKey(server, key, values)
-}
-
-// aboutSettings is the About & Updates page's blocks: the versions this
-// build carries, and the release channel the global config resolves. The
-// channel is read-only here; editing lives in one place on the Config page,
-// reached through the jump button (search jumps straight there too).
+// aboutSettings is the About & Updates page's block: the versions this build
+// carries and the ones the attached server reports. The page carries no
+// editable setting — nothing in the product reads a release channel.
 func (d *Desktop) aboutSettings(c *ui.Context) {
 	clientui.SettingsCard(c, func() {
 		versionRow := clientui.SettingsRow(c, msg(c, "settings.about.versionLabel", nil),
@@ -974,66 +526,5 @@ func (d *Desktop) aboutSettings(c *ui.Context) {
 			clientui.SettingsRow(c, msg(c, "settings.about.protocolLabel", nil), clientui.SettingsRowOptions{
 				TopDivider: true, Control: func() { settingsValueText(c, meta.ProtocolVersion) }})
 		}
-	})
-
-	server, _, serverOK := d.activeServer()
-	serverID := ""
-	if serverOK {
-		serverID = server.ID()
-	}
-	d.mu.Lock()
-	tried := d.configTried[serverID]
-	configErr := d.configErr
-	doc := d.configDoc
-	d.mu.Unlock()
-	// Fetch once per visit while there is no error on screen: on failure the
-	// error block's Retry (or leaving and returning) starts the next fetch,
-	// never a loop under the frame.
-	if serverOK && !tried && configErr == "" {
-		d.refreshConfig(server)
-	}
-
-	channelLabel := "…"
-	if configErr != "" {
-		channelLabel = "—"
-	}
-	if doc != nil && doc.serverID == serverID && doc.channel != "" {
-		switch doc.channel {
-		case "stable":
-			channelLabel = msg(c, "settings.config.channelStable", nil)
-		case "beta":
-			channelLabel = msg(c, "settings.config.channelBeta", nil)
-		default:
-			channelLabel = doc.channel
-		}
-	}
-
-	rows := clientui.SettingsRowOptions{
-		Description:  msg(c, "settings.about.updates", nil),
-		ControlWidth: clientui.SettingsRowControlWide,
-		Control: func() {
-			settingsValueText(c, channelLabel)
-			if ui.Button(c.Key("about-change-channel"), msg(c, "settings.about.changeChannel", nil)).Clicked() {
-				d.startJump("config", "config.channel")
-			}
-		},
-	}
-	if configErr != "" {
-		rows.Detail = func() {
-			ui.Row(c).FillWidth().Gap(clientui.Space8).AlignItems(ui.Center).Children(func() {
-				ui.Column(c).Grow(1).Children(func() { settingsError(c, configErr) })
-				if serverOK {
-					if ui.Button(c.Key("about-channel-retry"), msg(c, "settings.providers.retry", nil)).Clicked() {
-						d.mu.Lock()
-						d.configErr = ""
-						d.mu.Unlock()
-						d.refreshConfig(server)
-					}
-				}
-			})
-		}
-	}
-	clientui.SettingsCard(c, func() {
-		clientui.SettingsRow(c, msg(c, "settings.about.channel", nil), rows)
 	})
 }

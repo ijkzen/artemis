@@ -243,6 +243,7 @@ func (d *Desktop) agentsSettings(c *ui.Context) {
 		}
 		d.jumpScroll(newAgent, "agents.new")
 	})
+	d.agentDefaultsCard(c, workspace)
 	if len(groups.primary) > 0 {
 		d.agentGroupCard(c, msg(c, "settings.agents.groupPrimary", nil),
 			msg(c, "settings.agents.groupPrimaryHint", nil), clientui.AgentGroupPrimary, groups.primary)
@@ -259,6 +260,160 @@ func (d *Desktop) agentsSettings(c *ui.Context) {
 	if !tried {
 		d.refreshAgents(server, workspace)
 	}
+}
+
+// agentDefaultsCard is the page's defaults card, above the usage groups: the
+// agent a new session runs and the model a turn falls back to. Both are the
+// server's global config, written the moment a choice lands — the controls
+// show the choice at once, and a refused write comes back as the card's
+// error and resyncs them.
+func (d *Desktop) agentDefaultsCard(c *ui.Context, workspace string) {
+	t := c.Theme()
+	server, _, ok := d.activeServer()
+	if !ok {
+		return
+	}
+	d.mu.Lock()
+	err := d.configDefaultErr
+	note := d.configDefaultNote
+	shown, fetching := d.configDefaultsRevision, d.configDefaultsFetching
+	d.mu.Unlock()
+	// An external config change — another client's edit — refetches the
+	// open card: the feed's revision moves past the one the shown values
+	// were read at. This client's own patches refetch through their action
+	// path.
+	if revision := server.ConfigRevision(); revision != "" && revision != shown && !fetching {
+		d.refreshConfigValues()
+	}
+	ui.Text(c, msg(c, "settings.agents.defaultsTitle", nil)).Bold().FontSize(12).TextColor(t.TextMuted)
+	clientui.SettingsCard(c, func() {
+		agentRow := clientui.SettingsRow(c, msg(c, "settings.agents.defaultAgent", nil), clientui.SettingsRowOptions{
+			Description: msg(c, "settings.agents.defaultAgentHint", nil),
+			Highlight:   d.jumpActive("agents.defaultAgent"),
+			Control: func() {
+				ref := d.agentMenuRef("agents-default-agent")
+				// The select names the agent a new session will run, as the
+				// composer's picker does: the config's default, else Build.
+				current := clientui.ResolveAgentSelection("", d.configDefaultAgent)
+				items := d.defaultAgentItems(workspace, current)
+				clientui.SettingsSelectLabeled(c, clientui.SettingsSelectOptions{
+					Key: "agents-default-agent", Open: &ref.v, Width: clientui.SettingsSelectWidth,
+					Value: current, Items: items,
+					TriggerLabel: msg(c, "settings.agents.defaultAgentOption", map[string]any{
+						"value": selectItemLabel(items, current),
+					}),
+					OnPick: func(choice string) {
+						d.configDefaultAgent = choice
+						d.patchConfigDefaults(server, clientkit.ConfigPatchValues{DefaultAgent: &choice})
+					},
+				})
+			},
+		})
+		d.jumpScroll(agentRow, "agents.defaultAgent")
+		modelRow := clientui.SettingsRow(c, msg(c, "settings.agents.defaultModel", nil), clientui.SettingsRowOptions{
+			TopDivider:  true,
+			Description: msg(c, "settings.agents.defaultModelHint", nil),
+			Highlight:   d.jumpActive("agents.defaultModel"),
+			Control: func() {
+				d.desktopAgentModelPicker(c, settingsModelPickerSpec{
+					key:        "agents-default-model-picker",
+					stateKey:   "default",
+					clearLabel: msg(c, "settings.agents.defaultModelAuto", nil),
+					triggerKey: "settings.agents.defaultModelPicker",
+					panelKey:   "settings.agents.defaultModelPanel",
+				},
+					func() (string, string) {
+						base, variant := "", ""
+						if d.configDefaultModel != "" {
+							base, variant = clientcore.SplitModelReference(d.configDefaultModel)
+						}
+						return base, variant
+					},
+					func(model, thought string) {
+						reference := ""
+						if model != "" {
+							reference = clientui.PairModelReference(model, thought)
+						}
+						d.configDefaultModel = reference
+						d.patchConfigDefaults(server, clientkit.ConfigPatchValues{Model: &reference})
+					})
+			},
+		})
+		d.jumpScroll(modelRow, "agents.defaultModel")
+	})
+	// A fixed-height status slot: the write's result arrives off-thread, and
+	// its line must never move the controls under the pointer.
+	ui.Column(c).Height(t.Space(7)).FillWidth().Children(func() {
+		if err != "" {
+			settingsError(c, err)
+		} else if note != "" {
+			settingsSuccess(c, note)
+		}
+	})
+}
+
+// defaultAgentItems lists the agents a new session may start on: the enabled
+// primary profiles, never filtered by the page's search. A configured default
+// missing from that set — a disabled or unknown profile — stays listed by its
+// ID so the select never shows a value it cannot re-choose.
+func (d *Desktop) defaultAgentItems(workspace, current string) []clientui.SettingsSelectItem {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	items := make([]clientui.SettingsSelectItem, 0, 4)
+	listed := map[string]bool{}
+	for _, agent := range d.agentList[workspace] {
+		if !agent.enabled || !clientui.AgentInGroup(agent.mode, clientui.AgentGroupPrimary) {
+			continue
+		}
+		listed[agent.id] = true
+		items = append(items, clientui.SettingsSelectItem{Value: agent.id, Label: agent.name})
+	}
+	if current != "" && !listed[current] {
+		items = append(items, clientui.SettingsSelectItem{Value: current, Label: current})
+	}
+	return items
+}
+
+// selectItemLabel is the value's label among the items, the value itself
+// when no item carries it — the select's own rule.
+func selectItemLabel(items []clientui.SettingsSelectItem, value string) string {
+	for _, item := range items {
+		if item.Value == value {
+			if item.Label != "" {
+				return item.Label
+			}
+			return item.Value
+		}
+	}
+	return value
+}
+
+// patchConfigDefaults writes one session default to the server's global
+// config off-thread. The write counts as issued until it returns, which is
+// what keeps a config read that left in between from applying. The outcome
+// lands under the shell's lock as the card's note or error, and either way
+// refetches the values the composer and the card read — a read that now
+// postdates the write — so a refused write rolls the controls back.
+func (d *Desktop) patchConfigDefaults(server *clientcore.ServerCore, values clientkit.ConfigPatchValues) {
+	d.mu.Lock()
+	d.configDefaultErr = ""
+	d.configDefaultNote = ""
+	d.configDefaultWrites++
+	d.mu.Unlock()
+	go func() {
+		_, err := server.Connection().PatchConfigValues(context.Background(), values)
+		d.onMain(func() {
+			d.mu.Lock()
+			d.configDefaultSettled++
+			if err != nil {
+				d.configDefaultErr = err.Error()
+			} else {
+				d.configDefaultNote = msgNow("settings.agents.defaultsApplied", nil)
+			}
+			d.mu.Unlock()
+			d.refreshConfigValues()
+		})
+	}()
 }
 
 // agentGroupCard renders one usage group's titled card with its usage hint.
@@ -546,7 +701,9 @@ func (d *Desktop) agentFormPage(c *ui.Context) {
 				// The form edits one local draft pair; Save still owns the
 				// network write. Choosing a model resets its level to default
 				// and choosing inherit clears both in the same Apply.
-				d.desktopAgentModelPicker(c, "agent-form-model-picker", "form", "", "",
+				d.desktopAgentModelPicker(c, settingsModelPickerSpec{
+					key: "agent-form-model-picker", stateKey: "form",
+				},
 					func() (string, string) { return d.agentForm.model, d.agentForm.thoughtLevel },
 					func(model, thought string) {
 						d.agentForm.model, d.agentForm.thoughtLevel = model, thought
@@ -644,8 +801,11 @@ func (d *Desktop) agentModelPicker(key string) *agentModelPickerUI {
 // groupID keeps picker identity distinct when a `mode: all` agent appears in
 // both usage groups.
 func (d *Desktop) agentOverridePicker(c *ui.Context, workspace string, agent agentView, groupID, groupTitle string) {
-	d.desktopAgentModelPicker(c, "agents-model-"+groupID+"-"+agent.id,
-		"row:"+workspace+"/"+groupID+"/"+agent.id, agent.name, groupTitle,
+	d.desktopAgentModelPicker(c, settingsModelPickerSpec{
+		key:       "agents-model-" + groupID + "-" + agent.id,
+		stateKey:  "row:" + workspace + "/" + groupID + "/" + agent.id,
+		agentName: agent.name, groupTitle: groupTitle,
+	},
 		func() (string, string) {
 			// Read the live list entry so optimistic updates and a refetch in
 			// the same build feed the chip and check mark.
@@ -663,19 +823,46 @@ func (d *Desktop) agentOverridePicker(c *ui.Context, workspace string, agent age
 		})
 }
 
+// settingsModelPickerSpec names one settings model picker: its element and
+// state keys, the copy that keeps its rows' names apart, and its clear row.
+type settingsModelPickerSpec struct {
+	key      string
+	stateKey string
+	// agentName and groupTitle scope a row trigger's accessible label to its
+	// profile and group, so two inherit-default rows never share a name; a
+	// form or page control leaves both empty.
+	agentName, groupTitle string
+	// clearLabel names the row that empties the pair; empty uses the agent
+	// rows' "inherit default".
+	clearLabel string
+	// triggerKey formats the trigger's accessible label with {model} and
+	// panelKey names the popup; empty uses the agent picker's copy.
+	triggerKey, panelKey string
+}
+
 // desktopAgentModelPicker builds the shared composer-shaped trigger and popover
 // for a settings control: model and thought level travel as one reference
-// (`provider/model#variant`, or "" for inherit). pair supplies the live
-// `(model, thoughtLevel)` pair and commit stores one chosen pair. A non-empty
-// agentName scopes the row trigger's accessible label to its profile and group
-// so two inherit-default rows never share a name; form controls pass "".
-func (d *Desktop) desktopAgentModelPicker(c *ui.Context, key, stateKey, agentName, groupTitle string, pair func() (string, string), commit func(model, thought string)) {
-	picker := d.agentModelPicker(stateKey)
+// (`provider/model#variant`, or "" for the clear row). pair supplies the live
+// `(model, thoughtLevel)` pair and commit stores one chosen pair.
+func (d *Desktop) desktopAgentModelPicker(c *ui.Context, spec settingsModelPickerSpec, pair func() (string, string), commit func(model, thought string)) {
+	clearLabel := spec.clearLabel
+	if clearLabel == "" {
+		clearLabel = msg(c, "settings.agents.modelInherit", nil)
+	}
+	panelKey := spec.panelKey
+	if panelKey == "" {
+		panelKey = "settings.agents.modelPanel"
+	}
+	triggerKey := spec.triggerKey
+	if triggerKey == "" {
+		triggerKey = "settings.agents.modelPicker"
+	}
+	picker := d.agentModelPicker(spec.stateKey)
 	// Hold the frame's own pair in locals so a model pick and a slider stop
 	// in the same popup stay in lockstep before the next frame reads list state.
 	curModel, curThought := pair()
 	clientui.DesktopModelPicker(c, clientui.DesktopModelPickerOptions{
-		Key:   key,
+		Key:   spec.key,
 		State: &picker.state,
 		Open:  &picker.open,
 		Models: func() []clientui.ModelOption {
@@ -691,14 +878,14 @@ func (d *Desktop) desktopAgentModelPicker(c *ui.Context, key, stateKey, agentNam
 			commit(base, variant)
 		},
 		ProviderTitle: d.providerTitle,
-		EmptyLabel:    msg(c, "settings.agents.modelInherit", nil),
-		PanelLabel:    msg(c, "settings.agents.modelPanel", nil),
-		InheritLabel:  msg(c, "settings.agents.modelInherit", nil),
+		EmptyLabel:    clearLabel,
+		PanelLabel:    msg(c, panelKey, nil),
+		InheritLabel:  clearLabel,
 		TriggerLabel: func(label string) string {
-			if agentName != "" {
-				return msg(c, "settings.agents.rowModelPicker", map[string]any{"agent": agentName, "group": groupTitle, "model": label})
+			if spec.agentName != "" {
+				return msg(c, "settings.agents.rowModelPicker", map[string]any{"agent": spec.agentName, "group": spec.groupTitle, "model": label})
 			}
-			return msg(c, "settings.agents.modelPicker", map[string]any{"model": label})
+			return msg(c, triggerKey, map[string]any{"model": label})
 		},
 	})
 }

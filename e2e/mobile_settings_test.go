@@ -18,8 +18,8 @@ func TestMobileSettingsCategoriesPushPop(t *testing.T) {
 	mf := startMobile(t, mobileOptions{})
 	categories := []string{
 		"general", "servers", "about",
-		"providers", "agents", "commands", "skills", "permissions", "mcp",
-		"workspaces", "config",
+		"providers", "agents", "commands", "skills", "mcp",
+		"workspaces",
 	}
 	mf.selectBottomTab("Settings")
 	mf.waitTree(10*time.Second, "the settings category list", func(s *treeSnapshot) bool {
@@ -97,6 +97,56 @@ func TestMobileSettingsAboutShowsVersions(t *testing.T) {
 		return s.hasText("Version") && s.hasText(version.Version) &&
 			s.hasText("Server") && s.hasText("Protocol")
 	})
+}
+
+// TestMobileProjectsAddPagePicksAFolder protects the Projects page's add flow
+// on the phone: the listing's + pushes the add page, whose folder comes from
+// the server's list alone — no path field — and a completed add pops back to
+// the listing with the new project's row and its toast.
+func TestMobileProjectsAddPagePicksAFolder(t *testing.T) {
+	t.Parallel()
+
+	mf := startMobile(t, mobileOptions{})
+	// A folder on disk, not yet a project, under the daemon's home where the
+	// add page's list starts.
+	extra := mf.primary.home + "/settings-added"
+	if err := writeFiles(extra, map[string]string{"NOTES.md": "# added\n"}); err != nil {
+		t.Fatal(err)
+	}
+	extra = evalSymlinks(t, extra)
+
+	mf.openSettingsCategory("workspaces")
+	mf.waitTree(10*time.Second, "the Projects listing", func(s *treeSnapshot) bool {
+		return s.byKey("workspaces-add") != nil
+	})
+	if tree := mf.client.tree(mf.winID); tree.byRolePrefix("textField", "Folder path") != nil ||
+		tree.hasText("settings-added") {
+		t.Errorf("the Projects listing carries a folder form or the unadded folder\n%s", tree.summarize(80))
+	}
+
+	// + pushes the add page: the server's folder list and no path field.
+	mf.press("workspaces-add")
+	mf.waitTree(10*time.Second, "the add page listing the folder", func(s *treeSnapshot) bool {
+		return s.byKey("workspace-add-submit") != nil && s.byKey("mobile-dir-pick-"+extra) != nil
+	})
+	if tree := mf.client.tree(mf.winID); tree.byRolePrefix("textField", "Folder path") != nil {
+		t.Errorf("the add page still takes a folder path as typed text\n%s", tree.summarize(80))
+	}
+
+	// Tapping the folder's row makes it the choice and arms the primary
+	// action; the add pops back to the listing, which carries the project.
+	pickMobileFolder(mf, "mobile-dir-pick-"+extra, extra)
+	mf.press("workspace-add-submit")
+	mf.waitTree(15*time.Second, "back on the listing with the added project", func(s *treeSnapshot) bool {
+		return s.byKey("workspace-add-submit") == nil && s.byKey("workspaces-add") != nil &&
+			s.hasText("settings-added") && s.hasText(extra)
+	})
+	if !mf.waitTreeOk(3*time.Second, func(s *treeSnapshot) bool {
+		return s.hasText("Project added")
+	}) {
+		t.Errorf("the completed add did not report itself\n%s", mf.client.tree(mf.winID).summarize(80))
+	}
+	mf.waitServerWorkspaceRoot("settings-added", extra)
 }
 
 // TestMobileMCPCreateEditAndDelete creates an MCP server through the touch

@@ -106,9 +106,22 @@ func TestAuditMobileScreenInvariantsOnEveryFixture(t *testing.T) {
 			h := newMobileHarness(t)
 			openAuditSettings(t, h)
 			h.m.settingsSearchOpen = true
-			h.m.settingsSearchQuery = "timeout"
+			h.m.settingsSearchQuery = "model"
 			auditSettle(h.tt, auditMotionPrefs)
 			return h.tt
+		}},
+		{name: "add-project-page", w: 390, h: 844, open: func(t *testing.T) *ui.Tester {
+			h := newMobileHarness(t)
+			h.fake.setRoute("GET", "/api/v1/server/directories", 200, mobileServerHomeListing)
+			tt := openSettingsList(t, h)
+			if err := tt.Click("Projects"); err != nil {
+				t.Fatalf("open Projects: %v", err)
+			}
+			settleMobileRoute(tt)
+			tapTouchControl(t, tt, "Add project")
+			waitMobileText(t, tt, "project-beta")
+			auditSettle(tt, auditMotionPrefs)
+			return tt
 		}},
 		{name: "settings-general", w: 390, h: 844, open: func(t *testing.T) *ui.Tester {
 			h := newMobileHarness(t)
@@ -175,6 +188,7 @@ func TestAuditMobileScreenInvariantsOnEveryFixture(t *testing.T) {
 			h := newMobileHarness(t)
 			h.tt.SetSize(768, 1024)
 			h.openWorkspacesPage()
+			h.fake.setRoute("GET", "/api/v1/server/directories", 200, mobileServerHomeListing)
 			chooseHomeMoreAction(t, h.tt, "Add project")
 			auditSettle(h.tt, auditMotionPrefs)
 			return h.tt
@@ -183,6 +197,7 @@ func TestAuditMobileScreenInvariantsOnEveryFixture(t *testing.T) {
 			h := newMobileHarness(t)
 			h.tt.SetSize(320, 1360)
 			h.openWorkspacesPage()
+			h.fake.setRoute("GET", "/api/v1/server/directories", 200, mobileServerHomeListing)
 			chooseHomeMoreAction(t, h.tt, "Add project")
 			auditSettle(h.tt, auditTextScalePrefs)
 			return h.tt

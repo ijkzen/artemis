@@ -182,6 +182,19 @@ compatibility but only `read`, `grep`, `glob` are advertised today):
   agent runs (main conversation vs `subagent` tool delegation); create and
   refresh actions live in the page's top bar so they exist even when a group
   is empty.
+- Above both groups sits the session-defaults card — the two entries of the
+  retired Config page that had an effect. **Default agent** is a select over
+  the enabled `primary` profiles only (never a subagent or a disabled
+  profile; a configured default missing from that set stays listed by its ID
+  so the select never shows a value it cannot re-choose). **Default model** is
+  the same model + thought-level picker as the agent form, with an automatic
+  (unset) row. Both are selectors, never text input; each choice is one
+  `PATCH /api/v1/config` on the global scope (`defaultAgent`, or `model` as
+  `provider/model[#level]`, empty meaning unset), shown at once and resynced
+  by the read the completed write orders — so a refused write rolls the
+  control back as the card's error. The card also refetches when the feed's
+  `config.updated` revision moves past the one it shows (another client's
+  edit), at most one read at a time.
 - The tools count badge (`All tools` iff `allTools`, `No tools` when
   `effectiveTools` is empty, otherwise `{count, plural, one {# tool} other {# tools}}`)
   is a `CollapsibleBase` disclosure trigger. Clicking it expands a borderless

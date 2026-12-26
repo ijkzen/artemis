@@ -125,27 +125,6 @@ func TestConnectionPairMintsTheCode(t *testing.T) {
 	}
 }
 
-func TestConnectionSavedRulesListAndDelete(t *testing.T) {
-	fake := newCmdServer()
-	fake.answer("/saved", http.StatusOK, `{"items":[{"id":"sr_0192f3a0-7b1c-7d2e-8f3a-123456789abc",
-		"workspaceID":"ws_0192f3a0-7b1c-7d2e-8f3a-123456789abc","action":"shell","resource":"git status",
-		"effect":"allow","created":5}]}`)
-	fake.answer("/sr_0192f3a0-7b1c-7d2e-8f3a-123456789abc", http.StatusNoContent, "")
-	conn := newCmdConn(t, fake)
-
-	list, err := conn.SavedRules(context.Background(), "ws_0192f3a0-7b1c-7d2e-8f3a-123456789abc")
-	if err != nil {
-		t.Fatalf("SavedRules: %v", err)
-	}
-	if len(list.Items) != 1 {
-		t.Fatalf("rules = %+v, want the one rule", list.Items)
-	}
-	if err := conn.DeleteSavedRule(context.Background(), string(list.Items[0].ID),
-		"ws_0192f3a0-7b1c-7d2e-8f3a-123456789abc"); err != nil {
-		t.Fatalf("DeleteSavedRule: %v", err)
-	}
-}
-
 func TestConnectionConfigReadsAndPatches(t *testing.T) {
 	fake := newCmdServer()
 	fake.answer("/config", http.StatusOK, `{"revision":"cfg_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","scope":"global",

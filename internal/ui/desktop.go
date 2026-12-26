@@ -384,13 +384,12 @@ type Desktop struct {
 	// the jump landed on, flashed for the window; settingsJumpScrolled makes
 	// the scroll a once-per-jump gesture. At and Scrolled are under mu; the
 	// key rides with them.
-	settingsJumpKey           string
-	settingsJumpAt            time.Time
-	settingsJumpScrolled      bool
-	settingsThemeSelectOpen   bool
-	settingsLocaleSelectOpen  bool
-	settingsChannelSelectOpen bool
-	settingsFocus             string
+	settingsJumpKey          string
+	settingsJumpAt           time.Time
+	settingsJumpScrolled     bool
+	settingsThemeSelectOpen  bool
+	settingsLocaleSelectOpen bool
+	settingsFocus            string
 	// The MCP page's owned state, all UI thread: the search query, the
 	// refresh spinner, the per-row failure popovers, the form view — the
 	// fields, its kind select, the JSON mode, the disclosure, and the
@@ -557,40 +556,39 @@ type Desktop struct {
 	// view, which clears the credential field before it binds.
 	providerCredReset bool
 
-	// data pages: the config resolution, the saved rules, and the MCP
-	// servers, each fetched once per server or workspace.
-	configDoc        *configViewState
-	configTried      map[string]bool
-	configPending    map[string]string
-	configFetchSeq   uint64
-	configAppliedSeq uint64
-	configErr        string
-	configNote       string
-	configReset      bool
-	configForm       configForm
-
-	// The config values the composer's pickers resolve through: the default
-	// model, the default agent, and each agent's own model. Fetched once
-	// per server at attach, beside the model catalog.
-	configDefaultModel string
-	configDefaultAgent string
-	configAgents       map[string]string
+	// The config values the composer's pickers and the Agents page's
+	// defaults card resolve through: the default model, the default agent,
+	// and each agent's own model. Fetched once per server at attach, beside
+	// the model catalog. configDefaultErr is the last defaults write's
+	// failure, read by the card.
+	//
+	// configDefaultsRevision is the revision of the answer last applied —
+	// the defaults card refetches once the feed reports a newer one — and
+	// configDefaultsFetching holds a read in flight, so the card starts one
+	// per revision change rather than one per frame; a call that lands
+	// during a read is owed one follow-up (configDefaultsDirty) instead, so
+	// no answer ever lands over a newer one. configDefaultWrites counts the
+	// defaults writes issued and configDefaultSettled the ones that returned:
+	// a read that left with a write still out may predate it, so it stamps
+	// the revision without applying, and the write's own read applies.
+	configDefaultModel     string
+	configDefaultAgent     string
+	configAgents           map[string]string
+	configDefaultErr       string
+	configDefaultNote      string
+	configDefaultsRevision string
+	configDefaultsFetching bool
+	configDefaultsDirty    bool
+	configDefaultWrites    uint64
+	configDefaultSettled   uint64
 
 	// The General page's select choices, owned by the UI thread: each is a
 	// pointer the select writes through, so a change applies once.
 	settingsTheme  *string
 	settingsLocale *string
-	rules          []ruleRow
-	rulesTried     map[string]bool
-	rulesErr       string
-	// The saved rule's inline edit: the open rule's ID and its resource
-	// draft, UI-thread state; ruleEditBusy marks the patch in flight.
-	ruleEditID    clientcore.ID
-	ruleEditDraft string
-	ruleEditBusy  bool
-	mcpList       []mcpRow
-	mcpTried      map[string]bool
-	mcpErr        string
+	mcpList        []mcpRow
+	mcpTried       map[string]bool
+	mcpErr         string
 	// mcpFetchedStamp is the MCP stamp each workspace's page data was
 	// fetched at, so a feed-driven MCP change refetches the open page.
 	mcpFetchedStamp map[string]int64
@@ -664,9 +662,14 @@ type Desktop struct {
 	skillFormTried   bool
 	skillDiagOpen    bool
 
+	// The Projects page. workspaceMode is the listing page's own form:
+	// "overview" shows the selected project's summary under the top bar,
+	// "rename" its name form. The folder forms are the page's third level:
+	// workspaceFormOpen replaces the listing, workspaceFormMode names the
+	// add or the relocate, and workspaceFormTarget the relocated project.
+	// workspaceSelectedPath is the folder the picker chose.
 	workspaceMode          string
 	workspaceSelected      string
-	workspaceRoot          string
 	workspaceName          string
 	workspaceBusy          bool
 	workspaceErr           string
@@ -674,8 +677,10 @@ type Desktop struct {
 	workspaceImportBusy    bool
 	workspaceOverview      *clientcore.WorkspaceOverview
 	workspaceOverviewTried bool
+	workspaceFormOpen      bool
+	workspaceFormMode      string
+	workspaceFormTarget    string
 	workspaceBrowse        *clientcore.ServerDirectoryList
-	workspaceBrowsePath    string
 	workspaceBrowseTarget  string
 	workspaceBrowseGen     uint64
 	workspaceSelectedPath  string
@@ -683,15 +688,13 @@ type Desktop struct {
 	workspaceBrowseBusy    bool
 	workspaceBrowseError   string
 
-	// The folder lists virtualize directories past a few hundred entries.
-	// Each list's chosen row indexes the entries it currently shows, -1 when
-	// none of them is chosen (the current folder is the selection instead).
-	// The lists and their choices are UI state, like the modal's flag.
+	// The folder list virtualizes directories past a few hundred entries,
+	// and its chosen row indexes the entries it currently shows, -1 when
+	// none of them is chosen (the opened folder is the choice instead). The
+	// list and its choice are UI state, like the modal's flag.
 	workspaceFolderList     ui.ListState
 	workspaceFolderSelected int
-	settingsFolderList      ui.ListState
-	settingsFolderSelected  int
-	// workspaceListsReset asks the next browser build to start both lists
+	// workspaceListsReset asks the next browser build to start the list
 	// afresh. It is set under mu and consumed by the UI thread.
 	workspaceListsReset bool
 
@@ -736,7 +739,6 @@ func NewDesktop(cfg DesktopConfig) (*Desktop, error) {
 		reviewBySession:         map[string]*reviewState{},
 		reviewBusy:              map[string]bool{},
 		workspaceFolderSelected: -1,
-		settingsFolderSelected:  -1,
 	}
 	d.prefsPath = prefsPath(d.cfg.RegistryPath)
 	d.prefs = loadPrefs(d.prefsPath)
@@ -1865,33 +1867,65 @@ func (d *Desktop) wireComposerSources() {
 }
 
 // refreshConfigValues fetches the active server's redacted config values the
-// composer's defaults resolve through: on attach, and after a config patch
-// or /reload changes them. A failed fetch leaves the values empty: the
-// chains then skip those rungs, and the
-// settings page's own fetch fills them when it runs. The values are
+// composer's defaults and the Agents page's defaults card resolve through: on
+// attach, after a config patch or /reload changes them, and when the feed
+// reports a revision newer than the one applied. A failed fetch leaves the
+// values as they were; the chains then skip a missing rung. An absent value
+// clears its rung — the resolution omits an unset model. The values are
 // UI-thread state, written and read on the main goroutine.
+//
+// One read is out at a time, so no answer lands over a newer one: a call
+// during a read is owed one follow-up instead. An answer stamps the revision
+// it was read at, which is what the defaults card compares the feed's
+// against; a failed read stamps the revision it attempted, so the card does
+// not retry it every frame. A read that left with a defaults write still out
+// only stamps: it may predate the write, whose completion orders the read
+// that applies.
 func (d *Desktop) refreshConfigValues() {
 	server, _, ok := d.activeServer()
 	if !ok {
 		return
 	}
+	attempted := server.ConfigRevision()
+	d.mu.Lock()
+	if d.configDefaultsFetching {
+		d.configDefaultsDirty = true
+		d.mu.Unlock()
+		return
+	}
+	d.configDefaultsFetching = true
+	settled := d.configDefaultSettled
+	d.mu.Unlock()
 	go func() {
 		revision, err := server.Connection().Config(context.Background())
 		d.onMain(func() {
+			d.mu.Lock()
+			d.configDefaultsFetching = false
 			if err != nil {
-				return
-			}
-			if raw, ok := revision.Values["model"]; ok {
-				_ = json.Unmarshal(raw, &d.configDefaultModel)
-			}
-			if raw, ok := revision.Values["defaultAgent"]; ok {
-				_ = json.Unmarshal(raw, &d.configDefaultAgent)
-			}
-			if raw, ok := revision.Values["agents"]; ok {
-				var agents any
-				if err := json.Unmarshal(raw, &agents); err == nil {
-					d.configAgents = configAgentModels(agents)
+				d.configDefaultsRevision = attempted
+			} else {
+				d.configDefaultsRevision = revision.Revision
+				if d.configDefaultWrites == settled {
+					d.configDefaultModel, d.configDefaultAgent = "", ""
+					if raw, ok := revision.Values["model"]; ok {
+						_ = json.Unmarshal(raw, &d.configDefaultModel)
+					}
+					if raw, ok := revision.Values["defaultAgent"]; ok {
+						_ = json.Unmarshal(raw, &d.configDefaultAgent)
+					}
+					if raw, ok := revision.Values["agents"]; ok {
+						var agents any
+						if err := json.Unmarshal(raw, &agents); err == nil {
+							d.configAgents = configAgentModels(agents)
+						}
+					}
 				}
+			}
+			dirty := d.configDefaultsDirty
+			d.configDefaultsDirty = false
+			d.mu.Unlock()
+			if dirty {
+				d.refreshConfigValues()
 			}
 		})
 	}()

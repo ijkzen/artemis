@@ -42,7 +42,7 @@ func TestMobileSettingsStackPersists(t *testing.T) {
 		t.Fatalf("open the about category: %v", err)
 	}
 	awaitMobile(t, tt, func(tt *ui.Tester) bool {
-		return tt.HasText("The versions this build carries and the release channel.")
+		return tt.HasText("The versions this build carries.")
 	}, "the about page")
 	deadline := time.Now().Add(5 * time.Second)
 	for !strings.Contains(readSaveState(t, h.m.cfg.SaveStatePath), `"settingsPage": "about"`) {
@@ -65,34 +65,51 @@ func TestMobileSettingsStackPersists(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	// An unknown saved page stays closed: the router holds no phantom entry.
+	// An unknown saved page stays closed: the router holds no phantom entry —
+	// and neither does a page this build retired.
 	h.m.settingsRouter.Replace(settingsRootPath)
 	h.m.syncSettingsRouter()
 	h.m.mu.Lock()
 	if knownSettingsCategory("workspaces-of-old") {
 		t.Error("an unknown category passed the known check")
 	}
-	if !knownSettingsCategory("config") {
-		t.Error("config failed the known check")
+	if !knownSettingsCategory("workspaces") {
+		t.Error("workspaces failed the known check")
+	}
+	if knownSettingsCategory("config") || knownSettingsCategory("permissions") {
+		t.Error("a retired category passed the known check")
 	}
 	h.m.mu.Unlock()
 }
 
-// The About page carries the versions and the release channel the config
-// read answers.
+// The About page carries the versions and the remote-only note — no release
+// channel — and reads no config for itself.
 func TestMobileSettingsAboutCarriesTheFacts(t *testing.T) {
 	h := newMobileHarness(t)
 	h.fake.setRoute("GET", "/api/v1/config", http.StatusOK, `{"revision":"cfg_1",
 		"scope":"global","sources":[],"diagnostics":[],
-		"values":{"updateChannel":"beta"},"updated":1}`)
+		"values":{"updateChannel":"beta","defaultAgent":"build"},"updated":1}`)
 	tt := openSettingsList(t, h)
+	getsBefore := h.fake.getHits("/api/v1/config")
 	if err := tt.Click("About & Updates"); err != nil {
 		t.Fatalf("open the about category: %v", err)
 	}
 	awaitMobile(t, tt, func(tt *ui.Tester) bool {
-		return tt.HasText("Version") && tt.HasText("beta")
+		return tt.HasText("Version")
 	}, "the about page")
 	if !tt.HasText("Artemis is remote-only on mobile") {
 		t.Errorf("the about page lost the remote-only note: %q", tt.Texts())
+	}
+	for i := 0; i < 10; i++ {
+		tt.Frame()
+		time.Sleep(5 * time.Millisecond)
+	}
+	for _, gone := range []string{"beta", "stable", "Release channel"} {
+		if tt.HasText(gone) {
+			t.Errorf("the about page still carries %q: %q", gone, tt.Texts())
+		}
+	}
+	if got := h.fake.getHits("/api/v1/config"); got != getsBefore {
+		t.Errorf("About fetched the config for itself: GETs %d -> %d", getsBefore, got)
 	}
 }

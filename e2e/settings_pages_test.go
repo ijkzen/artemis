@@ -68,21 +68,20 @@ func TestSettingsNavSweepAndBack(t *testing.T) {
 	for _, step := range []struct{ category, marker string }{
 		{"general", "settings-theme-select"},
 		{"servers", "servers-add"},
-		{"about", "about-channel"},
 		{"providers", "provider-add"},
 		{"agents", "agents-search"},
 		{"commands", "command-scope"},
 		{"skills", "skill-search"},
 		{"mcp", "mcp-search"},
-		{"config", "cfg-model"},
+		{"workspaces", "workspaces-add"},
 	} {
 		gotoSettingsPage(f, step.category, step.marker)
 	}
-
-	// The permissions page shows its empty state with no saved rules.
-	f.press("settings-nav-permissions")
-	f.waitTree(5*time.Second, "the permissions page", func(s *treeSnapshot) bool {
-		return s.hasText("No saved rules") || s.byKeyPrefix("rule-edit-") != nil
+	// The About page is versions alone: it carries no keyed control and no
+	// release channel.
+	f.press("settings-nav-about")
+	f.waitTree(10*time.Second, "the About page", func(s *treeSnapshot) bool {
+		return s.hasText("Protocol") && s.hasText("stable") == false && s.hasText("Change channel") == false
 	})
 
 	// Back returns to the shell's session view.
@@ -99,7 +98,13 @@ func TestSettingsNavSweepAndBack(t *testing.T) {
 func TestSettingsSearchJumpsToThePage(t *testing.T) {
 	t.Parallel()
 
-	f := startApp(t, startOptions{})
+	// The Agents page, where the session defaults live, needs a registered
+	// project to render.
+	f := startApp(t, startOptions{
+		stub:              []stubTurn{{Text: []string{"a reply"}}},
+		workspaceFiles:    map[string]string{"README.md": "# e2e workspace\n"},
+		registerWorkspace: true,
+	})
 	openSettings(f)
 	gotoSettingsPage(f, "servers", "servers-add")
 
@@ -109,15 +114,16 @@ func TestSettingsSearchJumpsToThePage(t *testing.T) {
 	})
 	f.typeIntoSearch("settings-search-query", "default model")
 	f.waitTree(5*time.Second, "the filtered Default model result", func(s *treeSnapshot) bool {
-		return s.byKey("settings-search-config.model") != nil &&
-			s.byKey("settings-search-config.channel") == nil
+		return s.byKey("settings-search-agents.defaultModel") != nil &&
+			s.byKey("settings-search-agents.defaultAgent") == nil
 	})
 
-	f.press("settings-search-config.model")
-	f.waitTree(5*time.Second, "the Config page after the jump", func(s *treeSnapshot) bool {
+	f.press("settings-search-agents.defaultModel")
+	f.waitTree(5*time.Second, "the Agents page after the jump", func(s *treeSnapshot) bool {
 		return s.byKey("settings-search-panel") == nil &&
 			s.byKey("settings-search-query") == nil &&
-			s.byKey("cfg-model") != nil &&
+			s.byKey("agents-default-model-picker") != nil &&
+			s.byKey("agents-default-agent") != nil &&
 			s.byKey("servers-add") == nil
 	})
 
@@ -128,7 +134,7 @@ func TestSettingsSearchJumpsToThePage(t *testing.T) {
 	})
 	f.typeIntoSearch("settings-search-query", "zzz-no-such-setting")
 	f.waitTree(5*time.Second, "the empty search message", func(s *treeSnapshot) bool {
-		return s.hasText("No settings found") && s.byKeyPrefix("settings-search-config.") == nil
+		return s.hasText("No settings found") && s.byKeyPrefix("settings-search-agents.") == nil
 	})
 	// The first Escape clears the query inside SearchField; the second
 	// one reaches the modal backdrop and closes the dialog.
@@ -826,53 +832,68 @@ func TestSettingsMCPPicksFormAndValidation(t *testing.T) {
 	})
 }
 
-// TestSettingsConfigFieldsCommit protects the config page: the model and
-// channel fields commit a changed value to the server (checked on the
-// server, not just in the field), the page reads the resolution's
-// revision, and an unknown config key surfaces the resolver's diagnostic.
-func TestSettingsConfigFieldsCommit(t *testing.T) {
-	// Not parallel: real key / inline-focus edits need OS window focus.
+// TestSettingsAgentsDefaultsCommit protects the Agents page's defaults card:
+// the default agent select and the default model picker take picks alone —
+// no text field — and each pick lands in the server's config, checked there
+// rather than in the control.
+func TestSettingsAgentsDefaultsCommit(t *testing.T) {
+	t.Parallel()
 
 	f := startApp(t, startOptions{
-		stub:             []stubTurn{{Text: []string{"a reply"}}},
-		unknownConfigKey: true,
+		stub:              []stubTurn{{Text: []string{"a reply"}}},
+		workspaceFiles:    map[string]string{"README.md": "# e2e workspace\n"},
+		registerWorkspace: true,
 	})
 	openSettings(f)
-	gotoSettingsPage(f, "config", "cfg-model")
-
-	f.waitTree(10*time.Second, "the diagnostic card", func(s *treeSnapshot) bool {
-		return s.hasText("config_unknown_key")
+	gotoSettingsPage(f, "agents", "agents-default-agent")
+	f.waitTree(5*time.Second, "the defaults card", func(s *treeSnapshot) bool {
+		return s.byKey("agents-default-model-picker") != nil && s.byKey("cfg-model") == nil
 	})
-	if !f.client.tree(f.winID).hasText("cfg_") {
-		t.Errorf("the config page does not show its revision")
+	if tree := f.client.tree(f.winID); tree.byKey("cfg-agent") != nil || tree.hasText("Release channel") {
+		t.Errorf("the retired config controls are still on screen\n%s", tree.summarize(80))
 	}
 
-	// Edit the default model and press Enter once, then immediately open
-	// the channel dropdown the way a user moving to the next field does:
-	// it must open on the first click, and both values must land on the
-	// server and stay in the form.
-	f.clickNode(f.client.tree(f.winID).byKey("cfg-model"))
-	f.typeInto("cfg-model", "scripted/m2")
-	f.pressKey("Enter")
-	f.clickNode(f.client.tree(f.winID).byKey("cfg-channel"))
-	f.waitTree(5*time.Second, "the channel menu to open on one click", func(s *treeSnapshot) bool {
-		return s.byLabel("beta") != nil
+	// The default agent: the select offers the primary profiles.
+	f.press("agents-default-agent")
+	plan := f.waitTree(5*time.Second, "the default agent menu", func(s *treeSnapshot) bool {
+		return s.byRole("menuItem", "Plan") != nil && s.byRole("menuItem", "General") == nil
+	}).byRole("menuItem", "Plan")
+	f.pressNode(plan)
+	f.waitTree(10*time.Second, "the default agent on the server", func(s *treeSnapshot) bool {
+		return configValue(f, "defaultAgent") == `"plan"`
 	})
-	f.pressLabel("beta")
+	f.waitTree(5*time.Second, "the select to show the pick", func(s *treeSnapshot) bool {
+		node := s.byKey("agents-default-agent")
+		return node != nil && strings.Contains(node.Label, "Plan")
+	})
 
-	f.waitTree(10*time.Second, "both model and channel committed on the server", func(s *treeSnapshot) bool {
-		var cfg struct {
-			Values map[string]json.RawMessage `json:"values"`
-		}
-		if err := f.api.do("GET", "/api/v1/config", nil, &cfg); err != nil {
-			return false
-		}
-		var model string
-		if json.Unmarshal(cfg.Values["model"], &model) != nil {
-			return false
-		}
-		field := s.byKey("cfg-model")
-		return model == "scripted/m2" && string(cfg.Values["updateChannel"]) == `"beta"` &&
-			field != nil && strings.Contains(field.Value, "scripted/m2")
+	// The default model: the shared picker's rows are picked, not typed.
+	f.press("agents-default-model-picker")
+	m2 := f.waitTree(5*time.Second, "the default model popover's m2 row", func(s *treeSnapshot) bool {
+		return s.find(func(n *treeNode) bool {
+			return strings.HasPrefix(n.Role, "menuItem") && n.Label == "Scripted model two"
+		}) != nil
+	}).find(func(n *treeNode) bool {
+		return strings.HasPrefix(n.Role, "menuItem") && n.Label == "Scripted model two"
 	})
+	f.pressNode(m2)
+	f.waitTree(10*time.Second, "the default model on the server", func(s *treeSnapshot) bool {
+		return configValue(f, "model") == `"scripted/m2"`
+	})
+	f.press("agents-default-model-picker")
+	f.waitTree(5*time.Second, "the default model popover to close", func(s *treeSnapshot) bool {
+		return s.byKey("model-effort-slider") == nil
+	})
+}
+
+// configValue reads one value of the server's redacted config as raw JSON,
+// empty when it is absent.
+func configValue(f *appFixture, key string) string {
+	var cfg struct {
+		Values map[string]json.RawMessage `json:"values"`
+	}
+	if err := f.api.do("GET", "/api/v1/config", nil, &cfg); err != nil {
+		return ""
+	}
+	return string(cfg.Values[key])
 }

@@ -3,12 +3,12 @@ package mobileui
 import (
 	"github.com/egoist/mygo/ui"
 
-	"github.com/ijkzen/artemis/internal/clientui"
 	"github.com/ijkzen/artemis/internal/version"
 )
 
-// The About & Updates page: the versions this build carries, and the
-// release channel the global config follows.
+// The About & Updates page: the versions this build carries. The page
+// carries no editable setting — nothing in the product reads a release
+// channel.
 
 // aboutSettingsPage is the About category's page. The remote-only note
 // closes it, the flat Settings tab's closing line.
@@ -20,7 +20,6 @@ func (m *Mobile) aboutSettingsPage(c *ui.Context) {
 			ui.Column(c).Padding(4, 16, 24, 16).Gap(16).FillWidth().Children(func() {
 				m.settingsIntro(c, "about")
 				m.settingsJumpBlock(c, "about.version", m.versionsCard)
-				m.settingsJumpBlock(c, "about.channel", m.channelCard)
 				ui.Column(c).Gap(4).Children(func() {
 					ui.Text(c, "Artemis").FontWeight(600)
 					ui.Text(c, msg(c, "mobile.settings.remoteOnly", nil)).
@@ -51,52 +50,5 @@ func (m *Mobile) settingsValueRow(c *ui.Context, label, value string) {
 	ui.Row(c).FillWidth().MinHeight(44).Gap(12).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, label).FontSize(13).TextColor(t.TextMuted).Grow(1).Basis(0).SingleLine()
 		ui.Text(c, value).FontSize(14).SingleLine().Shrink(1)
-	})
-}
-
-// channelCard is the release channel the global config follows. The config
-// read feeds it once per server, so the trigger shows the channel the
-// server resolves today; a pick patches once, waiting out the write in
-// flight.
-func (m *Mobile) channelCard(c *ui.Context) {
-	t := c.Theme()
-	server, _, ok := m.activeServer()
-	if !ok {
-		return
-	}
-	m.mu.Lock()
-	tried := m.configTried[server.ID()]
-	chosen := ""
-	busy := m.configChannelBusy
-	if m.configDoc != nil {
-		chosen = m.configDoc.channel
-	}
-	note := m.configNote
-	configErr := m.configErr
-	m.mu.Unlock()
-	if !tried {
-		m.refreshConfig(server)
-	}
-	ui.Column(c).FillWidth().Gap(4).Children(func() {
-		ui.Text(c, msg(c, "settings.about.channel", nil)).FontWeight(600)
-		ui.Text(c, msg(c, "settings.about.updates", nil)).TextColor(t.TextMuted).FontSize(13)
-		channelItems := []clientui.SettingsSelectItem{
-			{Value: "stable", Label: msg(c, "settings.config.channelStable", nil)},
-			{Value: "beta", Label: msg(c, "settings.config.channelBeta", nil)},
-		}
-		clientui.SettingsSelectTouch(c, clientui.SettingsSelectOptions{
-			Key: "about-channel", Open: &m.aboutChannelSelectOpen,
-			Value: chosen, Items: channelItems,
-			OnPick: func(choice string) {
-				if server, _, ok := m.activeServer(); ok && !busy {
-					m.applyChannel(server, choice)
-				}
-			},
-		})
-		if configErr != "" {
-			ui.Text(c, configErr).TextColor(t.Danger).Role(ui.RoleAlert).FontSize(13)
-		} else if note != "" {
-			ui.Text(c, note).TextColor(t.TextMuted).FontSize(12)
-		}
 	})
 }

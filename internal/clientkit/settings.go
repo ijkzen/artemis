@@ -290,13 +290,11 @@ func PairedServerName(payload PairingPayload, claim PairClaim) string {
 }
 
 // ConfigPatchValues are the global allowlist values a client may patch, in
-// the client's own shape. Nil leaves a field untouched.
+// the client's own shape: the session defaults the Agents page writes. Nil
+// leaves a field untouched.
 type ConfigPatchValues struct {
-	Model            *string
-	DefaultAgent     *string
-	UpdateChannel    *string
-	DefaultTimeoutMs *int64
-	MaxTimeoutMs     *int64
+	Model        *string
+	DefaultAgent *string
 }
 
 // PatchConfigValues applies the global allowlist patch:
@@ -308,19 +306,6 @@ func (c *Connection) PatchConfigValues(ctx context.Context, in ConfigPatchValues
 	}
 	if in.DefaultAgent != nil {
 		patch.DefaultAgent = protocol.NewOptString(*in.DefaultAgent)
-	}
-	if in.UpdateChannel != nil {
-		patch.UpdateChannel = protocol.NewOptConfigPatchUpdateChannel(protocol.ConfigPatchUpdateChannel(*in.UpdateChannel))
-	}
-	if in.DefaultTimeoutMs != nil || in.MaxTimeoutMs != nil {
-		shell := protocol.ConfigPatchShell{}
-		if in.DefaultTimeoutMs != nil {
-			shell.DefaultTimeoutMs = protocol.NewOptInt64(*in.DefaultTimeoutMs)
-		}
-		if in.MaxTimeoutMs != nil {
-			shell.MaxTimeoutMs = protocol.NewOptInt64(*in.MaxTimeoutMs)
-		}
-		patch.Shell = protocol.NewOptConfigPatchShell(shell)
 	}
 	return c.PatchConfig(ctx, patch)
 }
@@ -559,25 +544,6 @@ func (c *Connection) PairWithKind(ctx context.Context, kind string) (*protocol.P
 // emptyBody is the pointer a POST with no fields sends, so the wire type's
 // pointer-receiver marshaling emits an empty object.
 func emptyBody() *struct{} { return &struct{}{} }
-
-// SavedRules reads one workspace's durable always rules:
-// GET /api/v1/permissions/saved?workspaceID=…
-func (c *Connection) SavedRules(ctx context.Context, workspace string) (*protocol.SavedRuleList, error) {
-	query := url.Values{"workspaceID": {workspace}}
-	var out protocol.SavedRuleList
-	if err := c.sendJSON(ctx, http.MethodGet, "/api/v1/permissions/saved?"+query.Encode(), nil, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
-// DeleteSavedRule revokes one saved rule — deleting it is how it is revoked:
-// DELETE /api/v1/permissions/saved/{id}.
-func (c *Connection) DeleteSavedRule(ctx context.Context, rule, workspace string) error {
-	query := url.Values{"workspaceID": {workspace}}
-	path := "/api/v1/permissions/saved/" + url.PathEscape(rule) + "?" + query.Encode()
-	return c.sendJSON(ctx, http.MethodDelete, path, nil, nil)
-}
 
 // Config reads the redacted resolved configuration: GET /api/v1/config.
 func (c *Connection) Config(ctx context.Context) (*protocol.ConfigRevision, error) {
@@ -1092,18 +1058,4 @@ func (c *Connection) patchRelay(ctx context.Context, req *protocol.RelayConfigUp
 // attachment_referenced.
 func (c *Connection) DeleteAttachment(ctx context.Context, id string) error {
 	return c.sendJSON(ctx, http.MethodDelete, "/api/v1/attachments/"+url.PathEscape(id), nil, nil)
-}
-
-// UpdateSavedRule replaces a saved rule's resource: PATCH
-// /api/v1/permissions/saved/{id}. The workspace, action, and allow effect
-// are immutable.
-func (c *Connection) UpdateSavedRule(ctx context.Context, rule, workspace, resource string) (*protocol.SavedRule, error) {
-	req := &protocol.UpdateSavedRuleRequest{Resource: resource}
-	query := url.Values{"workspaceID": {workspace}}
-	path := "/api/v1/permissions/saved/" + url.PathEscape(rule) + "?" + query.Encode()
-	var out protocol.SavedRule
-	if err := c.sendJSON(ctx, http.MethodPatch, path, req, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
 }

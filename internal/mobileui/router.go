@@ -26,12 +26,13 @@ const (
 	tasksRootPath    = "/tasks"
 	settingsRootPath = "/settings"
 
-	mcpFormRoutePath     = "/settings/mcp/form"
-	agentFormRoutePath   = "/settings/agents/form"
-	skillFormRoutePath   = "/settings/skills/form"
-	commandFormRoutePath = "/settings/commands/form"
-	providerNewRoutePath = "/settings/providers/new"
-	providerDetailPrefix = "/settings/providers/p/"
+	mcpFormRoutePath       = "/settings/mcp/form"
+	agentFormRoutePath     = "/settings/agents/form"
+	skillFormRoutePath     = "/settings/skills/form"
+	commandFormRoutePath   = "/settings/commands/form"
+	workspaceFormRoutePath = "/settings/workspaces/new"
+	providerNewRoutePath   = "/settings/providers/new"
+	providerDetailPrefix   = "/settings/providers/p/"
 )
 
 // routeKind names one page of the Sessions router stack.

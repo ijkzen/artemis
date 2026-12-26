@@ -28,6 +28,10 @@ func TestProjectPickerBrowsesAndAddsAFolder(t *testing.T) {
 	if !h.tt.HasText("/home/server") {
 		t.Errorf("the picker does not name the folder it opened: %q", h.tt.Texts())
 	}
+	// The folder always comes from the list: the dialog has no path field.
+	if _, ok := h.tt.AccessByRole(ui.RoleTextField, "Folder path"); ok {
+		t.Errorf("the picker still takes a folder path as typed text: %q", h.tt.Texts())
+	}
 
 	if err := h.tt.Click("project-alpha"); err != nil {
 		t.Fatalf("select a folder: %v", err)

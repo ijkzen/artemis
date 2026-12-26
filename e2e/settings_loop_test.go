@@ -3,7 +3,6 @@
 package e2e_test
 
 import (
-	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -229,30 +228,34 @@ func TestAgentProfileSelectionReachesModelRequest(t *testing.T) {
 }
 
 // TestSettingsDefaultModelReachesModelRequest protects the Settings to
-// model loop: committing a new default model in Settings reaches the model
-// server with that model ID on the next session turn (not parallel: it
-// commits a text field via real Enter focus).
+// model loop: picking a new default model on the Agents page reaches the
+// model server with that model ID on the next session turn.
 func TestSettingsDefaultModelReachesModelRequest(t *testing.T) {
-	// Not parallel: Enter commit needs this window's OS keyboard focus.
+	t.Parallel()
 	f := startApp(t, startOptions{
 		stub:              []stubTurn{{Text: []string{"default model reply"}}},
 		workspaceFiles:    map[string]string{"README.md": "# e2e workspace\n"},
 		registerWorkspace: true,
 	})
 	openSettings(f)
-	gotoSettingsPage(f, "config", "cfg-model")
-	f.clickNode(f.client.tree(f.winID).byKey("cfg-model"))
-	f.typeInto("cfg-model", "scripted/m2")
-	f.pressKey("Enter")
+	gotoSettingsPage(f, "agents", "agents-default-model-picker")
+	f.press("agents-default-model-picker")
+	m2 := f.waitTree(5*time.Second, "the default model popover's m2 row", func(s *treeSnapshot) bool {
+		return s.find(func(n *treeNode) bool {
+			return strings.HasPrefix(n.Role, "menuItem") && n.Label == "Scripted model two"
+		}) != nil
+	}).find(func(n *treeNode) bool {
+		return strings.HasPrefix(n.Role, "menuItem") && n.Label == "Scripted model two"
+	})
+	f.pressNode(m2)
 	f.waitTree(10*time.Second, "the model patch on the server", func(s *treeSnapshot) bool {
-		var cfg struct {
-			Values map[string]json.RawMessage `json:"values"`
-		}
-		if err := f.api.do("GET", "/api/v1/config", nil, &cfg); err != nil {
-			return false
-		}
-		var model string
-		return json.Unmarshal(cfg.Values["model"], &model) == nil && model == "scripted/m2"
+		return configValue(f, "model") == `"scripted/m2"`
+	})
+	// The popover stays open after a pick; its trigger toggles it closed
+	// before the page's back row takes the press.
+	f.press("agents-default-model-picker")
+	f.waitTree(5*time.Second, "the default model popover to close", func(s *treeSnapshot) bool {
+		return s.byKey("model-effort-slider") == nil
 	})
 
 	f.press("settings-back")

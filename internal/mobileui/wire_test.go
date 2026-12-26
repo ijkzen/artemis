@@ -87,6 +87,9 @@ type wireServer struct {
 	gets        map[string]int
 	feeds       map[chan string]struct{}
 	logs        map[string]map[chan string]struct{}
+	// routeFuncs answers a route from a test function, for timing a script
+	// cannot: one request held while a later one answers.
+	routeFuncs map[string]func(http.ResponseWriter, *http.Request)
 }
 
 func newWireServer() *wireServer {
@@ -99,6 +102,7 @@ func newWireServer() *wireServer {
 		gets:        map[string]int{},
 		feeds:       map[chan string]struct{}{},
 		logs:        map[string]map[chan string]struct{}{},
+		routeFuncs:  map[string]func(http.ResponseWriter, *http.Request){},
 	}
 }
 
@@ -107,6 +111,15 @@ func (f *wireServer) setRoute(method, path string, status int, body string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.routes[method+" "+path] = routeAnswer{status: status, body: body}
+}
+
+// setRouteFunc answers a method and path from fn, ahead of the scripted
+// answer: a test parks one request and lets the next through, which a
+// static body cannot.
+func (f *wireServer) setRouteFunc(method, path string, fn func(http.ResponseWriter, *http.Request)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.routeFuncs[method+" "+path] = fn
 }
 
 // setSummaries scripts the session list.
@@ -186,7 +199,12 @@ func (f *wireServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	route, ok := f.routes[r.Method+" "+r.URL.Path]
+	serve, scripted := f.routeFuncs[r.Method+" "+r.URL.Path]
 	f.mu.Unlock()
+	if scripted {
+		serve(w, r)
+		return
+	}
 	if ok {
 		w.WriteHeader(route.status)
 		_, _ = io.WriteString(w, route.body)

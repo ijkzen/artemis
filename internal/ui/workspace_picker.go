@@ -10,29 +10,26 @@ import (
 	"github.com/ijkzen/artemis/internal/clientui/icons"
 )
 
-// The project-folder picker. The add dialog is a modal over the main
-// window, not a second OS window, and Settings > Projects embeds the same
-// browser below its path field. Both show the server's own directories:
-// the desktop never reads the folder itself, so a remote project browses
-// exactly like a local one.
+// The project-folder picker: the server's own folders, browsed in place. The
+// sidebar's add opens it as a modal over the main window, and Settings >
+// Projects shows the same picker on its add and relocate pages. The desktop
+// never reads the folder itself, so a remote project browses exactly like a
+// local one. There is no path to type — the folder always comes from the
+// list, whose opened folder is the choice until a row is clicked.
 const (
 	workspaceDialogWidth   = 560
 	workspaceDialogList    = 252
-	workspaceSettingsList  = 224
+	workspaceFormList      = 320
 	workspaceFolderRowHigh = 32
 )
 
-// workspaceBrowserOptions places one copy of the browser. key prefixes the
-// element keys; editablePath adds the path field the dialog needs (the
-// settings form already owns one); listHeight fixes the folder area so the
-// loading, empty, and error states keep the same size; list and selected
-// are the virtual list's state and chosen row.
+// workspaceBrowserOptions places one copy of the picker. key prefixes the
+// element keys; listHeight fixes the folder area so the loading, empty, and
+// error states keep the same size. The list state and its chosen row are the
+// shell's — one picker is open at a time.
 type workspaceBrowserOptions struct {
-	key          string
-	editablePath bool
-	listHeight   float32
-	list         *ui.ListState
-	selected     *int
+	key        string
+	listHeight float32
 }
 
 // workspaceDialogView shows the add-project picker while the dialog is
@@ -66,11 +63,8 @@ func (d *Desktop) workspaceDialogView(c *ui.Context) {
 			ui.Text(c, errText).TextColor(t.Danger).Role(ui.RoleAlert).Label(errText)
 		}
 		d.workspaceBrowser(c, workspaceBrowserOptions{
-			key:          "workspace-picker",
-			editablePath: true,
-			listHeight:   workspaceDialogList,
-			list:         &d.workspaceFolderList,
-			selected:     &d.workspaceFolderSelected,
+			key:        "workspace-picker",
+			listHeight: workspaceDialogList,
 		})
 		// The list may have chosen a row while it built; the footer shows
 		// the choice in this frame rather than the one before it.
@@ -99,9 +93,6 @@ func (d *Desktop) workspaceDialogView(c *ui.Context) {
 			}
 			if ui.PrimaryButton(c.Key("workspace-picker-add"), label).
 				Disabled(!ok || busy || browseBusy || selectedPath == "").Clicked() {
-				d.mu.Lock()
-				d.workspaceRoot = selectedPath
-				d.mu.Unlock()
 				d.registerWorkspace()
 			}
 		})
@@ -124,30 +115,12 @@ func (d *Desktop) closeWorkspaceDialog() {
 	d.workspaceDialog = false
 	d.mu.Lock()
 	d.workspaceErr = ""
-	d.workspaceBrowse = nil
-	d.workspaceBrowsePath = ""
-	d.workspaceBrowseTarget = ""
-	d.workspaceSelectedPath = ""
-	d.workspaceShowHidden = false
-	d.workspaceBrowseBusy = false
-	d.workspaceBrowseError = ""
-	d.workspaceBrowseGen++
-	d.resetWorkspaceFolderListsLocked()
+	d.resetWorkspaceBrowseLocked()
 	d.mu.Unlock()
 }
 
-// selectWorkspacePath records the folder the user picked. The dialog
-// submits the selection; the settings form shows the same value in its
-// path field, so browsing and typing agree.
-func (d *Desktop) selectWorkspacePath(path string) {
-	d.mu.Lock()
-	d.workspaceSelectedPath = path
-	d.workspaceRoot = path
-	d.mu.Unlock()
-}
-
-// workspaceBrowser renders the path/navigation controls, the folder list,
-// and the states the client can be in while it waits for the server.
+// workspaceBrowser renders the location row, the folder list, and the states
+// the client can be in while it waits for the server.
 func (d *Desktop) workspaceBrowser(c *ui.Context, o workspaceBrowserOptions) {
 	t := c.Theme()
 	d.mu.Lock()
@@ -166,43 +139,25 @@ func (d *Desktop) workspaceBrowser(c *ui.Context, o workspaceBrowserOptions) {
 		// the build's thread.
 		d.workspaceFolderList = ui.ListState{}
 		d.workspaceFolderSelected = -1
-		d.settingsFolderList = ui.ListState{}
-		d.settingsFolderSelected = -1
 	}
 
 	ui.Column(c.Key(o.key)).FillWidth().Gap(8).Children(func() {
-		// Where the browser is: the dialog lets the user type the path; the
-		// settings form already owns a path field, so its line only names
-		// the current folder.
-		if o.editablePath {
-			caption := ui.Text(c, msg(c, "settings.workspaces.folderPath", nil)).
-				FontSize(12).TextColor(t.TextMuted)
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				d.workspaceBrowserNav(c, o, listing)
-				path := ui.TextInput(c.Key(o.key+"-path"), &d.workspaceBrowsePath).
-					Label(msg(c, "settings.workspaces.folderPath", nil)).
-					Font("monospace").Grow(1).AutoFocus().LabelledBy(caption)
-				clientui.Tooltip(c, path, msg(c, "settings.workspaces.openFolderHint", nil))
-				if path.Submitted() {
-					d.browseWorkspaceDirectories(strings.TrimSpace(d.workspaceBrowsePath))
-				}
-				d.workspaceBrowserHiddenToggle(c, o, showHidden)
-			})
-		} else {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				d.workspaceBrowserNav(c, o, listing)
-				current := target
-				if listing != nil {
-					current = listing.Path
-				}
-				path := ui.Text(c, current).Font("monospace").FontSize(12).
-					TextColor(t.TextMuted).Grow(1).SingleLine().TruncateMiddle()
-				if current != "" {
-					clientui.Tooltip(c, path, current)
-				}
-				d.workspaceBrowserHiddenToggle(c, o, showHidden)
-			})
-		}
+		// Where the browser is: the parent and home actions, then the
+		// current folder as read-only text. The folder is chosen by walking
+		// the list or clicking a row, never by typing a path.
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			d.workspaceBrowserNav(c, o, listing)
+			current := target
+			if listing != nil {
+				current = listing.Path
+			}
+			path := ui.Text(c, current).Font("monospace").FontSize(12).
+				TextColor(t.TextMuted).Grow(1).SingleLine().TruncateMiddle()
+			if current != "" {
+				clientui.Tooltip(c, path, current)
+			}
+			d.workspaceBrowserHiddenToggle(c, o, showHidden)
+		})
 
 		visible := workspaceVisibleEntries(listing, showHidden)
 		ui.Column(c.Key(o.key + "-list")).FillWidth().Height(o.listHeight).Padding(4).Gap(2).
@@ -271,30 +226,30 @@ func (d *Desktop) workspaceBrowserHiddenToggle(c *ui.Context, o workspaceBrowser
 // one of ten does. The list chooses with the pointer or the keys, and
 // Enter or a double click opens the chosen folder.
 func (d *Desktop) workspaceFolderListView(c *ui.Context, o workspaceBrowserOptions, visible []clientcore.ServerDirectoryEntry) {
-	o.list.Key = func(i int) any { return visible[i].Path }
-	o.list.Label = func(i int) string { return visible[i].Name }
-	o.list.Selected = o.selected
-	o.list.SelectionColor = c.Theme().SurfacePressed
-	folders := ui.List(c, o.list, len(visible)).Grow(1).Gap(2).
+	d.workspaceFolderList.Key = func(i int) any { return visible[i].Path }
+	d.workspaceFolderList.Label = func(i int) string { return visible[i].Name }
+	d.workspaceFolderList.Selected = &d.workspaceFolderSelected
+	d.workspaceFolderList.SelectionColor = c.Theme().SurfacePressed
+	folders := ui.List(c, &d.workspaceFolderList, len(visible)).Grow(1).Gap(2).
 		Label(msg(c, "settings.workspaces.folders", nil))
 	folders.Rows(func(row ui.ListRow) {
 		d.workspaceFolderRow(row.Context, o.key, visible[row.Index], row)
 	})
-	if folders.Changed() && o.selected != nil {
-		if i := *o.selected; i >= 0 && i < len(visible) {
+	if folders.Changed() {
+		if i := d.workspaceFolderSelected; i >= 0 && i < len(visible) {
 			d.selectWorkspacePath(visible[i].Path)
 		}
 	}
-	if folders.Submitted() && o.selected != nil {
-		if i := *o.selected; i >= 0 && i < len(visible) {
+	if folders.Submitted() {
+		if i := d.workspaceFolderSelected; i >= 0 && i < len(visible) {
 			d.browseWorkspaceDirectories(visible[i].Path)
 		}
 	}
 }
 
-// workspaceFolderRow is one folder in the virtual list. The list chooses
-// the row; the trailing icon opens it, and Enter or a double click does
-// the same.
+// workspaceFolderRow is one folder in the virtual list. The list chooses the
+// row; the trailing icon opens it, and Enter or a double click does the
+// same.
 func (d *Desktop) workspaceFolderRow(c *ui.Context, prefix string, entry clientcore.ServerDirectoryEntry, row ui.ListRow) {
 	t := c.Theme()
 	el := ui.Row(c.Key(prefix+"-dir-"+entry.Path)).Height(workspaceFolderRowHigh).

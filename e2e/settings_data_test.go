@@ -8,127 +8,59 @@ import (
 	"time"
 )
 
-// The data pages over real server state: the Permissions page's saved
-// rules grow out of the UI's own Always-allow decisions, and the Projects
-// page registers, renames, relocates, and summarizes a real folder.
+// The Projects page over real server state: the top bar's + opens the add
+// page, where the folder comes from the server's picker alone; the row
+// renames through its display name, the relocate page points the same
+// project at another folder picked the same way, and the details view
+// summarizes it — the server's record following each step.
 
-// TestPermissionsSavedRuleLifecycle protects the Permissions page: the
-// Always-allow answer lands a rule, the row's inline edit patches the
-// resource through the server, and the row's delete empties the list —
-// the server's records matching at each step.
-func TestPermissionsSavedRuleLifecycle(t *testing.T) {
-	t.Parallel()
-
-	ask := stubTool{Name: "read", Args: `{"path":".env"}`}
-	f := startApp(t, startOptions{
-		stub: []stubTurn{
-			{Tools: []stubTool{ask}},
-			{Text: []string{"first answer"}},
-			{Tools: []stubTool{ask}},
-			{Text: []string{"second answer"}},
-		},
-		workspaceFiles: map[string]string{
-			".env":      "SECRET_TOKEN=e2e-token-value\n",
-			"README.md": "# e2e workspace\n",
-		},
-		registerWorkspace: true,
-	})
-	f.pressNode(f.waitProjectRow("workspace", 10*time.Second))
-
-	// The Always allow answer writes the rule the way the approval dock's
-	// second option does.
-	approvalAskAndOpen(f, "read the env file")
-	chooseDockOption(f, "approval-option-1")
-	f.waitTree(20*time.Second, "the first turn to complete", composerIdle)
-
-	var saved struct {
-		Items []struct {
-			ID       string `json:"id"`
-			Action   string `json:"action"`
-			Resource string `json:"resource"`
-		} `json:"items"`
-	}
-	if err := f.api.do("GET", "/api/v1/permissions/saved?workspaceID="+f.workspaceID, nil, &saved); err != nil {
-		t.Fatalf("list saved rules: %v", err)
-	}
-	if len(saved.Items) != 1 {
-		t.Fatalf("the Always answer saved %d rules, want 1", len(saved.Items))
-	}
-	rule := saved.Items[0]
-
-	// The page's row carries the rule: its Edit control is the marker the
-	// navigation waits for.
-	openSettings(f)
-	gotoSettingsPage(f, "permissions", "rule-edit-"+rule.ID)
-	f.waitTree(5*time.Second, "the rule's action and resource to show", func(s *treeSnapshot) bool {
-		return s.hasText(rule.Action) && s.hasText(rule.Resource)
-	})
-
-	// The inline edit patches the resource: the row re-renders with the
-	// saved value once the edit closes.
-	f.press("rule-edit-" + rule.ID)
-	f.waitTree(5*time.Second, "the inline editor", func(s *treeSnapshot) bool {
-		return s.byKey("rule-edit") != nil
-	})
-	f.typeInto("rule-edit", ".envx")
-	pressLabelWhenEnabled(f, "Save")
-	f.waitTree(10*time.Second, "the edited resource to show", func(s *treeSnapshot) bool {
-		tree := f.client.tree(f.winID)
-		return tree.byKey("rule-edit") == nil && tree.hasText(".envx")
-	})
-	var after struct {
-		Items []struct {
-			ID       string `json:"id"`
-			Resource string `json:"resource"`
-		} `json:"items"`
-	}
-	if err := f.api.do("GET", "/api/v1/permissions/saved?workspaceID="+f.workspaceID, nil, &after); err != nil {
-		t.Fatalf("list saved rules after the edit: %v", err)
-	}
-	if len(after.Items) != 1 || after.Items[0].Resource != ".envx" {
-		t.Errorf("the edit patched %+v, want one rule with resource .envx", after.Items)
-	}
-
-	// The row's delete empties the list, on the page and on the server.
-	f.pressLabel("Delete")
-	f.waitTree(10*time.Second, "the rule row to vanish", func(s *treeSnapshot) bool {
-		tree := f.client.tree(f.winID)
-		return tree.byKey("rule-edit-"+rule.ID) == nil && tree.hasText("No saved rules")
-	})
-	var empty struct {
-		Items []struct{} `json:"items"`
-	}
-	if err := f.api.do("GET", "/api/v1/permissions/saved?workspaceID="+f.workspaceID, nil, &empty); err != nil {
-		t.Fatalf("list saved rules after the delete: %v", err)
-	}
-	if len(empty.Items) != 0 {
-		t.Errorf("the delete left %d rules on the server", len(empty.Items))
-	}
+// pickProjectFolder enters a folder in the picker keyed prefix: pressing the
+// row's trailing chevron opens it, which makes it the picker's choice. The
+// picker takes no typed path.
+func (f *appFixture) pickProjectFolder(prefix, path string) {
+	f.t.Helper()
+	open := f.waitTree(10*time.Second, "the "+filepath.Base(path)+" folder row", func(s *treeSnapshot) bool {
+		return s.byKey(prefix+"-open-"+path) != nil
+	}).byKey(prefix + "-open-" + path)
+	f.pressNode(open)
 }
 
-// evalSymlinks resolves one path the way the server records it.
-func evalSymlinks(t *testing.T, path string) string {
-	t.Helper()
-	resolved, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		t.Fatalf("resolve %s: %v", path, err)
-	}
-	return resolved
+// waitServerRoot waits for the workspace to point at root on the server.
+func (f *appFixture) waitServerRoot(workspaceID, root string) {
+	f.t.Helper()
+	f.waitTree(15*time.Second, "the project to point at "+filepath.Base(root), func(s *treeSnapshot) bool {
+		var fresh struct {
+			Items []struct {
+				ID   string `json:"id"`
+				Root string `json:"root"`
+			} `json:"items"`
+		}
+		if err := f.api.do("GET", "/api/v1/workspaces", nil, &fresh); err != nil {
+			return false
+		}
+		for _, ws := range fresh.Items {
+			if ws.ID == workspaceID && ws.Root == root {
+				return true
+			}
+		}
+		return false
+	})
 }
 
-// TestWorkspacesRegisterRenameRelocate protects the Projects page: the
-// register form adds a real folder, the row renames through its display
-// name, the relocate points the same workspace at another folder, and the
-// details view summarizes the workspace — the server's record following
-// each step.
-func TestWorkspacesRegisterRenameRelocate(t *testing.T) {
+// TestProjectsAddRenameRelocateDetails protects the Projects page: the
+// listing carries no folder form; + opens the add page, whose picker adds a
+// real folder; the row renames through its display name; the relocate page
+// points the same workspace at another folder; and the details view
+// summarizes it.
+func TestProjectsAddRenameRelocateDetails(t *testing.T) {
 	t.Parallel()
 
 	f := startApp(t, startOptions{
 		stub: []stubTurn{{Text: []string{"a reply"}}},
 	})
-	extraA := f.dir + "/extra-a"
-	extraB := f.dir + "/extra-b"
+	// The folders sit under the daemon's home, where the picker starts.
+	extraA := f.home + "/extra-a"
+	extraB := f.home + "/extra-b"
 	if err := writeFiles(extraA, map[string]string{"A.md": "# a\n"}); err != nil {
 		t.Fatal(err)
 	}
@@ -141,23 +73,34 @@ func TestWorkspacesRegisterRenameRelocate(t *testing.T) {
 	extraB = evalSymlinks(t, extraB)
 
 	openSettings(f)
-	gotoSettingsPage(f, "workspaces", "workspace-root")
-	if f.client.tree(f.winID).hasText("No projects yet") == false {
-		t.Errorf("the empty page does not say so\n%s", f.client.tree(f.winID).summarize(80))
+	gotoSettingsPage(f, "workspaces", "workspaces-add")
+	if tree := f.client.tree(f.winID); tree.hasText("No projects yet") == false {
+		t.Errorf("the empty page does not say so\n%s", tree.summarize(80))
+	}
+	if tree := f.client.tree(f.winID); tree.byKey("workspace-form-home") != nil ||
+		tree.byRolePrefix("textField", "Folder path") != nil {
+		t.Errorf("the Projects listing carries a folder form of its own\n%s", tree.summarize(80))
 	}
 
-	// The register's submit stays disabled while the path is empty.
-	f.waitTree(5*time.Second, "the submit to stay disabled while empty", func(s *treeSnapshot) bool {
-		submit := f.client.tree(f.winID).byKey("workspace-submit-root")
-		return submit != nil && submit.Disabled()
+	// + opens the add page: the server's picker and no path field.
+	f.press("workspaces-add")
+	f.waitTree(10*time.Second, "the add page", func(s *treeSnapshot) bool {
+		return s.byKey("workspace-submit-folder") != nil && s.byKey("workspace-form-home") != nil
 	})
+	if tree := f.client.tree(f.winID); tree.byRolePrefix("textField", "Folder path") != nil {
+		t.Errorf("the add page still takes a folder path as typed text\n%s", tree.summarize(80))
+	}
 
-	// The registered row appears with the folder's own name. The typed
-	// path registers the folder.
-	f.typeInto("workspace-root", extraA)
-	f.press("workspace-submit-root")
-	f.waitTree(15*time.Second, "the registered row", func(s *treeSnapshot) bool {
-		return s.hasText("extra-a")
+	// Entering the folder makes it the choice — the page names it under the
+	// list — and the primary action follows.
+	f.pickProjectFolder("workspace-form", extraA)
+	submit := f.waitTree(10*time.Second, "the picked folder to become the choice", func(s *treeSnapshot) bool {
+		button := s.byKey("workspace-submit-folder")
+		return button != nil && !button.Disabled() && s.hasText(extraA)
+	}).byKey("workspace-submit-folder")
+	f.pressNode(submit)
+	f.waitTree(15*time.Second, "back on the listing with the registered row", func(s *treeSnapshot) bool {
+		return s.hasText("extra-a") && s.byKey("workspaces-add") != nil && s.hasText("Project added")
 	})
 	var list struct {
 		Items []struct {
@@ -189,42 +132,31 @@ func TestWorkspacesRegisterRenameRelocate(t *testing.T) {
 		return s.hasText("Extra Project")
 	})
 
-	// Relocate through the row's form: the same workspace points at the
-	// other folder; sessions keep their history. The press waits for the
-	// row's control and retries once — the page's re-renders can swallow
-	// a press that lands between two frames.
+	// Relocate through its own page: the same picker, pointed at the other
+	// folder. The press waits for the row's control and retries once — the
+	// page's re-renders can swallow a press that lands between two frames.
 	f.pressNode(f.waitTree(5*time.Second, "the row's relocate control", func(s *treeSnapshot) bool {
 		return s.byKey("workspace-relocate") != nil
 	}).byKey("workspace-relocate"))
-	if !f.waitTreeOk(5*time.Second, func(s *treeSnapshot) bool {
-		return s.byKey("workspace-root") != nil
+	if !f.waitTreeOk(10*time.Second, func(s *treeSnapshot) bool {
+		return s.byKey("workspace-form-home") != nil
 	}) {
 		f.pressNode(f.client.tree(f.winID).byKey("workspace-relocate"))
+		f.waitTree(10*time.Second, "the relocate page", func(s *treeSnapshot) bool {
+			return s.byKey("workspace-form-home") != nil
+		})
 	}
-	f.waitTree(5*time.Second, "the relocate form", func(s *treeSnapshot) bool {
-		return s.byKey("workspace-root") != nil
-	})
-	f.typeInto("workspace-root", extraB)
-	f.press("workspace-submit-root")
-	f.waitTree(15*time.Second, "the relocation to land", func(s *treeSnapshot) bool {
-		var fresh struct {
-			Items []struct {
-				ID   string `json:"id"`
-				Root string `json:"root"`
-			} `json:"items"`
-		}
-		if err := f.api.do("GET", "/api/v1/workspaces", nil, &fresh); err != nil {
-			return false
-		}
-		for _, ws := range fresh.Items {
-			if ws.ID == workspaceID && ws.Root == extraB {
-				return true
-			}
-		}
-		return false
-	})
-	f.waitTree(5*time.Second, "the relocation's note", func(s *treeSnapshot) bool {
-		return s.hasText("Project folder updated")
+	if !f.client.tree(f.winID).hasText("Choose a new folder for Extra Project.") {
+		t.Errorf("the relocate page does not name the project\n%s", f.client.tree(f.winID).summarize(80))
+	}
+	f.pickProjectFolder("workspace-form", extraB)
+	f.pressNode(f.waitTree(10*time.Second, "the new folder to become the choice", func(s *treeSnapshot) bool {
+		button := s.byKey("workspace-submit-folder")
+		return button != nil && !button.Disabled() && s.hasText(extraB)
+	}).byKey("workspace-submit-folder"))
+	f.waitServerRoot(workspaceID, extraB)
+	f.waitTree(10*time.Second, "back on the listing with the relocation's note", func(s *treeSnapshot) bool {
+		return s.hasText("Project folder updated") && s.byKey("workspaces-add") != nil
 	})
 
 	// The details view summarizes the workspace: real counts from the
@@ -237,4 +169,14 @@ func TestWorkspacesRegisterRenameRelocate(t *testing.T) {
 	if !f.client.tree(f.winID).hasText("Extra Project") {
 		t.Error("the workspace row vanished during the overview")
 	}
+}
+
+// evalSymlinks resolves one path the way the server records it.
+func evalSymlinks(t *testing.T, path string) string {
+	t.Helper()
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		t.Fatalf("resolve %s: %v", path, err)
+	}
+	return resolved
 }

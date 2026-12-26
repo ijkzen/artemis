@@ -19,9 +19,13 @@ const (
 	mobileWorkspaceSheetMaxDetent  = 0.92
 	mobileWorkspaceSheetMaxWidth   = 560
 	mobileWorkspaceFolderListCap   = 264
+	mobileWorkspaceFolderPageCap   = 440
 	mobileWorkspaceFolderRowHeight = 48
 )
 
+// openWorkspaceEditor opens the project sheet in one mode and, for the two
+// folder forms, starts the picker — at the server's home for an add, at the
+// project's current folder for a relocation.
 func (m *Mobile) openWorkspaceEditor(mode string, workspace clientcore.Workspace) {
 	m.workspaceMode = mode
 	m.workspaceEditorOpen = true
@@ -31,13 +35,50 @@ func (m *Mobile) openWorkspaceEditor(mode string, workspace clientcore.Workspace
 	m.workspaceErr = ""
 	m.workspaceOverview = nil
 	m.resetMobileWorkspaceBrowser()
+	switch mode {
+	case "register":
+		m.browseMobileWorkspaceDirectories("")
+	case "relocate":
+		m.browseMobileWorkspaceDirectories(workspace.Root)
+	}
+}
+
+// openWorkspaceAddPage pushes the Projects settings page's add page and
+// starts the picker at the server's home.
+func (m *Mobile) openWorkspaceAddPage() {
+	if _, _, ok := m.activeServer(); !ok {
+		return
+	}
+	m.mu.Lock()
+	m.workspaceErr = ""
+	m.mu.Unlock()
+	m.workspaceRootDraft = ""
+	m.resetMobileWorkspaceBrowser()
+	m.pushSettingsPath(workspaceFormRoutePath)
+	m.browseMobileWorkspaceDirectories("")
+}
+
+// closeWorkspaceAddPage pops the add page without adding anything, dropping
+// its choice and listing so the next visit starts at the server's home.
+func (m *Mobile) closeWorkspaceAddPage() {
+	m.workspaceRootDraft = ""
+	m.resetMobileWorkspaceBrowser()
+	m.mu.Lock()
+	m.workspaceErr = ""
+	m.mu.Unlock()
+	m.closeSettingsFormRoute()
+}
+
+// workspacePickerOpen reports whether a surface showing the folder picker is
+// up: the project sheet, or the settings add page.
+func (m *Mobile) workspacePickerOpen() bool {
+	return m.workspaceEditorOpen || m.settingsRouterPath() == workspaceFormRoutePath
 }
 
 func (m *Mobile) resetMobileWorkspaceBrowser() {
 	m.workspaceBrowseGen++
 	m.workspaceOpenAfterClick = ""
 	m.workspaceOpenNext = ""
-	m.workspaceBrowseOpen = false
 	m.workspaceShowHidden = false
 	m.workspaceBrowse = nil
 	m.workspaceBrowseTarget = ""
@@ -68,6 +109,73 @@ func (m *Mobile) cancelMobileWorkspaceEditor() {
 		}
 	}
 	m.closeWorkspaceEditor()
+}
+
+// workspaceAddView is the Projects page's add page, its third level: the
+// server's folder picker fills the body above Cancel and the primary action.
+// There is no path field — the folder always comes from the list, where a
+// single tap picks a row and a double tap or the chevron opens it.
+func (m *Mobile) workspaceAddView(c *ui.Context) {
+	t := c.Theme()
+	scale := clientui.TextScale(c)
+	_, serverID, ok := m.activeServer()
+	title := msg(c, "shell.addProject", nil)
+	backLabel := msg(c, "common.back", nil)
+	cancelLabel := msg(c, "common.cancel", nil)
+	m.mu.Lock()
+	busy := m.workspaceBusy
+	browseBusy := m.workspaceBrowseBusy
+	browseErr := m.workspaceBrowseError
+	listing := m.workspaceBrowse
+	chosen := m.workspaceRootDraft
+	errText := m.workspaceErr
+	m.mu.Unlock()
+	if ok && listing == nil && !browseBusy && browseErr == "" {
+		m.browseMobileWorkspaceDirectories("")
+	}
+	busyLabel := ""
+	if busy {
+		busyLabel = msg(c, "settings.workspaces.adding", nil)
+	}
+	ui.Column(c.Key("workspace-add-page")).Fill().Background(t.Background).Children(func() {
+		m.pageTitleBar(c, title, func() {
+			if clientui.QuietIcon(c, "workspace-add-back", backLabel, backLabel, icons.ArrowLeft,
+				clientui.QuietIconOptions{Density: clientui.DensityComfortable}).Clicked() {
+				m.closeWorkspaceAddPage()
+			}
+		}, nil)
+		ui.Scroll(c).Grow(1).FillWidth().Children(func() {
+			ui.Column(c).Padding(4, 16, 24, 16).Gap(12).FillWidth().Children(func() {
+				if ok {
+					ui.Text(c, msg(c, "settings.workspaces.dialogHint", map[string]any{
+						"server": m.serverDisplayName(serverID),
+					})).FontSize(13 * scale).TextColor(t.TextMuted).LineHeight(1.45)
+				}
+				m.mobileWorkspaceBrowser(c, mobileWorkspaceFolderPageCap)
+				if errText != "" {
+					ui.Text(c, errText).FontSize(13 * scale).TextColor(t.Danger).Role(ui.RoleAlert)
+				}
+				ui.Row(c).FillWidth().Gap(clientui.Space8).Children(func() {
+					if clientui.TouchButton(c, clientui.TouchButtonOptions{
+						Key: "workspace-add-cancel", Label: cancelLabel, Disabled: busy,
+					}).Clicked() {
+						m.closeWorkspaceAddPage()
+					}
+					ui.Spacer(c)
+					addLabel := title
+					if busyLabel != "" {
+						addLabel = busyLabel
+					}
+					if clientui.TouchButton(c, clientui.TouchButtonOptions{
+						Key: "workspace-add-submit", Label: addLabel, Primary: true,
+						Disabled: !ok || busy || browseBusy || strings.TrimSpace(chosen) == "",
+					}).Clicked() {
+						m.registerMobileWorkspace()
+					}
+				})
+			})
+		})
+	})
 }
 
 // workspaceManagementSheet is the project form's bottom sheet (DESIGN.md
@@ -184,61 +292,19 @@ func (m *Mobile) mobileWorkspaceSheetCopy(c *ui.Context) (title, hint string) {
 	return "", ""
 }
 
-// mobileWorkspaceFolderForm pairs a visible folder-path label and input with
-// the inline server-folder browser (SET-02, CPY-01).
+// mobileWorkspaceFolderForm is the add and relocate form's body: the
+// server's folder picker, always open (SET-02, CPY-01). A single tap picks a
+// row, a double tap or the chevron opens it; there is no path to type.
 func (m *Mobile) mobileWorkspaceFolderForm(c *ui.Context) {
 	t := c.Theme()
 	scale := clientui.TextScale(c)
 	ui.Column(c).FillWidth().Gap(12).Children(func() {
-		ui.Column(c).FillWidth().Gap(4).Children(func() {
-			label := ui.Text(c, msg(c, "settings.workspaces.folderPath", nil)).
-				FontSize(13 * scale).TextColor(t.TextMuted)
-			buildInput := func() ui.Element {
-				input := ui.TextInput(c.Key("mobile-workspace-root"), &m.workspaceRootDraft).
-					Label(msg(c, "settings.workspaces.folderPath", nil)).
-					Placeholder(msg(c, "mobile.ws.pathPlaceholder", nil)).
-					LabelledBy(label).Invalid(m.workspaceErr != "").
-					FontSize(16*scale).MinHeight(44).Padding(6, 12).Radius(8).
-					Disabled(m.workspaceBusy)
-				if input.Submitted() {
-					m.submitMobileWorkspaceFolder()
-				}
-				return input
-			}
-			buildBrowse := func() ui.Element {
-				browseLabel := msg(c, "settings.workspaces.browse", nil)
-				browse := ui.Button(c.Key("mobile-workspace-browse"), "").Label(browseLabel).
-					MinHeight(44).Padding(6, 12).Radius(8).Gap(6).Disabled(m.workspaceBusy)
-				clientui.Tooltip(c, browse, browseLabel)
-				if m.workspaceBrowseOpen {
-					browse.Background(t.SurfacePressed)
-				}
-				browse.Children(func() {
-					ui.Icon(c, icons.FolderOpen).FontSize(16).TextColor(t.TextMuted)
-					ui.Text(c, browseLabel).FontSize(16 * scale).TextColor(t.Text).SingleLine()
-				})
-				if browse.Clicked() {
-					m.toggleMobileWorkspaceBrowser()
-				}
-				return browse
-			}
-			if scale > 1.25 {
-				ui.Column(c).FillWidth().Gap(8).AlignItems(ui.Start).Children(func() {
-					buildInput().FillWidth()
-					buildBrowse()
-				})
-			} else {
-				ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-					buildInput().Grow(1)
-					buildBrowse().Shrink(0)
-				})
-			}
-			if m.workspaceErr != "" {
-				ui.Text(c, m.workspaceErr).FontSize(13 * scale).TextColor(t.Danger).Role(ui.RoleAlert)
-			}
-		})
-		if m.workspaceBrowseOpen {
-			m.mobileWorkspaceBrowser(c)
+		if m.workspaceBrowse == nil && !m.workspaceBrowseBusy && m.workspaceBrowseError == "" {
+			m.browseMobileWorkspaceDirectories("")
+		}
+		m.mobileWorkspaceBrowser(c, mobileWorkspaceFolderListCap)
+		if m.workspaceErr != "" {
+			ui.Text(c, m.workspaceErr).FontSize(13 * scale).TextColor(t.Danger).Role(ui.RoleAlert)
 		}
 	})
 }
@@ -328,27 +394,11 @@ func (m *Mobile) mobileWorkspaceFooter(c *ui.Context) {
 	}
 }
 
-func (m *Mobile) submitMobileWorkspaceFolder() {
-	if m.workspaceBusy || m.workspaceBrowseBusy || strings.TrimSpace(m.workspaceRootDraft) == "" {
-		return
-	}
-	if m.workspaceMode == "register" {
-		m.registerMobileWorkspace()
-	} else {
-		m.updateMobileWorkspace(true)
-	}
-}
-
-func (m *Mobile) toggleMobileWorkspaceBrowser() {
-	m.workspaceBrowseOpen = !m.workspaceBrowseOpen
-	if m.workspaceBrowseOpen && m.workspaceBrowse == nil && !m.workspaceBrowseBusy {
-		m.browseMobileWorkspaceDirectories(strings.TrimSpace(m.workspaceRootDraft))
-	}
-}
-
-// mobileWorkspaceBrowser browses the server's folders inside the sheet: Up,
-// Home, and hidden-folder toggles above a virtualized touch list (PERF-02).
-func (m *Mobile) mobileWorkspaceBrowser(c *ui.Context) {
+// mobileWorkspaceBrowser browses the server's folders: the current folder
+// as read-only text between Up and Home on the left and the hidden-folder
+// toggle on the right, above a virtualized touch list (PERF-02) capped at
+// listCap DIPs.
+func (m *Mobile) mobileWorkspaceBrowser(c *ui.Context, listCap float32) {
 	t := c.Theme()
 	scale := clientui.TextScale(c)
 	listing := m.workspaceBrowse
@@ -390,15 +440,24 @@ func (m *Mobile) mobileWorkspaceBrowser(c *ui.Context) {
 				m.workspaceShowHidden = !m.workspaceShowHidden
 			}
 		})
-		m.mobileWorkspaceBrowserBody(c, listing)
+		m.mobileWorkspaceBrowserBody(c, listing, listCap)
 		if listing != nil && listing.Truncated {
 			ui.Text(c, msg(c, "settings.workspaces.truncated", nil)).FontSize(13*scale).
 				TextColor(t.TextMuted).Padding(4, 8)
 		}
 	})
+	// The choice under the list — the opened folder, or the row the user
+	// tapped — named in text, the desktop form's line: with no path field,
+	// this is where the folder about to be added reads from.
+	ui.Text(c, msg(c, "settings.workspaces.selectedFolder", nil)).FontSize(13 * scale).TextColor(t.TextMuted)
+	if chosen := m.workspaceRootDraft; chosen != "" {
+		ui.Text(c, chosen).Font("monospace").FontSize(13 * scale).TextColor(t.Text)
+	} else {
+		ui.Text(c, msg(c, "settings.workspaces.noSelection", nil)).FontSize(13 * scale).TextColor(t.TextMuted)
+	}
 }
 
-func (m *Mobile) mobileWorkspaceBrowserBody(c *ui.Context, listing *clientcore.ServerDirectoryList) {
+func (m *Mobile) mobileWorkspaceBrowserBody(c *ui.Context, listing *clientcore.ServerDirectoryList, listCap float32) {
 	t := c.Theme()
 	scale := clientui.TextScale(c)
 	if m.workspaceFolderListReset {
@@ -450,7 +509,7 @@ func (m *Mobile) mobileWorkspaceBrowserBody(c *ui.Context, listing *clientcore.S
 		m.workspaceFolderList.Label = func(i int) string { return visible[i].Name }
 		m.workspaceFolderList.Selected = &m.workspaceFolderSelected
 		m.workspaceFolderList.SelectionColor = t.SurfacePressed
-		height := min(float32(len(visible))*mobileWorkspaceFolderRowHeight+float32(len(visible)-1)*4, mobileWorkspaceFolderListCap)
+		height := min(float32(len(visible))*mobileWorkspaceFolderRowHeight+float32(len(visible)-1)*4, listCap)
 		folders := ui.List(c.Key("mobile-workspace-folders"), &m.workspaceFolderList, len(visible)).
 			FillWidth().Height(height).Gap(4).
 			Label(msg(c, "settings.workspaces.folders", nil))
@@ -467,8 +526,8 @@ func (m *Mobile) mobileWorkspaceBrowserBody(c *ui.Context, listing *clientcore.S
 	}
 }
 
-// mobileWorkspaceFolderRow selects a folder on a single tap (filling the
-// path field) and enters it on a double tap or from its trailing chevron.
+// mobileWorkspaceFolderRow takes a folder on a single tap (it becomes the
+// sheet's choice) and enters it on a double tap or from its trailing chevron.
 func (m *Mobile) mobileWorkspaceFolderRow(c *ui.Context, entry clientcore.ServerDirectoryEntry) {
 	t := c.Theme()
 	scale := clientui.TextScale(c)
@@ -596,12 +655,18 @@ func mobileWorkspaceOverviewAction(c *ui.Context, key, label string, icon *ui.SV
 	}
 }
 
+// registerMobileWorkspace adds the folder the picker chose. From the sheet
+// the outcome opens the new project's overview; from the settings add page
+// it pops the page and reports the add.
 func (m *Mobile) registerMobileWorkspace() {
 	server, _, ok := m.activeServer()
 	if !ok {
 		return
 	}
 	root := strings.TrimSpace(m.workspaceRootDraft)
+	if root == "" {
+		return
+	}
 	m.workspaceBusy = true
 	m.workspaceErr = ""
 	go func() {
@@ -614,6 +679,14 @@ func (m *Mobile) registerMobileWorkspace() {
 			m.workspaceBusy = false
 			if err != nil {
 				m.workspaceErr = msgNow("settings.workspaces.addFailed", map[string]any{"error": mobileWorkspaceErrorText(err)})
+				return
+			}
+			if m.settingsRouterPath() == workspaceFormRoutePath {
+				m.mu.Lock()
+				m.pendingToast = &ui.Toast{Title: msgNow("settings.workspaces.registered", nil), Type: "success"}
+				m.mu.Unlock()
+				m.resetMobileWorkspaceBrowser()
+				m.leaveSettingsFormPath(workspaceFormRoutePath)
 				return
 			}
 			m.openWorkspaceEditor("overview", *workspace)
@@ -731,6 +804,10 @@ func (m *Mobile) refreshMobileWorkspaceOverview() {
 	}()
 }
 
+// browseMobileWorkspaceDirectories asks the server for one folder's
+// subfolders; an empty path is the server's home. The opened folder becomes
+// the chosen one, and a reply is dropped when a newer browse superseded it
+// or no surface showing the picker is up.
 func (m *Mobile) browseMobileWorkspaceDirectories(path string) {
 	server, _, ok := m.activeServer()
 	if !ok {
@@ -738,14 +815,13 @@ func (m *Mobile) browseMobileWorkspaceDirectories(path string) {
 	}
 	m.workspaceBrowseGen++
 	gen := m.workspaceBrowseGen
-	draftAtStart := m.workspaceRootDraft
 	m.workspaceBrowseBusy = true
 	m.workspaceBrowseError = ""
 	m.workspaceBrowseTarget = path
 	go func() {
 		listing, err := server.Connection().ServerDirectories(context.Background(), path)
 		m.onMain(func() {
-			if gen != m.workspaceBrowseGen || !m.workspaceEditorOpen {
+			if gen != m.workspaceBrowseGen || !m.workspacePickerOpen() {
 				return
 			}
 			m.workspaceBrowseBusy = false
@@ -756,11 +832,7 @@ func (m *Mobile) browseMobileWorkspaceDirectories(path string) {
 			m.workspaceBrowseError = ""
 			m.workspaceBrowse = listing
 			m.workspaceBrowseTarget = listing.Path
-			// A navigation updates the path field unless the user typed while
-			// the listing was in flight.
-			if m.workspaceRootDraft == draftAtStart || m.workspaceRootDraft == path {
-				m.workspaceRootDraft = listing.Path
-			}
+			m.workspaceRootDraft = listing.Path
 			m.workspaceFolderListReset = true
 		})
 	}()

@@ -669,9 +669,6 @@ type startOptions struct {
 	// effortLevels defines two reasoning variants on the scripted model,
 	// so the composer's effort cycling has levels to walk.
 	effortLevels bool
-	// unknownConfigKey plants an unknown key in the global config, so the
-	// daemon's resolution reports a diagnostic the config page shows.
-	unknownConfigKey bool
 }
 
 func startApp(t *testing.T, opts startOptions) *appFixture {
@@ -725,10 +722,6 @@ func startApp(t *testing.T, opts startOptions) *appFixture {
 		}
 		if err := os.MkdirAll(f.configDir, 0o755); err != nil {
 			t.Fatal(err)
-		}
-		if opts.unknownConfigKey {
-			config = strings.Replace(config, `"model": "scripted/m1",`,
-				"\"model\": \"scripted/m1\",\n  \"e2eUnknownKey\": true,", 1)
 		}
 		if err := os.WriteFile(filepath.Join(f.configDir, "artemis.json"), []byte(config), 0o600); err != nil {
 			t.Fatal(err)

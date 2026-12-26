@@ -258,6 +258,8 @@ func (m *Mobile) settingsRouteView(c *ui.Context, r *ui.Route) {
 		m.skillFormView(c)
 	case r.Match(commandFormRoutePath):
 		m.commandFormView(c)
+	case r.Match(workspaceFormRoutePath):
+		m.workspaceAddView(c)
 	case r.Match(providerNewRoutePath):
 		if server, _, ok := m.activeServer(); ok {
 			m.providerDetailPage(c, server, true)

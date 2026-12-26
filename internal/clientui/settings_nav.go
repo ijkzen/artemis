@@ -22,11 +22,13 @@ type SettingsGroup struct {
 	Categories []string
 }
 
-// SettingsGroups is the settings page's nav, three titled groups.
+// SettingsGroups is the settings page's nav, three titled groups. The
+// session defaults (default agent, default model) live on the Agents page,
+// and saved permission rules have no settings page.
 var SettingsGroups = []SettingsGroup{
 	{ID: "basics", TitleKey: "settings.group.basics", Categories: []string{"general", "servers", "about"}},
-	{ID: "agentCapabilities", TitleKey: "settings.group.agentCapabilities", Categories: []string{"providers", "agents", "commands", "skills", "permissions", "mcp"}},
-	{ID: "dataAndStats", TitleKey: "settings.group.dataAndStats", Categories: []string{"workspaces", "config"}},
+	{ID: "agentCapabilities", TitleKey: "settings.group.agentCapabilities", Categories: []string{"providers", "agents", "commands", "skills", "mcp"}},
+	{ID: "dataAndStats", TitleKey: "settings.group.dataAndStats", Categories: []string{"workspaces"}},
 }
 
 // SettingsCategories is the settings page's category list, in the groups'
@@ -57,10 +59,6 @@ func SettingsCategoryIcon(category string) *ui.SVG {
 		return icons.TerminalCommand
 	case "skills":
 		return icons.WandSparkles
-	case "permissions":
-		return icons.Shield
-	case "config":
-		return icons.SlidersHorizontal
 	case "mcp":
 		return icons.Cable
 	case "about":

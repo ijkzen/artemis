@@ -119,6 +119,18 @@ func TestAuditScreenInvariantsOnEveryFixture(t *testing.T) {
 			auditSettle(tt, auditMotionPrefs)
 			return tt
 		}},
+		{name: "settings projects", w: 840, h: 1000, open: func(t *testing.T) *ui.Tester {
+			tt := openProjects(t, newDesktopHarness(t))
+			auditSettle(tt, auditMotionPrefs)
+			return tt
+		}},
+		{name: "settings projects add", w: 840, h: 1000, open: func(t *testing.T) *ui.Tester {
+			tt := openProjects(t, newDesktopHarness(t))
+			clickButton(t, tt, "Add project")
+			awaitSettings(t, tt, func() bool { return textsContain(tt.Texts(), "repo-two") }, "the add page's folder list")
+			auditSettle(tt, auditMotionPrefs)
+			return tt
+		}},
 	}
 	fixtures = append(fixtures, dialogAuditFixtures()...)
 

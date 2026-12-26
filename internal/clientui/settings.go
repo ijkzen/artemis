@@ -276,6 +276,13 @@ func SettingsSelect(c *ui.Context, key string, open *bool, width float32, value 
 	})
 }
 
+// SettingsSelectLabeled is SettingsSelect with its full options, for a
+// compact trigger whose accessible name differs from its value — a setting
+// whose name should travel with the choice a screen reader announces.
+func SettingsSelectLabeled(c *ui.Context, o SettingsSelectOptions) bool {
+	return settingsSelect(c, o)
+}
+
 // SettingsSelectTouch is the touch select: a 44-DIP trigger at 16px text
 // over 44-DIP popup rows, the same anatomy as the desktop's with the touch
 // metrics (A11Y-03).

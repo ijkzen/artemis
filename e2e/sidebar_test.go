@@ -3,7 +3,6 @@
 package e2e_test
 
 import (
-	"strings"
 	"testing"
 	"time"
 )
@@ -232,9 +231,10 @@ func TestSidebarSessionContextMenuRenameCopyDelete(t *testing.T) {
 }
 
 // TestSidebarProjectPickerCRUD protects the project picker: Add project
-// opens the browser dialog, typing the folder's path and choosing it
-// enables Add, the row appears, and the project renames and deletes
-// through its own context menu and dialog.
+// opens the picker dialog, which takes the folder from the server's list —
+// never a typed path — and entering a folder enables Add; the row appears,
+// and the project renames and deletes through its own context menu and
+// dialog.
 func TestSidebarProjectPickerCRUD(t *testing.T) {
 	// Not parallel: real key / inline-focus edits need OS window focus.
 
@@ -243,14 +243,16 @@ func TestSidebarProjectPickerCRUD(t *testing.T) {
 		workspaceFiles:    map[string]string{"README.md": "# e2e workspace\n"},
 		registerWorkspace: true,
 	})
-	// A second folder on disk, not yet a project.
-	extra := f.dir + "/project-extra"
+	// A second folder on disk, not yet a project, under the daemon's home
+	// where the picker starts.
+	extra := f.home + "/project-extra"
 	if err := writeFiles(extra, map[string]string{"NOTES.md": "# extra\n"}); err != nil {
 		t.Fatal(err)
 	}
+	extra = evalSymlinks(t, extra)
 
-	// Add project through the picker's browser. The + control only
-	// renders while the Projects section is hovered.
+	// Add project through the picker. The + control only renders while the
+	// Projects section is hovered.
 	header := f.client.tree(f.winID).byKey("projects-toggle")
 	if header == nil {
 		t.Fatal("the Projects section header is missing")
@@ -263,26 +265,12 @@ func TestSidebarProjectPickerCRUD(t *testing.T) {
 	f.waitTree(5*time.Second, "the picker dialog to open", func(s *treeSnapshot) bool {
 		return s.byKey("workspace-picker-panel") != nil
 	})
-	path := f.client.tree(f.winID).byKey("workspace-picker-path")
-	if path == nil {
-		t.Fatal("the picker's path field is missing")
+	if f.client.tree(f.winID).byRolePrefix("textField", "Folder path") != nil {
+		t.Error("the picker still takes a folder path as typed text")
 	}
-	f.client.actIDText(f.winID, path.ID, "setValue", f.dir)
-	f.client.rawInput(f.winID, inputEvent{Type: "key", Key: "Enter"})
-	f.settle()
 
-	// The extra folder's row appears in the listing; selecting it arms Add.
-	f.waitTree(10*time.Second, "the extra folder to list", func(s *treeSnapshot) bool {
-		if row := s.find(func(n *treeNode) bool { return strings.Contains(n.keyString, extra) }); row != nil {
-			return true
-		}
-		return s.byLabel("project-extra") != nil
-	})
-	choose := f.client.tree(f.winID).find(func(n *treeNode) bool { return strings.Contains(n.keyString, extra) })
-	if choose == nil {
-		t.Fatal("the extra folder row vanished")
-	}
-	f.pressNode(choose)
+	// Entering the extra folder makes it the picker's choice and arms Add.
+	f.pickProjectFolder("workspace-picker", extra)
 	addButton := f.waitTree(5*time.Second, "Add to arm", func(s *treeSnapshot) bool {
 		button := s.byKey("workspace-picker-add")
 		return button != nil && !button.Disabled()

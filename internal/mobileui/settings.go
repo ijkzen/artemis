@@ -93,8 +93,6 @@ func (m *Mobile) settingsCategoryListPage(c *ui.Context, category string) {
 		m.aboutSettingsPage(c)
 	case "mcp":
 		m.mcpListView(c)
-	case "permissions":
-		m.permissionsSettingsPage(c)
 	case "providers":
 		m.providersListView(c)
 	case "skills":
@@ -105,8 +103,6 @@ func (m *Mobile) settingsCategoryListPage(c *ui.Context, category string) {
 		m.agentsListView(c)
 	case "workspaces":
 		m.workspacesSettingsPage(c)
-	case "config":
-		m.configSettingsPage(c)
 	default:
 		m.settingsCategoryList(c)
 	}

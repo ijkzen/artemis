@@ -241,6 +241,7 @@ func (m *Mobile) agentsListView(c *ui.Context) {
 					Label:   msg(c, "settings.agents.search", nil),
 					Density: clientui.DensityComfortable,
 				})
+				m.agentDefaultsCard(c, workspace)
 				// Two usage groups (primary and subagent); `all` appears in both.
 				groups := groupAgents(list, m.agentQuery)
 				if len(groups.primary) > 0 {
@@ -528,7 +529,9 @@ func (m *Mobile) agentFormView(c *ui.Context) {
 				})
 				m.agentField(c, msg(c, "settings.agents.fieldModelThought", nil), false, func() {
 					// Local draft pair only; Save still performs the write.
-					m.mobileAgentModelPicker(c, "agent-form-model-picker", "form", "", "",
+					m.mobileAgentModelPicker(c, settingsModelPickerSpec{
+						key: "agent-form-model-picker", stateKey: "form",
+					},
 						func() (string, string) { return m.agentForm.model, m.agentForm.thoughtLevel },
 						func(model, thought string) {
 							m.agentForm.model, m.agentForm.thoughtLevel = model, thought
@@ -628,8 +631,11 @@ func (m *Mobile) agentModelPicker(key string) *agentModelPickerUI {
 // trigger, opening the composer model picker in a bottom sheet plus the
 // settings-only inherit row. Every choice patches the override at once.
 func (m *Mobile) agentOverridePicker(c *ui.Context, workspace string, agent mobileAgentView, groupID, groupTitle string) {
-	m.mobileAgentModelPicker(c, "agents-model-"+groupID+"-"+agent.id,
-		"row:"+workspace+"/"+groupID+"/"+agent.id, agent.name, groupTitle,
+	m.mobileAgentModelPicker(c, settingsModelPickerSpec{
+		key:       "agents-model-" + groupID + "-" + agent.id,
+		stateKey:  "row:" + workspace + "/" + groupID + "/" + agent.id,
+		agentName: agent.name, groupTitle: groupTitle,
+	},
 		func() (string, string) {
 			m.mu.Lock()
 			defer m.mu.Unlock()
@@ -645,22 +651,49 @@ func (m *Mobile) agentOverridePicker(c *ui.Context, workspace string, agent mobi
 		})
 }
 
+// settingsModelPickerSpec names one settings model picker: its element and
+// state keys, the copy that keeps its rows' names apart, and its clear row.
+type settingsModelPickerSpec struct {
+	key      string
+	stateKey string
+	// agentName and groupTitle scope a row trigger's accessible label to its
+	// profile and group, so two inherit-default rows never share a name; a
+	// form or page control leaves both empty.
+	agentName, groupTitle string
+	// clearLabel names the row that empties the pair; empty uses the agent
+	// rows' "inherit default".
+	clearLabel string
+	// triggerKey formats the trigger's accessible label with {model} and
+	// panelKey names the sheet; empty uses the agent picker's copy.
+	triggerKey, panelKey string
+}
+
 // mobileAgentModelPicker builds the shared mobile composer trigger and bottom
 // sheet with ModelPickerBody for a settings control. Model and thought level
-// travel as one pair reference (`provider/model#variant`, or "" for inherit).
-// A non-empty agentName gives row triggers a per-profile, per-group accessible
-// name so a `mode: all` row in both groups never duplicates a label.
-func (m *Mobile) mobileAgentModelPicker(c *ui.Context, key, stateKey, agentName, groupTitle string, pair func() (string, string), commit func(model, thought string)) {
-	picker := m.agentModelPicker(stateKey)
+// travel as one pair reference (`provider/model#variant`, or "" for the clear
+// row). pair supplies the live pair and commit stores one chosen pair.
+func (m *Mobile) mobileAgentModelPicker(c *ui.Context, spec settingsModelPickerSpec, pair func() (string, string), commit func(model, thought string)) {
+	picker := m.agentModelPicker(spec.stateKey)
 	curModel, curThought := pair()
 	models := m.agentModelOptions()
-	inheritLabel := msg(c, "settings.agents.modelInherit", nil)
-	if clientui.MobileModelPickerTrigger(c, key, models, clientui.PairModelReference(curModel, curThought),
+	inheritLabel := spec.clearLabel
+	if inheritLabel == "" {
+		inheritLabel = msg(c, "settings.agents.modelInherit", nil)
+	}
+	panelKey := spec.panelKey
+	if panelKey == "" {
+		panelKey = "settings.agents.modelPanel"
+	}
+	triggerKey := spec.triggerKey
+	if triggerKey == "" {
+		triggerKey = "settings.agents.modelPicker"
+	}
+	if clientui.MobileModelPickerTrigger(c, spec.key, models, clientui.PairModelReference(curModel, curThought),
 		inheritLabel, false, func(label string) string {
-			if agentName != "" {
-				return msg(c, "settings.agents.rowModelPicker", map[string]any{"agent": agentName, "group": groupTitle, "model": label})
+			if spec.agentName != "" {
+				return msg(c, "settings.agents.rowModelPicker", map[string]any{"agent": spec.agentName, "group": spec.groupTitle, "model": label})
 			}
-			return msg(c, "settings.agents.modelPicker", map[string]any{"model": label})
+			return msg(c, triggerKey, map[string]any{"model": label})
 		}) {
 		picker.open = true
 	}
@@ -672,7 +705,7 @@ func (m *Mobile) mobileAgentModelPicker(c *ui.Context, key, stateKey, agentName,
 	clientui.MobileSheet(c, &picker.open, clientui.MobileSheetOptions{
 		FitContent: true,
 		MaxWidth:   480,
-		Label:      msg(c, "settings.agents.modelPanel", nil),
+		Label:      msg(c, panelKey, nil),
 	}, func() {
 		ui.Column(c).Padding(4, 16, 24, 16).Gap(8).FillWidth().Children(func() {
 			ui.Text(c, msg(c, "settings.agents.fieldModelThought", nil)).FontSize(20).FontWeight(600)

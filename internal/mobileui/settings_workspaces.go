@@ -14,9 +14,9 @@ import (
 )
 
 // The Workspaces page: the projects the server tracks, each with its facts
-// and actions, and the add action. The actions open the workspace editor's
-// sheet, the shell's own project form — overview, rename, relocate, delete —
-// and the session import rides the system file picker.
+// and actions, and the add action, which pushes the add page — the shell's
+// own project form is the other actions' sheet: overview, rename, relocate,
+// delete. The session import rides the system file picker.
 
 // workspacesSettingsPage is the Workspaces category's page.
 func (m *Mobile) workspacesSettingsPage(c *ui.Context) {
@@ -27,7 +27,7 @@ func (m *Mobile) workspacesSettingsPage(c *ui.Context) {
 		m.settingsPageBar(c, "workspaces", func() {
 			if clientui.QuietIcon(c, "workspaces-add", addLabel, addLabel, icons.Plus,
 				clientui.QuietIconOptions{Density: clientui.DensityComfortable}).Clicked() {
-				m.startWorkspaceRegistration()
+				m.openWorkspaceAddPage()
 			}
 		})
 		ui.Scroll(c).Grow(1).FillWidth().Children(func() {
@@ -103,18 +103,6 @@ func (m *Mobile) workspaceRowActions(c *ui.Context, server *clientcore.ServerCor
 			}
 		})
 	})
-}
-
-// startWorkspaceRegistration opens the add form, the shell's own project
-// sheet, from the settings page.
-func (m *Mobile) startWorkspaceRegistration() {
-	if _, _, ok := m.activeServer(); !ok {
-		return
-	}
-	m.mu.Lock()
-	m.workspaceErr = ""
-	m.mu.Unlock()
-	m.openWorkspaceEditor("register", clientcore.Workspace{})
 }
 
 // importSessions imports a session archive into one workspace: the file
