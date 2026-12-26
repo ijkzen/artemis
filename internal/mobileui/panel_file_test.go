@@ -98,9 +98,18 @@ func TestMobileTranscriptFileChipOpensFullFilePanelTab(t *testing.T) {
 	chip, _ := tt.AccessByRole(ui.RoleButton, "Open src/tracked.txt")
 	tt.ClickAt(chip.Bounds.X+chip.Bounds.W/2, chip.Bounds.Y+chip.Bounds.H/2)
 	auditSettle(tt, auditMotionPrefs)
-	awaitMobile(t, tt, func(tt *ui.Tester) bool {
-		return tt.HasText("MOBILE_FULL_TAIL_SENTINEL")
-	}, "the mobile panel to fetch and render the whole workspace file")
+	mobileCodeLoaded := func(tt *ui.Tester) bool {
+		m.mu.Lock()
+		tb := m.panelWFiles[mobileWorkspaceFileKey(wireWorkspace, "src/tracked.txt")]
+		loaded := tb != nil && tb.loaded && tb.text == fullText && tb.edState != nil && tb.edState.Buffer.String() == fullText
+		m.mu.Unlock()
+		if !loaded {
+			return false
+		}
+		ed, ok := tt.AccessByRole(ui.RoleTextField, "src/tracked.txt")
+		return ok && ed.Bounds.W > 50 && ed.Bounds.H > 50
+	}
+	awaitMobile(t, tt, mobileCodeLoaded, "the mobile panel to mount the code editor and load the whole workspace file")
 
 	tabKind := clientui.WorkspaceFileTabKind("src/tracked.txt")
 	m.mu.Lock()
@@ -164,12 +173,7 @@ func TestMobileTranscriptFileChipOpensFullFilePanelTab(t *testing.T) {
 
 	m.openMobilePanelTab(tabKind)
 	auditSettle(tt, auditMotionPrefs)
-	awaitMobile(t, tt, func(tt *ui.Tester) bool {
-		m.mu.Lock()
-		defer m.mu.Unlock()
-		tb := m.panelWFiles[stateKey]
-		return tb != nil && tb.loaded && tb.text == fullText
-	}, "reopening the mobile file tab to rebuild its state")
+	awaitMobile(t, tt, mobileCodeLoaded, "reopening the mobile file tab to rebuild its state")
 	mu.Lock()
 	if pathCalls["src/tracked.txt"] != 2 {
 		t.Fatalf("reopen after close should refetch once: %v", pathCalls)

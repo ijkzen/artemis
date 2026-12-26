@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
 
 	"github.com/ijkzen/artemis/internal/clientcore"
 	"github.com/ijkzen/artemis/internal/clientkit"
@@ -32,6 +33,7 @@ type paneWorkspaceFile struct {
 	binary  bool
 	partial bool
 	errText string
+	edState *editor.State
 }
 
 func workspaceFileStateKey(workspace, relPath string) string {
@@ -107,6 +109,10 @@ func (d *Desktop) loadWorkspaceFileTab(tab *paneWorkspaceFile, conn *clientkit.C
 		defer cancel()
 		res, err := clientkit.ReadWorkspaceFileText(ctx, conn,
 			clientcore.ParseID(tab.workspace), tab.path)
+		var edState *editor.State
+		if err == nil && !res.Binary {
+			edState = clientui.NewReadOnlyCodeEditor(tab.path, res.Text)
+		}
 		d.onMain(func() {
 			d.mu.Lock()
 			live := d.paneFiles[workspaceFileStateKey(tab.workspace, tab.path)] == tab
@@ -123,6 +129,7 @@ func (d *Desktop) loadWorkspaceFileTab(tab *paneWorkspaceFile, conn *clientkit.C
 			tab.text = res.Text
 			tab.binary = res.Binary
 			tab.partial = res.Partial
+			tab.edState = edState
 			tab.loaded = true
 		})
 	}()
@@ -176,6 +183,7 @@ func (d *Desktop) workspaceFilePaneView(c *ui.Context, kind string) {
 			Error:          errText,
 			Binary:         tab.binary,
 			Partial:        tab.partial,
+			Editor:         tab.edState,
 		})
 	})
 }

@@ -126,6 +126,7 @@ type Desktop struct {
 	// review select's binding.
 	paneOpen         bool
 	panePercent      float32
+	paneSplitMounted bool
 	panePercentShown float32
 	panePercentAt    time.Time
 	paneTabs         []string
