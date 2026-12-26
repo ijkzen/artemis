@@ -27,6 +27,10 @@ type MobileSheetOptions struct {
 	MaxDetent  float32
 	// MaxWidth caps and centers a FitContent sheet on wide screens.
 	MaxWidth float32
+	// OnEscape, when non-nil, runs on Escape before the sheet closes; returning
+	// true consumes the shortcut and keeps the sheet open (for example to step
+	// back from a file preview to its directory tree).
+	OnEscape func() bool
 }
 
 func maxDetentOrDefault(maxDetent float32) float32 {
@@ -117,7 +121,8 @@ func MobileSheet(c *ui.Context, open *bool, o MobileSheetOptions, content func()
 	t := c.Theme()
 	ui.Overlay(c, func() {
 		back := ui.Box(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).Modal()
-		if !o.NoDismiss && (back.Clicked() || back.OverlayShortcut(0, ui.KeyEscape)) {
+		if !o.NoDismiss && (back.Clicked() ||
+			(back.OverlayShortcut(0, ui.KeyEscape) && (o.OnEscape == nil || !o.OnEscape()))) {
 			*open = false
 		}
 		bg := t.Background
