@@ -439,3 +439,44 @@ func TestSubagentModelOverrideOutranksTheAgentProfile(t *testing.T) {
 		t.Errorf("snapshot model = %q, want the override", snapshot.Model)
 	}
 }
+
+// The configured defaultAgent is ignored: an empty session agent falls back
+// to build (with no missing-profile diagnostic), while an explicit session
+// agent set via switchAgent (e.g. the /plan command's UpdateSession) sticks
+// to plan on later turns until switched back to build.
+func TestConfiguredDefaultAgentIsIgnoredAndExplicitSwitchSticks(t *testing.T) {
+	t.Parallel()
+
+	f := newFixture(t)
+	f.write(t, filepath.Join(f.configHome, "artemis.json"), `{"defaultAgent":"plan"}`)
+	f.config.ReloadAll()
+	ctx := context.Background()
+
+	emptyAgent, err := f.store.SetSessionAgent(ctx, f.session.ID, "")
+	if err != nil {
+		t.Fatalf("SetSessionAgent empty: %v", err)
+	}
+	snapshot, err := f.manager().Resolve(ctx, contextsnapshot.ResolveRequest{SessionID: emptyAgent.ID, WorkspaceID: f.workspace.ID})
+	if err != nil {
+		t.Fatalf("Resolve empty agent: %v", err)
+	}
+	if snapshot.Agent.ID != "build" {
+		t.Errorf("empty session agent resolved to %q, want build (defaultAgent ignored)", snapshot.Agent.ID)
+	}
+	for _, d := range snapshot.Diagnostics {
+		if d.Code == "config_definition_invalid" {
+			t.Errorf("empty agent should fall back cleanly without diagnostic, got %+v", d)
+		}
+	}
+
+	if _, err := f.store.SetSessionAgent(ctx, f.session.ID, "plan"); err != nil {
+		t.Fatalf("SetSessionAgent plan: %v", err)
+	}
+	planSnap, err := f.manager().Resolve(ctx, contextsnapshot.ResolveRequest{SessionID: f.session.ID, WorkspaceID: f.workspace.ID})
+	if err != nil {
+		t.Fatalf("Resolve plan session: %v", err)
+	}
+	if planSnap.Agent.ID != "plan" {
+		t.Errorf("explicit plan session resolved to %q, want sticky plan", planSnap.Agent.ID)
+	}
+}

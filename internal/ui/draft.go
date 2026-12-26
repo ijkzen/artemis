@@ -292,8 +292,10 @@ func (d *Desktop) sendDraft(server *clientcore.ServerCore, serverID, workspace, 
 	// resolver chose for them.
 	rawModel, rawAgent := "", ""
 	if draft != nil {
+		// Only an explicit /plan or /build pick overrides the new session's
+		// server-side Build default; an untouched draft writes no agent.
 		rawModel, rawAgent = draft.model, draft.agent
-		agent = clientui.ResolveAgentSelection(draft.agent, d.configDefaultAgent)
+		agent = draft.agent
 	}
 	excerpt := clientui.SessionExcerpt(text)
 	if excerpt == "" && len(files) > 0 {

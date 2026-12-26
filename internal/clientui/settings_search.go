@@ -43,8 +43,6 @@ var SettingsSearchIndex = []SettingsSearchItem{
 		Keywords: []string{"mcp", "server", "stdio", "http", "添加"}},
 	{Key: "mcp.installed", Category: "mcp", LabelKey: "settings.mcp.installed", Section: true,
 		Keywords: []string{"mcp", "installed", "tools", "已安装", "工具"}},
-	{Key: "agents.defaultAgent", Category: "agents", LabelKey: "settings.agents.defaultAgent",
-		Keywords: []string{"default", "profile", "new session", "默认", "智能体"}},
 	{Key: "agents.defaultModel", Category: "agents", LabelKey: "settings.agents.defaultModel",
 		Keywords: []string{"default model", "model", "fallback", "模型", "默认"}},
 	{Key: "about.version", Category: "about", LabelKey: "settings.about.versionLabel",

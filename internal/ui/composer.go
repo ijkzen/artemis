@@ -36,15 +36,6 @@ type SkillOption struct {
 	Description string
 }
 
-// AgentOption is one agent profile the agent picker offers.
-type AgentOption struct {
-	ID    string
-	Title string
-	// DescriptionKey is the picker row's second line: what the profile
-	// does, in the catalog's words. Empty shows no subtitle.
-	DescriptionKey string
-}
-
 // ModelOption is one catalog model the model picker offers, with the
 // reasoning levels the picker can select on top of it.
 type ModelOption = clientui.ModelOption
@@ -58,15 +49,13 @@ const menuCheckMark = "✓"
 // w-64): a content-sized menu reads cramped beside the 672px composer.
 const (
 	composerProjectMenuWidth = 288
-	composerAgentMenuWidth   = 256
 	// The command panel matches the reference's: a 224-high list on a
 	// 16-corner menu surface.
 	slashPanelMaxHeight = 224
 	slashPanelRadius    = 16
-	// The toolbar's narrow steps: below the first width the model chip
-	// shows its icon only, below the second the agent chip does too.
+	// The toolbar's narrow step: below this width the model chip shows its
+	// icon only.
 	composerCompactModel = 480
-	composerCompactAgent = 360
 )
 
 // ProjectOption is one project the composer's project chip offers.
@@ -94,8 +83,6 @@ type ComposerActions struct {
 	// ActionCommands lists client-local slash commands appended to the
 	// Commands section. A server command with the same ID wins.
 	ActionCommands func() []SlashCommand
-	// Agents lists the agent profiles.
-	Agents func() []AgentOption
 	// Models lists the catalog models.
 	Models func() []ModelOption
 	// ApplyModel applies one model selection to the session.
@@ -104,11 +91,6 @@ type ComposerActions struct {
 	// picker choice before its session exists. The picker shows it until the
 	// user picks another.
 	Model func() string
-	// ApplyAgent applies one agent profile to the session.
-	ApplyAgent func(agentID string)
-	// Agent is the open session's running agent profile, shown as the
-	// picker's checked item. Nil shows the session-less state.
-	Agent func() string
 	// CanSend reports whether a send has somewhere to go. Nil means yes.
 	CanSend func() bool
 	// History lists the open workspace's recorded prompts, oldest first.
@@ -217,11 +199,10 @@ type composer struct {
 	modelOpen   bool
 	modelPicker clientui.ModelPickerState
 
-	// contextOpen is the context card's popover, and compactModel and
-	// compactAgent the toolbar's narrow steps.
+	// contextOpen is the context card's popover, and compactModel is the
+	// model chip's narrow step.
 	contextOpen  bool
 	compactModel bool
-	compactAgent bool
 
 	// input is the draft's bound focus handle: choosing a slash command
 	// hands the keyboard back to the input.
@@ -283,17 +264,6 @@ type composer struct {
 	activityPendingSubagents map[string]bool
 }
 
-// builtinAgents is the shell's list of main-agent profiles a session may run
-// as: only Build and Plan are primary main agents. General and Explore are
-// subagent profiles spawned by the subagent tool and never appear in the
-// composer's agent picker.
-func builtinAgents() []AgentOption {
-	return []AgentOption{
-		{ID: "build", Title: "Build", DescriptionKey: "composer.agent.build.description"},
-		{ID: "plan", Title: "Plan", DescriptionKey: "composer.agent.plan.description"},
-	}
-}
-
 // newComposer returns a composer.
 func newComposer() *composer {
 	return &composer{
@@ -314,7 +284,6 @@ func (co *composer) Reset() {
 	co.modelPicker.Reset()
 	co.contextOpen = false
 	co.compactModel = false
-	co.compactAgent = false
 	co.focusPending = false
 	co.history = false
 	co.slashDismissed = false
@@ -484,8 +453,9 @@ func (co *composer) slashActive() bool {
 }
 
 // slashEntries is the panel's rows, grouped as the reference's: the
-// workspace's commands, then its skills, then the agent profiles, each
-// section's best matches first.
+// workspace's commands (including the local /plan and /build agent
+// commands), then its skills, each section's best matches first. Agent
+// switching lives in commands only — there is no agent section.
 func (co *composer) slashEntries() []clientui.SlashEntry {
 	if !co.slashActive() {
 		return nil
@@ -529,17 +499,6 @@ func (co *composer) slashEntries() []clientui.SlashEntry {
 			})
 		}
 	}
-	if co.actions.Agents != nil {
-		for _, agent := range co.actions.Agents() {
-			// The description localizes here; the filter scores the key's
-			// words.
-			all = append(all, clientui.SlashEntry{
-				Kind: clientui.SlashKindAgent, ID: agent.ID, Title: agent.Title,
-				Detail: msgNow(agent.DescriptionKey, nil),
-				Score:  clientui.SlashMatch(prefix, agent.ID, agent.Title, agent.DescriptionKey),
-			})
-		}
-	}
 	return clientui.SlashEntries(all)
 }
 
@@ -570,16 +529,11 @@ func (co *composer) slashMove(step int) bool {
 	return true
 }
 
-// chooseSlash takes the highlighted row: a command or a skill fills the
-// draft with the token its row showed, an agent applies to the session and
-// closes the panel.
+// chooseSlash takes the highlighted row: a skill fills the draft with the
+// token its row showed, and a command either runs its local action or fills
+// its command token; the panel closes.
 func (co *composer) chooseSlash(entry clientui.SlashEntry) {
 	switch entry.Kind {
-	case clientui.SlashKindAgent:
-		co.doc.SetText(richtext.NewText(""))
-		if co.actions.ApplyAgent != nil {
-			co.actions.ApplyAgent(entry.ID)
-		}
 	case clientui.SlashKindSkill:
 		co.insertToken(clientui.PromptSkillToken, entry.ID)
 	default:
@@ -971,9 +925,9 @@ func (co *composer) slashList(c *ui.Context) {
 	co.slashReveal = false
 }
 
-// slashSections is the panel's three sections in the reference's order,
-// each with its own status line: a workspace without any command
-// definition says so, a filtered-out one says no match.
+// slashSections is the panel's two sections (commands, then skills), each
+// with its own status line: a workspace without any command definition
+// says so, a filtered-out one says no match.
 func (co *composer) slashSections(entries []clientui.SlashEntry) []clientui.SlashSection {
 	of := func(kind clientui.SlashKind) []clientui.SlashEntry {
 		var out []clientui.SlashEntry
@@ -1004,13 +958,6 @@ func (co *composer) slashSections(entries []clientui.SlashEntry) []clientui.Slas
 			Loading:     co.slashSkillsLoading(),
 			LoadingText: msgNow("composer.slash.loadingSkills", nil),
 			EmptyText:   msgNow("composer.slash.emptySkills", nil),
-		},
-		{
-			Kind:        clientui.SlashKindAgent,
-			Title:       msgNow("composer.slash.section.agents", nil),
-			Entries:     of(clientui.SlashKindAgent),
-			LoadingText: msgNow("composer.slash.loading", nil),
-			EmptyText:   msgNow("composer.slash.emptyAgents", nil),
 		},
 	}
 }
@@ -1090,37 +1037,19 @@ func (co *composer) projectChipButton(c *ui.Context, t *ui.Theme, projectID, nam
 	}, clientui.ComposerMenuOptions(t, false, composerProjectMenuWidth))
 }
 
-// actionRow is the composer's bottom line: attach and the agent picker on
-// the left; the context ring, the model picker, and the one primary action
+// actionRow is the composer's bottom line: only the attach button on the
+// left — the agent picker is gone and the running profile is never shown
+// here — and the context ring, the model picker, and the one primary action
 // on the right. The primary is send while there is something to send — a
 // queue message while an execution runs — and stop while a run holds the
-// empty draft. A narrow row compacts the pickers to their icons, the model
-// chip first, as the reference's toolbar does.
+// empty draft. A narrow row compacts the model chip to its icon.
 func (co *composer) actionRow(c *ui.Context) {
 	width, _ := c.Size()
-	// The narrow steps follow the reference's order: the model chip's text
-	// drops first, then the agent chip's. Their labels keep the full value,
-	// and the steps read the width the row lays out with.
 	co.compactModel = width < composerCompactModel
-	co.compactAgent = co.compactModel || width < composerCompactAgent
 	if clientui.QuietIcon(c, "attach", msg(c, "composer.attachLabel", nil),
 		msg(c, "composer.attach", nil), icons.Plus).Clicked() && co.actions.Attach != nil {
 		co.actions.Attach(co.acceptAttachments)
 	}
-	agent := co.agentDisplay()
-	if agent == "" {
-		// No live profile and no action to read one from: the picker still
-		// names a profile, the list's first, as the reference's resolver
-		// does — it never shows a "default" placeholder.
-		if agents := co.actions.Agents; agents != nil {
-			if options := agents(); len(options) > 0 {
-				agent = options[0].Title
-			}
-		}
-	}
-	co.pickerChip(c, "agent-picker", icons.Bot, agent,
-		msg(c, "composer.agent", map[string]any{"agent": agent}),
-		false, composerAgentMenuWidth, co.agentMenu, clientui.ComposerAgentMenuOptions)
 	ui.Spacer(c)
 	co.contextRing(c)
 	co.modelPickerChip(c)
@@ -1158,33 +1087,6 @@ func (co *composer) actionRow(c *ui.Context) {
 		co.send(co.enterDelivery())
 		co.input.Focus()
 	}
-}
-
-// pickerChip is one picker in the action row: the role's icon, the current
-// value, and the framework's chevron, while the accessible name keeps the
-// full role, so the chip reads "Build" but announces "Agent: Build". An
-// empty value shows the icon alone, the toolbar's narrow step.
-func (co *composer) pickerChip(c *ui.Context, key string, icon *ui.SVG, value, label string, end bool, width float32, build func(m *ui.Menu), options func(*ui.Theme, bool, float32) ui.PopoverMenuButtonOptions) {
-	t := c.Theme()
-	ui.Themed(c, clientui.ComposerMenuTheme(t)).Background(ui.Transparent).Children(func() {
-		chip := ui.ButtonBase(c.Key(key)).Padding(4, 8).Radius(6).Gap(4).
-			AlignItems(ui.Center).MinHeight(28)
-		chip.Label(label)
-		switch {
-		case chip.Pressed(), chip.Hovered():
-			// The chip sits on the input surface: its own state steps one
-			// layer up to stay visible.
-			chip.Background(t.SurfacePressed)
-		}
-		chip.Children(func() {
-			ui.Icon(c, icon).FontSize(14).TextColor(t.TextMuted)
-			if value != "" {
-				ui.Text(c, value).FontSize(12)
-			}
-			ui.Icon(c, icons.ChevronDown).FontSize(12).TextColor(t.TextMuted)
-		})
-		chip.PopoverMenuButton(build, options(t, end, width))
-	})
 }
 
 // contextRing is the toolbar's context usage: the ring as its icon, and the
@@ -1450,31 +1352,6 @@ func (co *composer) cycleEffort() {
 	}
 }
 
-// agentDisplay is the agent picker's label: the open session's running
-// profile, or the session-less state.
-func (co *composer) agentDisplay() string {
-	live := co.liveAgent()
-	if live == "" {
-		return ""
-	}
-	if co.actions.Agents != nil {
-		for _, agent := range co.actions.Agents() {
-			if agent.ID == live {
-				return agent.Title
-			}
-		}
-	}
-	return live
-}
-
-// liveAgent reads the session's running profile through the actions.
-func (co *composer) liveAgent() string {
-	if co.actions.Agent == nil {
-		return ""
-	}
-	return co.actions.Agent()
-}
-
 // currentModel is the selection the model picker shows: its own choice while
 // a patch is in flight, else the session's or draft's model.
 func (co *composer) currentModel() string {
@@ -1518,30 +1395,4 @@ func (co *composer) modelPickerChip(c *ui.Context) {
 		},
 		ProviderTitle: co.actions.ProviderTitle,
 	})
-}
-
-// agentMenu builds the agent picker's menu: every built-in profile listed,
-// the session's running one checked, and a choice applies to the session at
-// once — the picker shows the session's live profile, which the applied
-// event updates.
-func (co *composer) agentMenu(m *ui.Menu) {
-	if co.actions.Agents == nil {
-		return
-	}
-	live := co.liveAgent()
-	for _, agent := range co.actions.Agents() {
-		agent := agent
-		item := m.Item(agent.Title).Icon(icons.MenuBot())
-		if agent.DescriptionKey != "" {
-			item.Subtitle(msgNow(agent.DescriptionKey, nil))
-		}
-		if agent.ID == live {
-			item.Trailing(menuCheckMark)
-		}
-		if item.Chosen() {
-			if co.actions.ApplyAgent != nil {
-				co.actions.ApplyAgent(agent.ID)
-			}
-		}
-	}
 }

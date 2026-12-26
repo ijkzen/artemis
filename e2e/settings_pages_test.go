@@ -833,9 +833,9 @@ func TestSettingsMCPPicksFormAndValidation(t *testing.T) {
 }
 
 // TestSettingsAgentsDefaultsCommit protects the Agents page's defaults card:
-// the default agent select and the default model picker take picks alone —
-// no text field — and each pick lands in the server's config, checked there
-// rather than in the control.
+// the retired default agent select is gone and only the default model picker
+// remains, taking picks alone — no text field — and each pick lands in the
+// server's config, checked there rather than in the control.
 func TestSettingsAgentsDefaultsCommit(t *testing.T) {
 	t.Parallel()
 
@@ -845,27 +845,14 @@ func TestSettingsAgentsDefaultsCommit(t *testing.T) {
 		registerWorkspace: true,
 	})
 	openSettings(f)
-	gotoSettingsPage(f, "agents", "agents-default-agent")
+	gotoSettingsPage(f, "agents", "agents-default-model-picker")
 	f.waitTree(5*time.Second, "the defaults card", func(s *treeSnapshot) bool {
-		return s.byKey("agents-default-model-picker") != nil && s.byKey("cfg-model") == nil
+		return s.byKey("agents-default-model-picker") != nil && s.byKey("cfg-model") == nil &&
+			s.byKey("agents-default-agent") == nil && !s.hasText("Default agent")
 	})
 	if tree := f.client.tree(f.winID); tree.byKey("cfg-agent") != nil || tree.hasText("Release channel") {
 		t.Errorf("the retired config controls are still on screen\n%s", tree.summarize(80))
 	}
-
-	// The default agent: the select offers the primary profiles.
-	f.press("agents-default-agent")
-	plan := f.waitTree(5*time.Second, "the default agent menu", func(s *treeSnapshot) bool {
-		return s.byRole("menuItem", "Plan") != nil && s.byRole("menuItem", "General") == nil
-	}).byRole("menuItem", "Plan")
-	f.pressNode(plan)
-	f.waitTree(10*time.Second, "the default agent on the server", func(s *treeSnapshot) bool {
-		return configValue(f, "defaultAgent") == `"plan"`
-	})
-	f.waitTree(5*time.Second, "the select to show the pick", func(s *treeSnapshot) bool {
-		node := s.byKey("agents-default-agent")
-		return node != nil && strings.Contains(node.Label, "Plan")
-	})
 
 	// The default model: the shared picker's rows are picked, not typed.
 	f.press("agents-default-model-picker")

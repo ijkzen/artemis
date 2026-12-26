@@ -241,7 +241,7 @@ func (m *Mobile) agentsListView(c *ui.Context) {
 					Label:   msg(c, "settings.agents.search", nil),
 					Density: clientui.DensityComfortable,
 				})
-				m.agentDefaultsCard(c, workspace)
+				m.agentDefaultsCard(c)
 				// Two usage groups (primary and subagent); `all` appears in both.
 				groups := groupAgents(list, m.agentQuery)
 				if len(groups.primary) > 0 {

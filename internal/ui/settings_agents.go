@@ -243,7 +243,7 @@ func (d *Desktop) agentsSettings(c *ui.Context) {
 		}
 		d.jumpScroll(newAgent, "agents.new")
 	})
-	d.agentDefaultsCard(c, workspace)
+	d.agentDefaultsCard(c)
 	if len(groups.primary) > 0 {
 		d.agentGroupCard(c, msg(c, "settings.agents.groupPrimary", nil),
 			msg(c, "settings.agents.groupPrimaryHint", nil), clientui.AgentGroupPrimary, groups.primary)
@@ -262,12 +262,13 @@ func (d *Desktop) agentsSettings(c *ui.Context) {
 	}
 }
 
-// agentDefaultsCard is the page's defaults card, above the usage groups: the
-// agent a new session runs and the model a turn falls back to. Both are the
-// server's global config, written the moment a choice lands — the controls
-// show the choice at once, and a refused write comes back as the card's
-// error and resyncs them.
-func (d *Desktop) agentDefaultsCard(c *ui.Context, workspace string) {
+// agentDefaultsCard is the page's defaults card, above the usage groups:
+// the model a turn falls back to. It is the server's global config, written
+// the moment a choice lands — the control shows the choice at once, and a
+// refused write comes back as the card's error and resyncs it. New sessions
+// always start on the Build agent (or Plan via /plan); there is no default
+// agent setting.
+func (d *Desktop) agentDefaultsCard(c *ui.Context) {
 	t := c.Theme()
 	server, _, ok := d.activeServer()
 	if !ok {
@@ -287,31 +288,7 @@ func (d *Desktop) agentDefaultsCard(c *ui.Context, workspace string) {
 	}
 	ui.Text(c, msg(c, "settings.agents.defaultsTitle", nil)).Bold().FontSize(12).TextColor(t.TextMuted)
 	clientui.SettingsCard(c, func() {
-		agentRow := clientui.SettingsRow(c, msg(c, "settings.agents.defaultAgent", nil), clientui.SettingsRowOptions{
-			Description: msg(c, "settings.agents.defaultAgentHint", nil),
-			Highlight:   d.jumpActive("agents.defaultAgent"),
-			Control: func() {
-				ref := d.agentMenuRef("agents-default-agent")
-				// The select names the agent a new session will run, as the
-				// composer's picker does: the config's default, else Build.
-				current := clientui.ResolveAgentSelection("", d.configDefaultAgent)
-				items := d.defaultAgentItems(workspace, current)
-				clientui.SettingsSelectLabeled(c, clientui.SettingsSelectOptions{
-					Key: "agents-default-agent", Open: &ref.v, Width: clientui.SettingsSelectWidth,
-					Value: current, Items: items,
-					TriggerLabel: msg(c, "settings.agents.defaultAgentOption", map[string]any{
-						"value": selectItemLabel(items, current),
-					}),
-					OnPick: func(choice string) {
-						d.configDefaultAgent = choice
-						d.patchConfigDefaults(server, clientkit.ConfigPatchValues{DefaultAgent: &choice})
-					},
-				})
-			},
-		})
-		d.jumpScroll(agentRow, "agents.defaultAgent")
 		modelRow := clientui.SettingsRow(c, msg(c, "settings.agents.defaultModel", nil), clientui.SettingsRowOptions{
-			TopDivider:  true,
 			Description: msg(c, "settings.agents.defaultModelHint", nil),
 			Highlight:   d.jumpActive("agents.defaultModel"),
 			Control: func() {
@@ -350,42 +327,6 @@ func (d *Desktop) agentDefaultsCard(c *ui.Context, workspace string) {
 			settingsSuccess(c, note)
 		}
 	})
-}
-
-// defaultAgentItems lists the agents a new session may start on: the enabled
-// primary profiles, never filtered by the page's search. A configured default
-// missing from that set — a disabled or unknown profile — stays listed by its
-// ID so the select never shows a value it cannot re-choose.
-func (d *Desktop) defaultAgentItems(workspace, current string) []clientui.SettingsSelectItem {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	items := make([]clientui.SettingsSelectItem, 0, 4)
-	listed := map[string]bool{}
-	for _, agent := range d.agentList[workspace] {
-		if !agent.enabled || !clientui.AgentInGroup(agent.mode, clientui.AgentGroupPrimary) {
-			continue
-		}
-		listed[agent.id] = true
-		items = append(items, clientui.SettingsSelectItem{Value: agent.id, Label: agent.name})
-	}
-	if current != "" && !listed[current] {
-		items = append(items, clientui.SettingsSelectItem{Value: current, Label: current})
-	}
-	return items
-}
-
-// selectItemLabel is the value's label among the items, the value itself
-// when no item carries it — the select's own rule.
-func selectItemLabel(items []clientui.SettingsSelectItem, value string) string {
-	for _, item := range items {
-		if item.Value == value {
-			if item.Label != "" {
-				return item.Label
-			}
-			return item.Value
-		}
-	}
-	return value
 }
 
 // patchConfigDefaults writes one session default to the server's global

@@ -14,12 +14,12 @@ func TestSlashPanelAnimates(t *testing.T) {
 	}
 	tt.Type("/")
 	tt.Frame()
-	start, ok := tt.Find("Type to search commands, skills, or agents")
+	start, ok := tt.Find("Type to search commands or skills")
 	if !ok {
 		t.Fatalf("the slash panel's hint row is missing: %q", tt.Texts())
 	}
 	overlaySettle(tt)
-	rest, ok := tt.Find("Type to search commands, skills, or agents")
+	rest, ok := tt.Find("Type to search commands or skills")
 	if !ok {
 		t.Fatal("the slash panel disappeared")
 	}

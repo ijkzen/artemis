@@ -28,12 +28,9 @@ func (m *Mobile) composerActions() ComposerActions {
 		CommandsLoading: m.commandsLoading,
 		Skills:          m.skillsSource,
 		SkillsLoading:   m.skillsLoading,
-		Agents:          m.agentsSource,
 		Models:          m.modelsSource,
 		ApplyModel:      m.applyModel,
 		Model:           m.liveModel,
-		ApplyAgent:      m.applyAgent,
-		Agent:           m.liveAgent,
 		CanSend:         m.canSend,
 		History:         m.composerHistory,
 		Paste:           m.pasteInto,
@@ -230,17 +227,6 @@ func (m *Mobile) refreshSkills(workspace clientcore.ID) {
 	}()
 }
 
-// agentsSource is the agent picker's profiles: the injected source, or the
-// shell's list of the server's built-in profiles.
-func (m *Mobile) agentsSource() []AgentOption {
-	if m.cfg.Agents != nil {
-		return m.cfg.Agents()
-	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.agents
-}
-
 // modelsSource is the model picker's catalog: the injected source, or the
 // list the shell fetched from the server.
 func (m *Mobile) modelsSource() []ModelOption {
@@ -252,25 +238,25 @@ func (m *Mobile) modelsSource() []ModelOption {
 	return m.models
 }
 
-// liveAgent is the profile the agent picker names: the open session's
-// running agent, or the draft's resolved one — its pick, else the built-in
-// default. The reference's picker never shows a "default" placeholder.
+// liveAgent is the profile whose default model pair previews in the
+// composer: the open session's agent, or the draft's explicit pick — else
+// Build. The agent itself is never shown in the composer.
 func (m *Mobile) liveAgent() string {
 	if top, active := m.draftActive(); active {
 		own := ""
 		if draft := m.drafts[string(top.workspace)]; draft != nil {
 			own = draft.agent
 		}
-		return clientui.ResolveAgentSelection(own, m.composerDefaults().defaultAgent)
+		return clientui.ResolveAgentSelection(own)
 	}
 	_, proj, ok := m.activeSession()
 	if !ok {
-		return ""
+		return clientui.ResolveAgentSelection("")
 	}
 	if agent, ok := proj.Session.AgentID.Get(); ok && agent != "" {
 		return agent
 	}
-	return ""
+	return clientui.ResolveAgentSelection("")
 }
 
 // liveModel is the model the picker names: the open session's durable
@@ -415,9 +401,6 @@ func (m *Mobile) canSend() bool {
 // data: the built-in agent profiles at once, and the server's merged catalog
 // over GET /api/v1/models. It runs once the attachment is live.
 func (m *Mobile) wireComposerSources() {
-	m.mu.Lock()
-	m.agents = builtinAgents()
-	m.mu.Unlock()
 	m.refreshModels()
 }
 
@@ -686,7 +669,6 @@ func (m *Mobile) invalidateSlashCatalog(workspace string) {
 // composer's resolution reads.
 type composerConfigDefaults struct {
 	defaultModel string
-	defaultAgent string
 	agentModels  map[string]string
 	// revision is the config revision these values were stamped at — the
 	// one they were read at, or the one a failed or pre-write read
@@ -724,8 +706,8 @@ func (m *Mobile) ensureConfigValues() {
 	}
 }
 
-// refreshConfigValues fetches the active server's redacted default model,
-// default agent, and per-agent model overrides off the UI thread.
+// refreshConfigValues fetches the active server's redacted default model
+// and per-agent model overrides off the UI thread.
 //
 // One read is out at a time, so no answer lands over a newer one: a call
 // during a read is owed one follow-up instead. An answer stamps the revision
@@ -757,9 +739,6 @@ func (m *Mobile) refreshConfigValues() {
 				defaults.revision = revision.Revision
 				if raw, ok := revision.Values["model"]; ok {
 					_ = json.Unmarshal(raw, &defaults.defaultModel)
-				}
-				if raw, ok := revision.Values["defaultAgent"]; ok {
-					_ = json.Unmarshal(raw, &defaults.defaultAgent)
 				}
 				if raw, ok := revision.Values["agents"]; ok {
 					var agents any

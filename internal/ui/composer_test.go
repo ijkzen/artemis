@@ -23,12 +23,8 @@ type composerHarness struct {
 	commands []SlashCommand
 	actions  []SlashCommand
 	skills   []SkillOption
-	agents   []AgentOption
 	models   []ModelOption
 	modelSet []string
-	agentSet []string
-	// liveAgent is the session's running profile the picker reads.
-	liveAgent string
 	// liveModel is the session's durable model the picker reads.
 	liveModel string
 	// canSend gates whether a send has somewhere to go.
@@ -54,10 +50,6 @@ func newComposerHarness() *composerHarness {
 			{ID: "go-review", Title: "Go review", Description: "Check the diff conventions"},
 			{ID: "diff-style", Title: "Diff style", Description: "Format the change notes"},
 		},
-		agents: []AgentOption{
-			{ID: "build", Title: "Build", DescriptionKey: "composer.agent.build.description"},
-			{ID: "plan", Title: "Plan", DescriptionKey: "composer.agent.plan.description"},
-		},
 		models: []ModelOption{
 			{Reference: "openai/gpt-test", Title: "GPT Test", ProviderID: "openai"},
 			{Reference: "anthropic/claude-test", Title: "Claude Test", ProviderID: "anthropic", Levels: []string{"low", "high"}},
@@ -76,11 +68,8 @@ func newComposerHarness() *composerHarness {
 		Commands:       func() []SlashCommand { return h.commands },
 		ActionCommands: func() []SlashCommand { return h.actions },
 		Skills:         func() []SkillOption { return h.skills },
-		Agents:         func() []AgentOption { return h.agents },
 		Models:         func() []ModelOption { return h.models },
 		ApplyModel:     func(reference string) { h.modelSet = append(h.modelSet, reference) },
-		ApplyAgent:     func(agent string) { h.agentSet = append(h.agentSet, agent) },
-		Agent:          func() string { return h.liveAgent },
 		Model:          func() string { return h.liveModel },
 		CanSend:        func() bool { return h.canSend },
 	}
@@ -513,31 +502,47 @@ func TestDesktopModelPickerShowsReasoningLevels(t *testing.T) {
 	}
 }
 
-// The agent picker lists the profiles and applies the choice to the session;
-// the display follows the session's live profile, which the applied event
-// updates.
-func TestComposerAgentPicker(t *testing.T) {
+// The composer's bottom line carries no agent dropdown and no current-agent
+// indicator at any width: only attach sits on the left, and no control
+// announces or displays an agent profile.
+func TestComposerActionRowHasNoAgentPickerOrIndicator(t *testing.T) {
 	h := newComposerHarness()
-	h.liveAgent = "plan"
-	tt := h.tester(t)
-	tt.Frame()
-
-	if err := tt.Click("Agent: Plan"); err != nil {
-		t.Fatalf("the agent picker is not clickable: %v", err)
-	}
-	if err := tt.ChooseMenuItem("Build"); err != nil {
-		t.Fatalf("choose the profile: %v", err)
-	}
-	tt.Frame()
-	if len(h.agentSet) != 1 || h.agentSet[0] != "build" {
-		t.Fatalf("agent applied = %v, want build", h.agentSet)
-	}
-	// The display reads the session's live profile: once the server's
-	// applied event lands, the picker shows it.
-	h.liveAgent = "build"
-	tt.Frame()
-	if got := h.c.agentDisplay(); got != "Build" {
-		t.Fatalf("agent display = %q, want the applied Build", got)
+	tt := ui.NewTester(func(c *ui.Context) { h.c.view(c, 16) }, 760, 440)
+	for _, width := range []float32{760, 320} {
+		tt.SetSize(int(width), 440)
+		tt.Frame()
+		for _, info := range tt.AccessAll() {
+			if info.Bounds.W <= 0 {
+				continue
+			}
+			if strings.HasPrefix(info.Name, "Agent:") || strings.HasPrefix(info.Name, "智能体：") {
+				t.Fatalf("width %.0f still announces an agent picker: %q", width, info.Name)
+			}
+			if (info.Role == ui.RoleButton || info.Role == ui.RoleMenuButton) && (info.Name == "Build" || info.Name == "Plan") {
+				t.Fatalf("width %.0f still shows an agent chip: %q", width, info.Name)
+			}
+		}
+		attach, ok := tt.AccessByRole(ui.RoleButton, "Add attachment")
+		if !ok || attach.Bounds.W <= 0 {
+			t.Fatalf("width %.0f: the attach button is missing: %+v", width, tt.AccessAll())
+		}
+		// Every other button sharing attach's row sits strictly to its right;
+		// nothing follows attach on the left side of the spacer.
+		modelFound := false
+		for _, info := range tt.AccessAll() {
+			if info.Bounds.W <= 0 || (info.Role != ui.RoleButton && info.Role != ui.RoleMenuButton) {
+				continue
+			}
+			if strings.HasPrefix(info.Name, "Model:") {
+				modelFound = true
+				if info.Bounds.X <= attach.Bounds.X {
+					t.Errorf("model chip sits left of attach at width %.0f: %+v vs %+v", width, info.Bounds, attach.Bounds)
+				}
+			}
+		}
+		if !modelFound {
+			t.Errorf("width %.0f: model picker missing from the action row", width)
+		}
 	}
 }
 
@@ -1096,30 +1101,44 @@ func TestComposerSlashScoresTheFilter(t *testing.T) {
 	}
 }
 
-// The panel lists the agent profiles under their own section, and choosing
-// one applies it to the session and clears the typed word.
-func TestComposerSlashChoosesAgents(t *testing.T) {
+// Agent switching is a local slash command, never an agent-profile row: the
+// panel has no AGENTS section and no agent-profile row for Build or Plan;
+// /plan and /build live in Commands as Run actions that switch and clear the
+// typed trigger without inserting a command token or sending a prompt.
+func TestComposerSlashUsesLocalAgentCommandsNotAgentRows(t *testing.T) {
 	h := newComposerHarness()
+	var ran []string
+	h.actions = []SlashCommand{
+		{ID: "plan", Title: "plan", Description: "Switch to Plan agent", Run: func() { ran = append(ran, "plan") }},
+		{ID: "build", Title: "build", Description: "Switch to Build agent", Run: func() { ran = append(ran, "build") }},
+	}
 	tt := h.tester(t)
 	if err := tt.Click("Message the agent…"); err != nil {
 		t.Fatalf("focus the composer: %v", err)
 	}
-	// The filter keeps the panel short enough to click: the plan profile is
-	// the one row whose ID prefixes the query.
+	tt.Type("/")
+	tt.Frame()
+	if tt.HasText("AGENTS") || tt.HasText("No matching agents") {
+		t.Fatalf("the panel still shows an agents section: %q", tt.Texts())
+	}
+	if tt.HasText("Reads and plans without changing files.") {
+		t.Fatalf("an agent profile row is still listed: %q", tt.Texts())
+	}
+	tt.Key(ui.Cmd, ui.KeyA)
 	tt.Type("/pl")
 	tt.Frame()
-	if !tt.HasText("Reads and plans without changing files.") {
-		t.Fatalf("the agent row is missing: %q", tt.Texts())
-	}
-	if err := tt.Click("Plan"); err != nil {
-		t.Fatalf("the agent row is not clickable: %v", err)
+	if err := tt.Click("/plan"); err != nil {
+		t.Fatalf("the /plan command row is not clickable: %v", err)
 	}
 	tt.Frame()
-	if len(h.agentSet) != 1 || h.agentSet[0] != "plan" {
-		t.Fatalf("agent applied = %v, want plan", h.agentSet)
+	if len(ran) != 1 || ran[0] != "plan" {
+		t.Fatalf("/plan runs = %v, want [plan]", ran)
 	}
 	if got := h.c.prompt(); got != "" {
-		t.Fatalf("draft = %q, want the typed word cleared", got)
+		t.Fatalf("draft = %q, want the /plan filter cleared", got)
+	}
+	if len(h.sent) != 0 {
+		t.Fatalf("/plan sent a prompt: %+v", h.sent)
 	}
 }
 
@@ -1148,7 +1167,6 @@ func TestComposerSlashEmptyState(t *testing.T) {
 func TestComposerSlashLoadingState(t *testing.T) {
 	h := newComposerHarness()
 	h.c.actions.Commands = nil // no rows yet: the fetch is in flight
-	h.c.actions.Agents = nil   // the loading panel has nothing to list
 	h.c.actions.CommandsLoading = func() bool { return true }
 	tt := h.tester(t)
 	if err := tt.Click("Message the agent…"); err != nil {
@@ -1166,8 +1184,8 @@ func TestComposerSlashLoadingState(t *testing.T) {
 	}
 }
 
-// The panel lists the workspace's skills under their own section between
-// the commands and the agents, and choosing one fills the draft with the
+// The panel lists the workspace's skills under their own section after
+// the commands, and choosing one fills the draft with the
 // `$<ID>` token the model activates through the skill tool.
 func TestComposerSlashSkillsSection(t *testing.T) {
 	h := newComposerHarness()
@@ -1270,7 +1288,7 @@ func TestShellSlashPanelFloatsOverTheComposer(t *testing.T) {
 	if diff := open.Y - closed.Y; diff < -0.5 || diff > 0.5 {
 		t.Fatalf("the panel moved the editor %.1f DIP, want it floating in place", diff)
 	}
-	hint, ok := tt.Find("Type to search commands, skills, or agents")
+	hint, ok := tt.Find("Type to search commands or skills")
 	if !ok {
 		t.Fatalf("the panel's hint row is missing: %q", tt.Texts())
 	}

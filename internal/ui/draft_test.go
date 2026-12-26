@@ -175,14 +175,17 @@ func TestShellDraftAppliesModelAndAgentBeforeThePrompt(t *testing.T) {
 		t.Fatalf("choose the model: %v", err)
 	}
 	h.tt.Frame()
-	// Dismiss the still-open model popover before opening the agent picker.
+	// Dismiss the still-open model popover and switch the draft to Plan via
+	// the /plan slash command (the agent dropdown no longer exists).
 	h.tt.Key(0, ui.KeyEscape)
 	h.tt.Frame()
-	if err := h.tt.Click("Agent: Build"); err != nil {
-		t.Fatalf("open the agent picker: %v", err)
+	if err := h.tt.Click("Message the agent…"); err != nil {
+		t.Fatalf("focus composer for /plan: %v", err)
 	}
-	if err := h.tt.ChooseMenuItem("Plan"); err != nil {
-		t.Fatalf("choose the agent: %v", err)
+	h.tt.Type("/plan")
+	h.tt.Frame()
+	if err := h.tt.Click("/plan"); err != nil {
+		t.Fatalf("choose the /plan command: %v", err)
 	}
 	h.tt.Frame()
 

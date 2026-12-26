@@ -216,7 +216,12 @@ func TestMobileComposerActionRowTouchTargets(t *testing.T) {
 				h.tt.Frame()
 
 				var boxes []ui.Rect
-				for _, label := range []string{"Add attachment", "Agent: ", "Context: ", "Model: "} {
+				for _, info := range h.tt.AccessAll() {
+					if info.Bounds.W > 0 && len(info.Name) >= 7 && info.Name[:7] == "Agent: " {
+						t.Errorf("agent chip still rendered at %d DIP: %+v", width, info)
+					}
+				}
+				for _, label := range []string{"Add attachment", "Context: ", "Model: "} {
 					if info, ok := findButtonByPrefix(t, h.tt, label); ok {
 						boxes = append(boxes, info.Bounds)
 						assertTouchBox(t, width, label, info.Bounds)

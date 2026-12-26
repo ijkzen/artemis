@@ -44,8 +44,8 @@ func TestMobileReloadRefreshesSlashCatalogAndConfigDefaults(t *testing.T) {
 	}, "the refreshed commands and config defaults after /reload")
 }
 
-// Draft preselection follows defaultAgent, per-agent model, defaultModel;
-// provider titles resolve through the loaded provider rows.
+// Draft preselection ignores defaultAgent (Build default, never plan), uses
+// defaultModel for the Build model preview, and resolves provider titles.
 func TestMobileDraftDefaultsAndProviderTitleResolution(t *testing.T) {
 	h := newMobileHarness(t)
 	h.m.models = []ModelOption{
@@ -55,19 +55,19 @@ func TestMobileDraftDefaultsAndProviderTitleResolution(t *testing.T) {
 	h.m.mu.Lock()
 	h.m.composerConfig = map[string]composerConfigDefaults{
 		h.m.activeServerID: {
-			defaultModel: "prov/def-model", defaultAgent: "plan",
-			agentModels: map[string]string{"plan": "prov/plan-model"},
+			defaultModel: "prov/def-model",
+			agentModels:  map[string]string{"plan": "prov/plan-model", "build": "prov/def-model"},
 		},
 	}
 	h.m.providers = []mobileProviderRow{{id: "prov", name: "Acme AI"}}
 	h.m.mu.Unlock()
 
 	h.m.openDraft(wireWorkspace)
-	if got := h.m.liveAgent(); got != "plan" {
-		t.Errorf("liveAgent = %q, want configured plan", got)
+	if got := h.m.liveAgent(); got != "build" {
+		t.Errorf("liveAgent = %q, want build ignoring defaultAgent", got)
 	}
-	if got := h.m.liveModel(); got != "prov/plan-model" {
-		t.Errorf("liveModel = %q, want per-agent plan model", got)
+	if got := h.m.liveModel(); got != "prov/def-model" {
+		t.Errorf("liveModel = %q, want the default model preview", got)
 	}
 	if got := h.m.providerTitle("prov"); got != "Acme AI" {
 		t.Errorf("providerTitle = %q, want display name Acme AI", got)

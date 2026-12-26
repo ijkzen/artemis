@@ -203,7 +203,7 @@ func (m *Manager) Resolve(ctx context.Context, req ResolveRequest) (*Snapshot, e
 	} else if hasCommand && command.Agent != "" {
 		agentID = command.Agent
 	}
-	agent, agentDiagnostics := selectAgent(set, agentID, settings.DefaultAgent)
+	agent, agentDiagnostics := selectAgent(set, agentID)
 	mr := modelRequestFor(session, agent, settings, commandModel(command, hasCommand), req.AgentID != "")
 	mr.WorkspaceID = req.WorkspaceID
 	model := firstNonEmpty(mr.Override, mr.AgentModel, mr.SessionModel, mr.DefaultModel)
@@ -301,24 +301,21 @@ func (m *Manager) resolveConfig(root string) *config.Resolved {
 	return &config.Resolved{Scope: config.ScopeGlobal, Settings: config.DefaultSettings()}
 }
 
-// selectAgent resolves the session's profile. A missing profile falls back to
-// the configured default and then to build, with a diagnostic.
-func selectAgent(set *definition.Set, sessionAgent, defaultAgent string) (definition.Agent, []config.Diagnostic) {
+// selectAgent resolves the session's profile. A missing profile falls back
+// to the built-in build profile (never the configured defaultAgent, which is
+// ignored), with a diagnostic when a named profile was not found.
+func selectAgent(set *definition.Set, sessionAgent string) (definition.Agent, []config.Diagnostic) {
 	if agent, ok := set.Agents[sessionAgent]; ok {
 		return agent, nil
 	}
-	requested := sessionAgent
-	if requested == "" {
-		requested = defaultAgent
-	}
-	if agent, ok := set.Agents[requested]; ok {
-		return agent, nil
-	}
 	fallback := set.Agents["build"]
+	if sessionAgent == "" {
+		return fallback, nil
+	}
 	return fallback, []config.Diagnostic{{
 		Severity: config.SeverityWarning,
 		Code:     definition.CodeDefinitionInvalid,
-		Path:     "agents." + requested,
+		Path:     "agents." + sessionAgent,
 		Message:  "agent profile not found; the build profile applies",
 	}}
 }
@@ -481,7 +478,7 @@ func (m *Manager) SessionModelRequest(ctx context.Context, sessionID, workspaceI
 	}
 	resolved, set := m.loadDefinitions(ctx, workspace.Root)
 	settings := resolved.Settings
-	agent, _ := selectAgent(set, session.AgentID, settings.DefaultAgent)
+	agent, _ := selectAgent(set, session.AgentID)
 	mr := modelRequestFor(session, agent, settings, "", false)
 	mr.WorkspaceID = workspaceID
 	return mr, nil
@@ -514,7 +511,7 @@ func (m *Manager) EffectiveModel(ctx context.Context, sessionID, workspaceID, dr
 	if sessionID != "" {
 		agentID = session.AgentID
 	}
-	agent, _ := selectAgent(set, agentID, settings.DefaultAgent)
+	agent, _ := selectAgent(set, agentID)
 	mr := modelRequestFor(session, agent, settings, "", false)
 	mr.WorkspaceID = workspaceID
 	if m.opts.ModelResolver != nil {

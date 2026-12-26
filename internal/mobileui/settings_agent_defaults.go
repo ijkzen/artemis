@@ -10,16 +10,16 @@ import (
 	"github.com/ijkzen/artemis/internal/clientui"
 )
 
-// The Agents page's defaults card: the agent a new session runs and the model
-// a turn falls back to. Both are the server's global config, written the
-// moment a choice lands.
+// The Agents page's defaults card: the model a turn falls back to. It is
+// the server's global config, written the moment a choice lands. New
+// sessions always start on Build (or Plan via /plan), so there is no
+// default agent row.
 
 // agentDefaultsCard is the defaults card, above the usage groups: the
-// default agent as a select over the enabled primary profiles, the default
-// model as the shared model + thought-level picker. A choice shows at once
-// and a refused write comes back as the card's error, which resyncs the
-// controls with the server.
-func (m *Mobile) agentDefaultsCard(c *ui.Context, workspace string) {
+// default model as the shared model + thought-level picker. A choice shows
+// at once and a refused write comes back as the card's error, which resyncs
+// the controls with the server.
+func (m *Mobile) agentDefaultsCard(c *ui.Context) {
 	t := c.Theme()
 	server, serverID, ok := m.activeServer()
 	if !ok {
@@ -41,13 +41,6 @@ func (m *Mobile) agentDefaultsCard(c *ui.Context, workspace string) {
 	ui.Text(c, msg(c, "settings.agents.defaultsTitle", nil)).FontWeight(600).FontSize(13).TextColor(t.TextMuted)
 	clientui.SettingsListCard(c, func() {
 		clientui.SettingsListRow(c, clientui.SettingsListRowOptions{}, func() {
-			m.settingsJumpBlock(c, "agents.defaultAgent", func(c *ui.Context) {
-				// The select names the agent a new session will run, as the
-				// composer's picker does: the config's default, else Build.
-				m.defaultAgentField(c, workspace, clientui.ResolveAgentSelection("", defaults.defaultAgent))
-			})
-		})
-		clientui.SettingsListRow(c, clientui.SettingsListRowOptions{TopDivider: true}, func() {
 			m.settingsJumpBlock(c, "agents.defaultModel", func(c *ui.Context) {
 				m.defaultModelField(c, defaults.defaultModel)
 			})
@@ -58,32 +51,6 @@ func (m *Mobile) agentDefaultsCard(c *ui.Context, workspace string) {
 	} else if note != "" {
 		ui.Text(c, note).TextColor(t.TextMuted).FontSize(13)
 	}
-}
-
-// defaultAgentField is the default agent row: its label, hint, and the
-// touch select over the agents a new session may start on.
-func (m *Mobile) defaultAgentField(c *ui.Context, workspace, current string) {
-	t := c.Theme()
-	ui.Column(c).FillWidth().Gap(4).Children(func() {
-		ui.Text(c, msg(c, "settings.agents.defaultAgent", nil)).FontWeight(600)
-		ui.Text(c, msg(c, "settings.agents.defaultAgentHint", nil)).TextColor(t.TextMuted).FontSize(13)
-		items := m.defaultAgentItems(workspace, current)
-		label := current
-		for _, item := range items {
-			if item.Value == current {
-				label = item.Label
-			}
-		}
-		clientui.SettingsSelectTouch(c, clientui.SettingsSelectOptions{
-			Key: "agents-default-agent", Open: &m.agentsDefaultAgentSelectOpen,
-			Value: current, Items: items,
-			TriggerLabel: msg(c, "settings.agents.defaultAgentOption", map[string]any{"value": label}),
-			OnPick: func(choice string) {
-				m.setConfigDefault(func(d *composerConfigDefaults) { d.defaultAgent = choice })
-				m.patchConfigDefaults(clientkit.ConfigPatchValues{DefaultAgent: &choice})
-			},
-		})
-	})
 }
 
 // defaultModelField is the default model row: its label, hint, and the
@@ -117,28 +84,6 @@ func (m *Mobile) defaultModelField(c *ui.Context, current string) {
 				m.patchConfigDefaults(clientkit.ConfigPatchValues{Model: &reference})
 			})
 	})
-}
-
-// defaultAgentItems lists the agents a new session may start on: the enabled
-// primary profiles, never filtered by the page's search. A configured default
-// missing from that set — a disabled or unknown profile — stays listed by its
-// ID so the select never shows a value it cannot re-choose.
-func (m *Mobile) defaultAgentItems(workspace, current string) []clientui.SettingsSelectItem {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	items := make([]clientui.SettingsSelectItem, 0, 4)
-	listed := map[string]bool{}
-	for _, agent := range m.agentList[workspace] {
-		if !agent.enabled || !clientui.AgentInGroup(agent.mode, clientui.AgentGroupPrimary) {
-			continue
-		}
-		listed[agent.id] = true
-		items = append(items, clientui.SettingsSelectItem{Value: agent.id, Label: agent.name})
-	}
-	if current != "" && !listed[current] {
-		items = append(items, clientui.SettingsSelectItem{Value: current, Label: current})
-	}
-	return items
 }
 
 // setConfigDefault writes one default into the active server's composer

@@ -23,7 +23,7 @@ type SettingsGroup struct {
 }
 
 // SettingsGroups is the settings page's nav, three titled groups. The
-// session defaults (default agent, default model) live on the Agents page,
+// session default model lives on the Agents page,
 // and saved permission rules have no settings page.
 var SettingsGroups = []SettingsGroup{
 	{ID: "basics", TitleKey: "settings.group.basics", Categories: []string{"general", "servers", "about"}},

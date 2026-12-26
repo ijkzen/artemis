@@ -55,9 +55,8 @@ type MobileConfig struct {
 	// Notify posts one attention notification (tests inject a recorder).
 	// Nil uses the platform's system notifications when the app is running.
 	Notify Notifier
-	// Commands, Agents, and Models feed the composer's pickers.
+	// Commands and Models feed the composer's slash and model catalogs.
 	Commands func() []SlashCommand
-	Agents   func() []AgentOption
 	Models   func() []ModelOption
 }
 
@@ -293,9 +292,8 @@ type Mobile struct {
 
 	// The Settings pages' select menus' open flags, under mu beside the
 	// fetched data; the select bindings are view-thread owned.
-	appearanceSelectOpen         bool
-	localeSelectOpen             bool
-	agentsDefaultAgentSelectOpen bool
+	appearanceSelectOpen bool
+	localeSelectOpen     bool
 
 	// The Agents page's defaults card: the outcome of its last write to the
 	// server's global config, under mu. The values it shows are the
@@ -448,7 +446,6 @@ type Mobile struct {
 
 	// The composer's sources and their fetch marks, mirroring the desktop's
 	// once-per-server discipline.
-	agents           []AgentOption
 	models           []ModelOption
 	modelsGeneration uint64
 	// resolvedModels caches server-resolved default model pairs for the chip.

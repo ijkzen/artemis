@@ -15,11 +15,10 @@ import (
 // Not t.Parallel(): every desktopHarness test in this package shares
 // package-level state (e.g. notifyLogPath).
 //
-// The Agents page's defaults card — the default agent and the default model
-// a new session resolves through — against the wire fake: both are picked,
-// never typed; one pick is one PATCH; a refused write comes back as the
-// card's error and resyncs the controls. The About page and the settings
-// search no longer carry the retired config entries.
+// The Agents page's defaults card carries only the default model — the
+// default agent select is gone and defaultAgent in config is ignored. The
+// model picker is picked, never typed; one pick is one PATCH; a refused
+// write comes back as the card's error and resyncs the control.
 
 const defaultsAutoModel = "Automatic (newest available model)"
 
@@ -35,54 +34,62 @@ func defaultsConfigBody(revision, model, defaultAgent string) string {
 }
 
 // openAgentsDefaults serves the agents listing, the model catalog, and the
-// config defaults, opens the Agents page, and waits for its defaults card to
-// show the default agent. defaultAgentName is that agent's display name.
-func openAgentsDefaults(t *testing.T, h *desktopHarness, listing, listingText, model, defaultAgentName string) *ui.Tester {
+// config defaults (with defaultAgent scripted so tests can prove it is
+// ignored), opens the Agents page, and waits for its default model trigger.
+func openAgentsDefaults(t *testing.T, h *desktopHarness, listing, listingText, model, defaultAgent string) *ui.Tester {
 	t.Helper()
 	h.fake.setRoute(http.MethodGet, agentsPath(), http.StatusOK, listing)
 	loadModelCatalog(t, h, pairSettingsCatalog)
 	h.fake.setRoute(http.MethodGet, "/api/v1/config", http.StatusOK,
-		defaultsConfigBody("cfg_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", model, strings.ToLower(defaultAgentName)))
+		defaultsConfigBody("cfg_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", model, defaultAgent))
+	// Read the scripted config explicitly: the attach read may already have
+	// completed at the revision the card compares against.
+	h.d.refreshConfigValues()
+	if !awaitConfigDefaults(h, model) {
+		t.Fatalf("the scripted config model %q never landed", model)
+	}
 	tt := settingsTester(t, h)
 	tt.Frame()
 	if err := tt.Click("Agents"); err != nil {
 		t.Fatalf("click the Agents category: %v", err)
 	}
 	awaitSettings(t, tt, func() bool { return textsContain(tt.Texts(), listingText) }, "the agents listing")
+	want := defaultModelTriggerLabel(model)
 	awaitSettings(t, tt, func() bool {
-		return hasAccessNamePair(tt, "Default agent: "+defaultAgentName)
-	}, "the defaults card showing the server's default agent")
+		return hasAccessNamePair(tt, want)
+	}, "the defaults card showing the server's default model")
 	return tt
 }
 
-func clickMenuTrigger(t *testing.T, tt *ui.Tester, name string) {
-	t.Helper()
-	trigger, ok := tt.AccessByRole(ui.RoleMenuButton, name)
-	if !ok || trigger.Bounds.W <= 0 {
-		t.Fatalf("no menu trigger named %q: %q", name, tt.Texts())
+func defaultModelTriggerLabel(model string) string {
+	switch model {
+	case "":
+		return "Default model: " + defaultsAutoModel
+	case "openai/m-alpha":
+		return "Default model: Alpha Model"
+	case "openai/m-beta":
+		return "Default model: Beta Model"
 	}
-	tt.ClickAt(trigger.Bounds.X+trigger.Bounds.W/2, trigger.Bounds.Y+trigger.Bounds.H/2)
-	tt.Frame()
+	return "Default model: " + model
 }
 
-func pickMenuItem(t *testing.T, tt *ui.Tester, label string) {
-	t.Helper()
-	item, ok := tt.AccessByRole(ui.RoleMenuItem, label)
-	if !ok || item.Bounds.W <= 0 {
-		t.Fatalf("no menu item %q: %q", label, tt.Texts())
+func accessInfoNamed(tt *ui.Tester, name string) (ui.AccessInfo, bool) {
+	for _, info := range tt.AccessAll() {
+		if info.Name == name && info.Bounds.W > 0 {
+			return info, true
+		}
 	}
-	tt.ClickAt(item.Bounds.X+item.Bounds.W/2, item.Bounds.Y+item.Bounds.H/2)
-	tt.Frame()
+	return ui.AccessInfo{}, false
 }
 
 // awaitConfigDefaults waits for the composer's config defaults to read the
 // given pair, through the UI thread.
-func awaitConfigDefaults(h *desktopHarness, wantModel, wantAgent string) bool {
+func awaitConfigDefaults(h *desktopHarness, wantModel string) bool {
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		gotModel, gotAgent := "", ""
-		h.d.onMain(func() { gotModel, gotAgent = h.d.configDefaultModel, h.d.configDefaultAgent })
-		if gotModel == wantModel && gotAgent == wantAgent {
+		gotModel := ""
+		h.d.onMain(func() { gotModel = h.d.configDefaultModel })
+		if gotModel == wantModel {
 			return true
 		}
 		time.Sleep(5 * time.Millisecond)
@@ -101,52 +108,32 @@ func hasAlertContaining(tt *ui.Tester, reason string) bool {
 	return false
 }
 
-// Invariant: the default agent is a select over the agents a new session may
-// start on — the enabled primary profiles, never a subagent or a disabled
-// profile — with no text field to type an ID into; one pick is one PATCH
-// carrying the picked ID, and the trigger shows the pick at once.
-func TestAgentsDefaultAgentIsPickedFromThePrimaryProfiles(t *testing.T) {
+// Invariant: the Agents defaults card has no default agent selector at all
+// (even with defaultAgent=plan on the server), and only the default model
+// picker remains — on a single undivided row with no typed text fields.
+func TestAgentsCardOmitsDefaultAgentSelector(t *testing.T) {
 	h := newDesktopHarness(t)
-	h.fake.setRoute(http.MethodPatch, "/api/v1/config", http.StatusOK,
-		defaultsConfigBody("cfg_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "", "plan"))
 	tt := openAgentsDefaults(t, h, agentsWireList(),
-		"The default agent. Executes tools based on configured permissions.", "", "Build")
+		"The default agent. Executes tools based on configured permissions.", "", "plan")
 
+	if _, ok := tt.Find("Default agent"); ok {
+		t.Errorf("the Default agent row is still rendered: %q", tt.Texts())
+	}
+	for _, info := range tt.AccessAll() {
+		if strings.HasPrefix(info.Name, "Default agent") {
+			t.Errorf("an agent default control is still accessible: %+v", info)
+		}
+	}
 	for _, name := range []string{"Default agent", "Default model"} {
 		if _, ok := tt.AccessByRole(ui.RoleTextField, name); ok {
 			t.Errorf("the defaults card still takes %q as typed text: %q", name, tt.Texts())
 		}
 	}
-
-	clickMenuTrigger(t, tt, "Default agent: Build")
-	for _, offered := range []string{"Build", "Plan", "solo"} {
-		if _, ok := tt.AccessByRole(ui.RoleMenuItem, offered); !ok {
-			t.Errorf("the default agent select does not offer the primary profile %q: %q", offered, tt.Texts())
-		}
+	if _, ok := accessInfoNamed(tt, defaultModelTriggerLabel("")); !ok {
+		t.Errorf("the default model picker is missing: %q", tt.Texts())
 	}
-	for _, withheld := range []string{"General", "Explore", "reviewer", "archived", "projected"} {
-		if _, ok := tt.AccessByRole(ui.RoleMenuItem, withheld); ok {
-			t.Errorf("the default agent select offers %q, which a new session cannot start on", withheld)
-		}
-	}
-	if got := h.fake.postHits("/config"); got != 0 {
-		t.Fatalf("opening the select wrote config: %d PATCHes (%q)", got, h.fake.postBodies("/config"))
-	}
-
-	// The fake's GET answers statically and the completed write refetches at
-	// once, so the server's new answer is in place before the pick.
-	h.fake.setRoute(http.MethodGet, "/api/v1/config", http.StatusOK,
-		defaultsConfigBody("cfg_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "", "plan"))
-	pickMenuItem(t, tt, "Plan")
-	awaitSettings(t, tt, func() bool { return h.fake.postHits("/config") == 1 }, "the default agent PATCH")
-	if body := h.fake.lastPost("/config"); !strings.Contains(body, `"defaultAgent":"plan"`) {
-		t.Errorf("PATCH body = %s, want defaultAgent plan", body)
-	}
-	awaitSettings(t, tt, func() bool { return hasAccessNamePair(tt, "Default agent: Plan") },
-		"the trigger showing the pick")
-	settleFrames(tt, 10)
-	if got := h.fake.postHits("/config"); got != 1 {
-		t.Errorf("one pick sent %d PATCHes, want 1 (%q)", got, h.fake.postBodies("/config"))
+	if h.fake.postHits("/config") != 0 {
+		t.Errorf("rendering the card wrote config: %q", h.fake.postBodies("/config"))
 	}
 }
 
@@ -179,7 +166,7 @@ func TestAgentsDefaultModelPatchesPairsAndClears(t *testing.T) {
 	if body := h.fake.lastPost("/config"); !strings.Contains(body, `"model":"openai/m-alpha"`) {
 		t.Errorf("model pick PATCH = %s, want openai/m-alpha", body)
 	}
-	awaitSettings(t, tt, func() bool { return awaitConfigDefaults(h, "openai/m-alpha", "build") },
+	awaitSettings(t, tt, func() bool { return awaitConfigDefaults(h, "openai/m-alpha") },
 		"the composer's default model")
 
 	h.fake.setRoute(http.MethodGet, "/api/v1/config", http.StatusOK,
@@ -189,7 +176,7 @@ func TestAgentsDefaultModelPatchesPairsAndClears(t *testing.T) {
 	if body := h.fake.lastPost("/config"); !strings.Contains(body, `"model":"openai/m-alpha#high"`) {
 		t.Errorf("slider PATCH = %s, want the pair openai/m-alpha#high", body)
 	}
-	awaitSettings(t, tt, func() bool { return awaitConfigDefaults(h, "openai/m-alpha#high", "build") },
+	awaitSettings(t, tt, func() bool { return awaitConfigDefaults(h, "openai/m-alpha#high") },
 		"the composer's default pair")
 
 	// The clear row leaves the choice to the server's catalog: an empty model.
@@ -200,7 +187,7 @@ func TestAgentsDefaultModelPatchesPairsAndClears(t *testing.T) {
 	if body := h.fake.lastPost("/config"); !strings.Contains(body, `"model":""`) {
 		t.Errorf("clear PATCH = %s, want an empty model", body)
 	}
-	awaitSettings(t, tt, func() bool { return awaitConfigDefaults(h, "", "build") }, "the cleared default model")
+	awaitSettings(t, tt, func() bool { return awaitConfigDefaults(h, "") }, "the cleared default model")
 	settleFrames(tt, 10)
 	if got := h.fake.postHits("/config"); got != 3 {
 		t.Errorf("three choices sent %d PATCHes, want 3 (%q)", got, h.fake.postBodies("/config"))
@@ -212,30 +199,35 @@ func TestAgentsDefaultModelPatchesPairsAndClears(t *testing.T) {
 // departure never move the controls (a shift makes the next click miss).
 func TestAgentsDefaultRefusedWriteRollsBackWithoutShiftingControls(t *testing.T) {
 	h := newDesktopHarness(t)
-	const reason = "defaultAgent must name a profile"
+	const reason = "model rejected by server"
 	h.fake.setRoute(http.MethodPatch, "/api/v1/config", http.StatusBadRequest,
 		`{"error":{"type":"invalid_request","code":"config_invalid","message":"`+reason+`"}}`)
-	// The server keeps refusing and keeps answering build: the pick must roll
-	// back to it.
+	// The server keeps refusing and keeps answering m-alpha: the pick must
+	// roll back to it.
 	h.fake.setRoute(http.MethodGet, "/api/v1/config", http.StatusOK,
-		defaultsConfigBody("cfg_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "", "build"))
-	tt := openAgentsDefaults(t, h, agentsWireList(),
-		"The default agent. Executes tools based on configured permissions.", "", "Build")
+		defaultsConfigBody("cfg_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "openai/m-alpha", "plan"))
+	tt := openAgentsDefaults(t, h, pairSettingsAgentsJSON("", ""), "Build pair row description",
+		"openai/m-alpha", "plan")
 
-	before, ok := tt.AccessByRole(ui.RoleMenuButton, "Default agent: Build")
+	before, ok := accessInfoNamed(tt, "Default model: Alpha Model")
 	if !ok {
-		t.Fatalf("no default agent trigger: %q", tt.Texts())
+		t.Fatalf("no default model trigger: %q", tt.Texts())
 	}
-	clickMenuTrigger(t, tt, "Default agent: Build")
-	pickMenuItem(t, tt, "Plan")
+	clickAccessNamePair(t, tt, "Default model: Alpha Model")
+	overlaySettle(tt)
+	overlaySettle(tt)
+	clickAccessNamePair(t, tt, "Beta Model")
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
 	awaitSettings(t, tt, func() bool { return hasAlertContaining(tt, reason) }, "the refused write's error")
 	awaitSettings(t, tt, func() bool {
-		return hasAccessNamePair(tt, "Default agent: Build")
+		_, ok := accessInfoNamed(tt, "Default model: Alpha Model")
+		return ok
 	}, "the trigger rolled back to the server's value")
-	if hasAccessNamePair(tt, "Default agent: Plan") {
+	if _, ok := accessInfoNamed(tt, "Default model: Beta Model"); ok {
 		t.Errorf("the trigger still shows the refused pick: %q", tt.Texts())
 	}
-	rolled, _ := tt.AccessByRole(ui.RoleMenuButton, "Default agent: Build")
+	rolled, _ := accessInfoNamed(tt, "Default model: Alpha Model")
 	if rolled.Bounds.Y != before.Bounds.Y {
 		t.Errorf("the error line shifted the controls: before=%.1f with error=%.1f", before.Bounds.Y, rolled.Bounds.Y)
 	}
@@ -249,20 +241,20 @@ func TestRefreshConfigValuesClearsAnAbsentDefaultModel(t *testing.T) {
 	h.fake.setRoute(http.MethodGet, "/api/v1/config", http.StatusOK,
 		defaultsConfigBody("cfg_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "openai/m-alpha#high", "plan"))
 	h.d.refreshConfigValues()
-	if !awaitConfigDefaults(h, "openai/m-alpha#high", "plan") {
+	if !awaitConfigDefaults(h, "openai/m-alpha#high") {
 		t.Fatal("the first fetch did not land the configured defaults")
 	}
 
 	h.fake.setRoute(http.MethodGet, "/api/v1/config", http.StatusOK,
 		defaultsConfigBody("cfg_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "", "build"))
 	h.d.refreshConfigValues()
-	if !awaitConfigDefaults(h, "", "build") {
+	if !awaitConfigDefaults(h, "") {
 		t.Fatal("clearing the default model left the previous model in the composer's rung")
 	}
 }
 
-// Invariant: a defaults patch carries exactly the given value to
-// PATCH /api/v1/config — the agent alone, then the model alone.
+// Invariant: the transport patch helper carries exactly the given value to
+// PATCH /api/v1/config (kept for clientkit callers; the card no longer sends defaultAgent).
 func TestAgentsDefaultsPatchSendsOnlyTheGivenValues(t *testing.T) {
 	h := newDesktopHarness(t)
 	h.fake.setRoute(http.MethodPatch, "/api/v1/config", http.StatusOK,
@@ -336,8 +328,8 @@ func TestAboutAndSearchCarryNoRetiredConfigEntries(t *testing.T) {
 		{locale: "en", query: "stable"},
 		{locale: "en", query: "saved permission"},
 		{locale: "zh-Hans", query: "权限"},
-		{locale: "en", query: "default agent", wantKey: "agents.defaultAgent"},
-		{locale: "zh-Hans", query: "默认智能体", wantKey: "agents.defaultAgent"},
+		{locale: "en", query: "default agent"},
+		{locale: "zh-Hans", query: "默认智能体"},
 		{locale: "en", query: "default model", wantKey: "agents.defaultModel"},
 		{locale: "zh-Hans", query: "默认模型", wantKey: "agents.defaultModel"},
 	}

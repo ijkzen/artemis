@@ -33,12 +33,6 @@ type SkillOption struct {
 	Description string
 }
 
-// AgentOption is one agent profile the agent picker offers.
-type AgentOption struct {
-	ID    string
-	Title string
-}
-
 // ModelOption is one catalog model the model picker offers, with the
 // reasoning levels the picker can select on top of it.
 type ModelOption = clientui.ModelOption
@@ -76,8 +70,6 @@ type ComposerActions struct {
 	// SkillsLoading reports whether the open workspace's skill catalog is
 	// still being fetched. Nil means never.
 	SkillsLoading func() bool
-	// Agents lists the agent profiles.
-	Agents func() []AgentOption
 	// Models lists the catalog models.
 	Models func() []ModelOption
 	// ApplyModel applies one model selection to the session.
@@ -85,10 +77,6 @@ type ComposerActions struct {
 	// Model is the open session's durable model selection, or the draft's
 	// picker choice before its session exists.
 	Model func() string
-	// ApplyAgent applies one agent profile to the session.
-	ApplyAgent func(agentID string)
-	// Agent is the open session's running agent profile.
-	Agent func() string
 	// CanSend reports whether a send has somewhere to go. Nil means yes.
 	CanSend func() bool
 	// History lists the open workspace's recorded prompts, oldest first.
@@ -230,8 +218,6 @@ type mobileComposer struct {
 	// picker seeds the browsed provider on open.
 	modelOpen   bool
 	modelPicker clientui.ModelPickerState
-	// agentOpen is the agent sheet's state.
-	agentOpen bool
 	// projectOpen is the draft's project-switch sheet's state.
 	projectOpen bool
 
@@ -285,17 +271,6 @@ type mobileComposer struct {
 	activityPendingSubagents map[string]bool
 }
 
-// builtinAgents is the shell's list of main-agent profiles a session may run
-// as: only Build and Plan are primary main agents. General and Explore are
-// subagent profiles spawned by the subagent tool and never appear in the
-// composer's agent picker.
-func builtinAgents() []AgentOption {
-	return []AgentOption{
-		{ID: "build", Title: "Build"},
-		{ID: "plan", Title: "Plan"},
-	}
-}
-
 // newMobileComposer returns a composer.
 func newMobileComposer() *mobileComposer {
 	return &mobileComposer{
@@ -323,7 +298,6 @@ func (co *mobileComposer) Reset() {
 	co.slashDismissed = false
 	co.slashSeen = ""
 	co.contextOpen = false
-	co.agentOpen = false
 	co.projectOpen = false
 	co.todos = nil
 	co.todoOpen = false
@@ -425,8 +399,9 @@ func (co *mobileComposer) slashActive() bool {
 }
 
 // slashEntries is the panel's rows, grouped as the reference's: the
-// workspace's commands, then its skills, then the agent profiles, each
-// section's best matches first.
+// workspace's commands (including the local /plan and /build agent
+// commands), then its skills, each section's best matches first. Agent
+// switching lives in commands only — there is no agent section.
 func (co *mobileComposer) slashEntries() []clientui.SlashEntry {
 	if !co.slashActive() {
 		return nil
@@ -470,27 +445,14 @@ func (co *mobileComposer) slashEntries() []clientui.SlashEntry {
 			})
 		}
 	}
-	if co.actions.Agents != nil {
-		for _, agent := range co.actions.Agents() {
-			all = append(all, clientui.SlashEntry{
-				Kind: clientui.SlashKindAgent, ID: agent.ID, Title: agent.Title,
-				Score: clientui.SlashMatch(prefix, agent.ID, agent.Title, ""),
-			})
-		}
-	}
 	return clientui.SlashEntries(all)
 }
 
-// chooseSlash takes the tapped row: a command or a skill fills the draft
-// with the token its row showed, an agent applies to the session and
-// closes the panel.
+// chooseSlash takes the tapped row: a skill fills the draft with the token
+// its row showed, and a command either runs its local action or fills its
+// command token; the panel closes.
 func (co *mobileComposer) chooseSlash(entry clientui.SlashEntry) {
 	switch entry.Kind {
-	case clientui.SlashKindAgent:
-		co.doc.SetText(richtext.NewText(""))
-		if co.actions.ApplyAgent != nil {
-			co.actions.ApplyAgent(entry.ID)
-		}
 	case clientui.SlashKindSkill:
 		co.insertToken(clientui.PromptSkillToken, entry.ID)
 	default:
@@ -547,12 +509,6 @@ func (co *mobileComposer) slashOverlay(c *ui.Context, column ui.Element) {
 					Loading:     co.actions.SkillsLoading != nil && co.actions.SkillsLoading(),
 					LoadingText: msgNow("composer.slash.loadingSkills", nil),
 					EmptyText:   msgNow("composer.slash.emptySkills", nil),
-				},
-				{
-					Kind:      clientui.SlashKindAgent,
-					Title:     msgNow("composer.slash.section.agents", nil),
-					Entries:   slashOfKind(entries, clientui.SlashKindAgent),
-					EmptyText: msgNow("composer.slash.emptyAgents", nil),
 				},
 			}
 			clientui.SlashPanelBody(c, sections, 0, mobileSlashMaxHeight, false, co.chooseSlash)
@@ -797,7 +753,6 @@ func (co *mobileComposer) view(c *ui.Context) {
 		}
 	})
 	co.modelPickerSheet(c)
-	co.agentSheet(c)
 	co.projectSheet(c)
 	co.contextSheet(c)
 	co.todoSheet(c)
@@ -853,20 +808,18 @@ func (co *mobileComposer) attachmentChips(c *ui.Context) {
 }
 
 // actionRow is the well's footer, the desktop action row's touch twin:
-// attach and the agent chip on the left; the context meter, the model chip,
-// and the primary on the right — stop while a run holds the empty draft,
-// steer plus queue-send while one runs with a draft, plain send otherwise.
-// Narrow widths drop the chips' visible values, the desktop's compact steps;
-// the accessible names keep the full roles, so a 320-DIP phone still names
-// "Agent: Build" while it shows the icon alone. The two groups wrap against
-// each other (never internally) when a crowded 320pt row or large text scale
-// cannot fit both, and the trailing group keeps its buttons right-aligned on
-// whichever line they land on (A11Y-03, A11Y-06).
+// only the attach button on the left — the agent picker is gone and the
+// running profile is never shown here — and the context meter, the model
+// chip, and the primary on the right — stop while a run holds the empty
+// draft, steer plus queue-send while one runs with a draft, plain send
+// otherwise. Narrow widths drop the model chip's visible value. The two
+// groups wrap against each other (never internally) when a crowded 320pt
+// row or large text scale cannot fit both, and the trailing group keeps its
+// buttons right-aligned on whichever line they land on (A11Y-03, A11Y-06).
 func (co *mobileComposer) actionRow(c *ui.Context) {
 	t := c.Theme()
 	width, _ := c.Size()
 	compactModel := width < 480
-	compactAgent := compactModel || width < 360
 	ui.Row(c).Gap(8).AlignItems(ui.Center).Justify(ui.SpaceBetween).FillWidth().Wrap().Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
 			if co.actions.Attach != nil {
@@ -878,7 +831,6 @@ func (co *mobileComposer) actionRow(c *ui.Context) {
 					co.actions.Attach(co.acceptAttachments)
 				}
 			}
-			co.agentChip(c, compactAgent)
 		})
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Justify(ui.End).Grow(1).Shrink(0).Children(func() {
 			co.contextRingButton(c)
@@ -927,44 +879,6 @@ func (co *mobileComposer) actionRow(c *ui.Context) {
 	})
 }
 
-// agentChip is the action row's agent picker: the role's icon, the current
-// profile, and the framework's chevron, while the accessible name keeps the
-// full role. The compact step drops the visible value, the desktop picker
-// chip's narrow step; the menu opens on the framework's own popover.
-func (co *mobileComposer) agentChip(c *ui.Context, compact bool) {
-	t := c.Theme()
-	agent := co.agentDisplay()
-	if agent == "" {
-		// No live profile and no action to read one from: the picker still
-		// names a profile, the list's first, as the reference's resolver
-		// does — it never shows a "default" placeholder.
-		if co.actions.Agents != nil {
-			if options := co.actions.Agents(); len(options) > 0 {
-				agent = options[0].Title
-			}
-		}
-	}
-	chip := ui.ButtonBase(c.Key("agent-picker")).Padding(4, 8).Radius(6).Gap(4).
-		AlignItems(ui.Center).MinHeight(44)
-	chip.Label(msg(c, "composer.agent", map[string]any{"agent": agent}))
-	switch {
-	case chip.Pressed(), chip.Hovered():
-		// The chip sits on the input surface: its own state steps one
-		// layer up to stay visible.
-		chip.Background(t.SurfacePressed)
-	}
-	chip.Children(func() {
-		ui.Icon(c, icons.Bot).FontSize(14).TextColor(t.TextMuted)
-		if !compact {
-			ui.Text(c, agent).FontSize(13).SingleLine().MaxWidth(160)
-		}
-		ui.Icon(c, icons.ChevronDown).FontSize(12).TextColor(t.TextMuted)
-	})
-	if chip.Clicked() {
-		co.agentOpen = true
-	}
-}
-
 // onCommand is the edit command the editor asks before it acts: the paste
 // seam reads the clipboard for the shell, whose answer keeps the editor
 // from pasting what it turned into attachments.
@@ -982,31 +896,6 @@ func (co *mobileComposer) placeholder(c *ui.Context) string {
 		return msg(c, "composer.placeholder.queueing", nil)
 	}
 	return msg(c, "composer.placeholder.short", nil)
-}
-
-// agentDisplay is the agent picker's label: the open session's running
-// profile, or the session-less state.
-func (co *mobileComposer) agentDisplay() string {
-	live := co.liveAgent()
-	if live == "" {
-		return ""
-	}
-	if co.actions.Agents != nil {
-		for _, agent := range co.actions.Agents() {
-			if agent.ID == live {
-				return agent.Title
-			}
-		}
-	}
-	return live
-}
-
-// liveAgent reads the session's running profile through the actions.
-func (co *mobileComposer) liveAgent() string {
-	if co.actions.Agent == nil {
-		return ""
-	}
-	return co.actions.Agent()
 }
 
 // currentModel is the selection the model picker shows: its own choice while
@@ -1078,55 +967,6 @@ func (co *mobileComposer) modelPickerSheet(c *ui.Context) {
 					return clientui.MobileModelRow(c, model, selected, clientui.ModelPickerTouchRowHeight)
 				},
 			})
-		})
-	})
-}
-
-// agentSheet is the agent picker's touch surface: the shared bottom sheet
-// lists the profiles with the live one checked; a tap applies and closes.
-func (co *mobileComposer) agentSheet(c *ui.Context) {
-	if !co.agentOpen {
-		return
-	}
-	if co.actions.Agents == nil {
-		co.agentOpen = false
-		return
-	}
-	live := co.liveAgent()
-	clientui.MobileSheet(c, &co.agentOpen, clientui.MobileSheetOptions{
-		FitContent: true,
-		MaxWidth:   480,
-		Label:      msg(c, "composer.agent.heading", nil),
-	}, func() {
-		ui.Column(c).Padding(4, 16, 24, 16).Gap(8).FillWidth().Children(func() {
-			ui.Text(c, msg(c, "composer.agent.heading", nil)).FontSize(20).FontWeight(600)
-			for _, agent := range co.actions.Agents() {
-				agent := agent
-				selected := agent.ID == live
-				row := ui.ButtonBase(c.Key("agent-row-"+agent.ID)).FillWidth().
-					AlignItems(ui.Center).Gap(8).MinHeight(44).Padding(0, 8).Radius(8)
-				row.Label(agent.Title)
-				switch {
-				case selected:
-					row.Background(c.Theme().SurfacePressed)
-				case row.Pressed():
-					row.Background(c.Theme().SurfacePressed)
-				case row.Hovered():
-					row.Background(c.Theme().SurfaceHover)
-				}
-				row.Children(func() {
-					ui.Text(c, agent.Title).FontSize(16 * clientui.TextScale(c)).Grow(1).SingleLine()
-					if selected {
-						ui.Icon(c, icons.Check).FontSize(16).TextColor(c.Theme().Text)
-					}
-				})
-				if row.Clicked() {
-					if co.actions.ApplyAgent != nil {
-						co.actions.ApplyAgent(agent.ID)
-					}
-					co.agentOpen = false
-				}
-			}
 		})
 	})
 }

@@ -59,9 +59,8 @@ type DesktopConfig struct {
 	// PickArchive replaces the session-import archive picker (tests inject):
 	// it names one export zip's path, or reports the picker's cancellation.
 	PickArchive func() (string, bool)
-	// Commands, Agents, and Models feed the composer's pickers.
+	// Commands and Models feed the composer's slash and model catalogs.
 	Commands func() []SlashCommand
-	Agents   func() []AgentOption
 	Models   func() []ModelOption
 	// Secrets stores the servers' device tokens outside the registry. Nil
 	// uses the platform's credential store; tests inject a memory store.
@@ -322,10 +321,9 @@ type Desktop struct {
 	// loop, which startApp brings up; tests inject the clipboard instead.
 	clipboardReady bool
 
-	// agents and models are the composer sources' data: the built-in
-	// profiles and the server's merged catalog, fetched once the
-	// attachment is live. The config's injections win when present.
-	agents []AgentOption
+	// models is the composer model picker's data: the server's merged
+	// catalog, fetched once the attachment is live. The config's injection
+	// wins when present.
 	models []ModelOption
 	// modelsGeneration bumps whenever the fetched model catalog is replaced;
 	// resolvedModels caches server-authoritative default model pairs per
@@ -556,11 +554,10 @@ type Desktop struct {
 	// view, which clears the credential field before it binds.
 	providerCredReset bool
 
-	// The config values the composer's pickers and the Agents page's
-	// defaults card resolve through: the default model, the default agent,
-	// and each agent's own model. Fetched once per server at attach, beside
-	// the model catalog. configDefaultErr is the last defaults write's
-	// failure, read by the card.
+	// The config values the composer's model picker and the Agents page's
+	// defaults card resolve through: the default model and each agent's own
+	// model. Fetched once per server at attach, beside the model catalog.
+	// configDefaultErr is the last defaults write's failure, read by the card.
 	//
 	// configDefaultsRevision is the revision of the answer last applied —
 	// the defaults card refetches once the feed reports a newer one — and
@@ -572,7 +569,6 @@ type Desktop struct {
 	// a read that left with a write still out may predate it, so it stamps
 	// the revision without applying, and the write's own read applies.
 	configDefaultModel     string
-	configDefaultAgent     string
 	configAgents           map[string]string
 	configDefaultErr       string
 	configDefaultNote      string
@@ -1376,13 +1372,10 @@ func (d *Desktop) composerActions() ComposerActions {
 		Attach:          d.attachFiles,
 		Commands:        d.commandsSource,
 		ActionCommands:  d.slashActions,
-		Agents:          d.agentsSource,
 		Skills:          d.skillsSource,
 		Models:          d.modelsSource,
 		ApplyModel:      d.applyModel,
 		Model:           d.liveModel,
-		ApplyAgent:      d.applyAgent,
-		Agent:           d.liveAgent,
 		CanSend:         d.canSend,
 		History:         d.composerHistory,
 		CommandsLoading: d.commandsLoading,
@@ -1754,17 +1747,6 @@ func (d *Desktop) refreshCommands(workspace clientcore.ID) {
 	}()
 }
 
-// agentsSource is the agent picker's profiles: the injected source, or the
-// shell's list of the server's built-in profiles.
-func (d *Desktop) agentsSource() []AgentOption {
-	if d.cfg.Agents != nil {
-		return d.cfg.Agents()
-	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return d.agents
-}
-
 // modelsSource is the model picker's catalog: the injected source, or the
 // list the shell fetched from the server.
 func (d *Desktop) modelsSource() []ModelOption {
@@ -1776,25 +1758,24 @@ func (d *Desktop) modelsSource() []ModelOption {
 	return d.models
 }
 
-// liveAgent is the profile the agent picker names: the open session's
-// running agent, or the draft's resolved one — its pick, else the config's
-// default agent, else the built-in. The reference's picker never shows a
-// "default" placeholder.
+// liveAgent is the profile whose default model pair previews in the
+// composer: the open session's agent, or the draft's explicit pick — else
+// Build. The agent itself is never shown in the composer.
 func (d *Desktop) liveAgent() string {
 	if d.draftWorkspace != "" {
 		if draft := d.currentDraft(); draft != nil {
-			return clientui.ResolveAgentSelection(draft.agent, d.configDefaultAgent)
+			return clientui.ResolveAgentSelection(draft.agent)
 		}
-		return clientui.ResolveAgentSelection("", d.configDefaultAgent)
+		return clientui.ResolveAgentSelection("")
 	}
 	_, proj, ok := d.activeSession()
 	if !ok {
-		return ""
+		return clientui.ResolveAgentSelection("")
 	}
 	if agent, ok := proj.Session.AgentID.Get(); ok && agent != "" {
 		return agent
 	}
-	return ""
+	return clientui.ResolveAgentSelection("")
 }
 
 // liveModel is the model+thought-level pair the picker names, equal to what
@@ -1855,13 +1836,10 @@ func (d *Desktop) canSend() bool {
 	return d.draftWorkspace != ""
 }
 
-// wireComposerSources feeds the composer's pickers with the shell's own
-// data: the built-in agent profiles at once, and the server's merged
-// catalog over GET /api/v1/models. It runs once the attachment is live.
+// wireComposerSources feeds the composer's model picker with the server's
+// merged catalog over GET /api/v1/models and loads the configured defaults.
+// It runs once the attachment is live.
 func (d *Desktop) wireComposerSources() {
-	d.mu.Lock()
-	d.agents = builtinAgents()
-	d.mu.Unlock()
 	d.refreshModels()
 	d.refreshConfigValues()
 }
@@ -1906,12 +1884,9 @@ func (d *Desktop) refreshConfigValues() {
 			} else {
 				d.configDefaultsRevision = revision.Revision
 				if d.configDefaultWrites == settled {
-					d.configDefaultModel, d.configDefaultAgent = "", ""
+					d.configDefaultModel = ""
 					if raw, ok := revision.Values["model"]; ok {
 						_ = json.Unmarshal(raw, &d.configDefaultModel)
-					}
-					if raw, ok := revision.Values["defaultAgent"]; ok {
-						_ = json.Unmarshal(raw, &d.configDefaultAgent)
 					}
 					if raw, ok := revision.Values["agents"]; ok {
 						var agents any

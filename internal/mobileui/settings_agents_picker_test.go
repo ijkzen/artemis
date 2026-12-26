@@ -175,40 +175,20 @@ func TestMobileAgentInheritClearsExistingPair(t *testing.T) {
 	}
 }
 
-// TestMobileComposerAgentMenuListsOnlyBuildAndPlan protects the mobile
-// composer agent sheet: subagent profiles General and Explore are never
-// offered as main-agent picks.
-func TestMobileComposerAgentMenuListsOnlyBuildAndPlan(t *testing.T) {
+// TestMobileComposerHasNoAgentPicker protects the touch action row: no agent
+// chip or sheet entry appears beside attach, at either compact or wide size.
+func TestMobileComposerHasNoAgentPicker(t *testing.T) {
 	h := newMobileHarness(t)
 	h.m.wireComposerSources()
 	tt := h.tt
-	tt.Frame()
-	clicked := false
-	for _, info := range tt.AccessAll() {
-		if strings.HasPrefix(info.Name, "Agent: ") && info.Bounds.H >= 44 {
-			tt.ClickAt(info.Bounds.X+info.Bounds.W/2, info.Bounds.Y+info.Bounds.H/2)
-			clicked = true
-			break
-		}
-	}
-	if !clicked {
-		t.Fatalf("mobile agent chip not found in %q", tt.Texts())
-	}
-	for i := 0; i < 6; i++ {
-		tt.Advance(100 * time.Millisecond)
+	for _, width := range []int{320, 768} {
+		tt.SetSize(width, 844)
 		tt.Frame()
-	}
-	primaryCount := 0
-	for _, info := range tt.AccessAll() {
-		switch info.Name {
-		case "Build", "Plan":
-			primaryCount++
-		case "General", "Explore":
-			t.Errorf("mobile agent sheet lists subagent %q as a main agent", info.Name)
+		for _, info := range tt.AccessAll() {
+			if strings.HasPrefix(info.Name, "Agent: ") {
+				t.Errorf("width %d still exposes an agent chip: %+v", width, info)
+			}
 		}
-	}
-	if primaryCount != 2 {
-		t.Errorf("mobile agent sheet primary entries = %d, want Build and Plan (%q)", primaryCount, tt.Texts())
 	}
 }
 

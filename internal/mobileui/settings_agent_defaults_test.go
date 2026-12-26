@@ -10,11 +10,11 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// The Agents page's defaults card on the phone: the default agent and the
-// default model a new session resolves through are picked, never typed; the
-// select offers the agents a new session may start on; one pick is one PATCH;
-// an external config change refetches the open card, and a read that predates
-// a write never rolls the pick back.
+// The Agents page's defaults card on the phone carries only the default
+// model (the default agent select is gone and config defaultAgent is
+// ignored): picks go through the shared model sheet, one pick is one PATCH,
+// an external config change refetches the open card, and a read that
+// predates a write never rolls the pick back.
 
 const mobileDefaultsAutoModel = "Automatic (newest available model)"
 
@@ -74,20 +74,17 @@ func awaitMobileConfigPatches(t *testing.T, h *mobileHarness, tt *ui.Tester, cou
 	return nil
 }
 
-// Invariant: the default agent is a 44-DIP select over the enabled primary
-// profiles — never a subagent or a disabled profile — with no text field to
-// type an ID into; one pick is one PATCH carrying the picked ID, and the
-// trigger shows the pick at once.
-func TestMobileAgentsDefaultAgentIsPickedFromThePrimaryProfiles(t *testing.T) {
+// Invariant: the mobile defaults card shows no default agent selector even
+// when the server config carries defaultAgent=plan; only the 44-DIP default
+// model trigger remains, and a new draft still resolves to Build.
+func TestMobileAgentsCardOmitsDefaultAgentSelector(t *testing.T) {
 	h := newMobileHarness(t)
 	h.fake.setRoute(http.MethodGet, "/api/v1/workspaces/"+wireWorkspace+"/agents", http.StatusOK, mobileDefaultsAgentsJSON())
 	h.m.mu.Lock()
 	h.m.models = mobilePairModels()
 	h.m.mu.Unlock()
 	h.fake.setRoute(http.MethodGet, "/api/v1/config", http.StatusOK,
-		mobileDefaultsConfigBody("cfg_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "", "build"))
-	h.fake.setRoute(http.MethodPatch, "/api/v1/config", http.StatusOK,
-		mobileDefaultsConfigBody("cfg_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "", "plan"))
+		mobileDefaultsConfigBody("cfg_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "", "plan"))
 	loadMobileConfigDefaults(t, h)
 
 	tt := openSettingsList(t, h)
@@ -95,52 +92,25 @@ func TestMobileAgentsDefaultAgentIsPickedFromThePrimaryProfiles(t *testing.T) {
 		t.Fatalf("open mobile Agents settings: %v", err)
 	}
 	awaitMobile(t, tt, func(tt *ui.Tester) bool {
-		_, ok := mobileAccessInfo(tt, ui.RoleMenuButton, "Default agent: Build")
+		_, ok := mobileAccessInfo(tt, ui.RoleButton, "Default model: "+mobileDefaultsAutoModel)
 		return ok
-	}, "the defaults card showing the server's default agent")
+	}, "the defaults card showing the default model trigger")
 
-	for _, name := range []string{"Default agent", "Default model"} {
-		if _, ok := tt.AccessByRole(ui.RoleTextField, name); ok {
-			t.Errorf("the defaults card still takes %q as typed text: %q", name, tt.Texts())
+	if tt.HasText("Default agent") {
+		t.Errorf("Default agent row is still rendered: %q", tt.Texts())
+	}
+	for _, info := range tt.AccessAll() {
+		if strings.HasPrefix(info.Name, "Default agent") {
+			t.Errorf("an agent default control is still accessible: %+v", info)
 		}
 	}
-	trigger, _ := mobileAccessInfo(tt, ui.RoleMenuButton, "Default agent: Build")
+	trigger, _ := mobileAccessInfo(tt, ui.RoleButton, "Default model: "+mobileDefaultsAutoModel)
 	if trigger.Bounds.H < 44 {
-		t.Errorf("the default agent trigger is %.1f high, want the 44-DIP touch target", trigger.Bounds.H)
+		t.Errorf("the default model trigger is %.1f high, want 44-DIP touch target", trigger.Bounds.H)
 	}
-
-	mobilePairClickAccess(t, tt, "Default agent: Build")
-	for i := 0; i < 6; i++ {
-		tt.Advance(100 * time.Millisecond)
-		tt.Frame()
+	if h.fake.postHits("/config") != 0 {
+		t.Errorf("opening the card wrote config: %d PATCHes", h.fake.postHits("/config"))
 	}
-	for _, offered := range []string{"Build", "Plan"} {
-		if _, ok := tt.AccessByRole(ui.RoleMenuItem, offered); !ok {
-			t.Errorf("the default agent select does not offer the primary profile %q: %q", offered, tt.Texts())
-		}
-	}
-	for _, withheld := range []string{"General", "broken"} {
-		if _, ok := tt.AccessByRole(ui.RoleMenuItem, withheld); ok {
-			t.Errorf("the default agent select offers %q, which a new session cannot start on", withheld)
-		}
-	}
-	if got := h.fake.postHits("/config"); got != 0 {
-		t.Fatalf("opening the select wrote config: %d PATCHes", got)
-	}
-
-	// The fake's GET answers statically and the completed write refetches at
-	// once, so the server's new answer is in place before the pick.
-	h.fake.setRoute(http.MethodGet, "/api/v1/config", http.StatusOK,
-		mobileDefaultsConfigBody("cfg_cccccccccccccccccccccccccccccccc", "", "plan"))
-	mobilePairClickAccess(t, tt, "Plan")
-	bodies := awaitMobileConfigPatches(t, h, tt, 1)
-	if len(bodies) != 1 || !strings.Contains(bodies[0], `"defaultAgent":"plan"`) {
-		t.Errorf("default agent PATCHes = %q, want one carrying plan", bodies)
-	}
-	awaitMobile(t, tt, func(tt *ui.Tester) bool {
-		_, ok := mobileAccessInfo(tt, ui.RoleMenuButton, "Default agent: Plan")
-		return ok
-	}, "the trigger showing the pick")
 }
 
 // Invariant: the default model is the shared touch picker — its trigger
@@ -192,26 +162,30 @@ func TestMobileAgentsDefaultModelPicksThroughTheSheetAndClears(t *testing.T) {
 	}
 }
 
-// openMobileAgentsDefaults serves the agents listing and a config whose
-// default agent is defaultAgent (defaultAgentName its display name), opens
-// the Agents page, and waits for its defaults card to show that agent.
-func openMobileAgentsDefaults(t *testing.T, h *mobileHarness, defaultAgent, defaultAgentName string) *ui.Tester {
+// openMobileAgentsDefaults serves the agents listing and a config with the
+// given default model (and defaultAgent=plan to prove it is ignored), opens
+// the Agents page, and waits for the default model trigger.
+func openMobileAgentsDefaults(t *testing.T, h *mobileHarness, model string) *ui.Tester {
 	t.Helper()
 	h.fake.setRoute(http.MethodGet, "/api/v1/workspaces/"+wireWorkspace+"/agents", http.StatusOK, mobileDefaultsAgentsJSON())
 	h.m.mu.Lock()
 	h.m.models = mobilePairModels()
 	h.m.mu.Unlock()
 	h.fake.setRoute(http.MethodGet, "/api/v1/config", http.StatusOK,
-		mobileDefaultsConfigBody("cfg_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "", defaultAgent))
+		mobileDefaultsConfigBody("cfg_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", model, "plan"))
 	loadMobileConfigDefaults(t, h)
 	tt := openSettingsList(t, h)
 	if err := tt.Click("Agents"); err != nil {
 		t.Fatalf("open mobile Agents settings: %v", err)
 	}
+	label := "Default model: Alpha Model"
+	if model == "" {
+		label = "Default model: " + mobileDefaultsAutoModel
+	}
 	awaitMobile(t, tt, func(tt *ui.Tester) bool {
-		_, ok := mobileAccessInfo(tt, ui.RoleMenuButton, "Default agent: "+defaultAgentName)
+		_, ok := mobileAccessInfo(tt, ui.RoleButton, label)
 		return ok
-	}, "the defaults card showing the server's default agent")
+	}, "the defaults card showing the server's default model")
 	return tt
 }
 
@@ -266,7 +240,7 @@ func awaitMobileSignal(t *testing.T, tt *ui.Tester, sig <-chan struct{}, what st
 // read leaves over the frames that follow.
 func TestMobileAgentsDefaultsRefetchOnExternalChange(t *testing.T) {
 	h := newMobileHarness(t)
-	tt := openMobileAgentsDefaults(t, h, "build", "Build")
+	tt := openMobileAgentsDefaults(t, h, "openai/m-alpha")
 
 	before := h.fake.getHits("/api/v1/config")
 	h.fake.setRoute(http.MethodGet, "/api/v1/config", http.StatusOK,
@@ -274,7 +248,7 @@ func TestMobileAgentsDefaultsRefetchOnExternalChange(t *testing.T) {
 	h.fake.publish(wireTransientEnvelope("config.updated", "",
 		`{"revision":"cfg_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","scope":"global"}`))
 	awaitMobile(t, tt, func(tt *ui.Tester) bool {
-		_, ok := mobileAccessInfo(tt, ui.RoleMenuButton, "Default agent: Plan")
+		_, ok := mobileAccessInfo(tt, ui.RoleButton, "Default model: "+mobileDefaultsAutoModel)
 		return h.fake.getHits("/api/v1/config") > before && ok
 	}, "the open card to refetch on the external change")
 
@@ -295,11 +269,11 @@ func TestMobileAgentsDefaultsALateReadNeverRollsAPickBack(t *testing.T) {
 	h := newMobileHarness(t)
 	h.fake.setRoute(http.MethodPatch, "/api/v1/config", http.StatusOK,
 		mobileDefaultsConfigBody("cfg_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "", "plan"))
-	tt := openMobileAgentsDefaults(t, h, "build", "Build")
+	tt := openMobileAgentsDefaults(t, h, "openai/m-alpha")
 
 	// From here a read parks: the first until firstRelease and then answers
-	// the stale Build — what the server held before the write — the next
-	// until nextRelease. Any later read answers Plan at once.
+	// the stale Alpha Model — what the server held before the write — the
+	// next until nextRelease. Any later read answers cleared ("") at once.
 	firstArrived, nextArrived := make(chan struct{}, 1), make(chan struct{}, 1)
 	firstRelease, nextRelease := make(chan struct{}), make(chan struct{})
 	var mu sync.Mutex
@@ -313,7 +287,7 @@ func TestMobileAgentsDefaultsALateReadNeverRollsAPickBack(t *testing.T) {
 		case 1:
 			firstArrived <- struct{}{}
 			<-firstRelease
-			writeRawJSON(w, http.StatusOK, mobileDefaultsConfigBody("cfg_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "", "build"))
+			writeRawJSON(w, http.StatusOK, mobileDefaultsConfigBody("cfg_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "openai/m-alpha", "plan"))
 			return
 		case 2:
 			nextArrived <- struct{}{}
@@ -322,43 +296,38 @@ func TestMobileAgentsDefaultsALateReadNeverRollsAPickBack(t *testing.T) {
 		writeRawJSON(w, http.StatusOK, mobileDefaultsConfigBody("cfg_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "", "plan"))
 	})
 
-	// The feed moves the revision, so the card reads — and that read hangs.
 	h.fake.publish(wireTransientEnvelope("config.updated", "",
 		`{"revision":"cfg_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","scope":"global"}`))
 	awaitMobileSignal(t, tt, firstArrived, "the card to read the new revision")
 
-	// The pick lands while that read is out: the trigger names Plan at once,
-	// and the write returns — owing one follow-up read.
-	mobilePairClickAccess(t, tt, "Default agent: Build")
-	for i := 0; i < 6; i++ {
-		tt.Advance(100 * time.Millisecond)
-		tt.Frame()
-	}
-	mobilePairClickAccess(t, tt, "Plan")
+	// The clear pick lands while that read is out: the trigger names
+	// Automatic at once, and the write returns — owing one follow-up read.
+	mobilePairClickAccess(t, tt, "Default model: Alpha Model")
+	settleMobileSheet(tt)
+	mobilePairClickAccess(t, tt, mobileDefaultsAutoModel)
 	awaitMobile(t, tt, func(tt *ui.Tester) bool { return tt.HasText("Defaults saved") }, "the write to return")
 
-	// The stale answer lands: it must not apply. The follow-up read hangs in
-	// turn, so nothing else can correct the trigger while this is checked.
 	close(firstRelease)
 	awaitMobileSignal(t, tt, nextArrived, "the settled write to order its follow-up read")
+	autoShown := func() bool {
+		model := h.m.composerDefaults().defaultModel
+		return model == "" && tt.HasText("Default model: "+mobileDefaultsAutoModel) &&
+			!tt.HasText("Default model: Alpha Model")
+	}
 	for i := 0; i < 5; i++ {
 		tt.Advance(10 * time.Millisecond)
 		tt.Frame()
-		_, plan := mobileAccessInfo(tt, ui.RoleMenuButton, "Default agent: Plan")
-		_, build := mobileAccessInfo(tt, ui.RoleMenuButton, "Default agent: Build")
-		if !plan || build {
+		if !autoShown() {
 			t.Fatalf("the read that left before the write rolled the pick back: %q", tt.Texts())
 		}
 	}
 
-	// The read that postdates the write applies, and the card settles.
 	close(nextRelease)
 	awaitMobile(t, tt, func(tt *ui.Tester) bool {
 		h.m.mu.Lock()
 		fetching := h.m.configValuesFetching
 		h.m.mu.Unlock()
-		_, ok := mobileAccessInfo(tt, ui.RoleMenuButton, "Default agent: Plan")
-		return !fetching && ok
+		return !fetching && autoShown()
 	}, "the follow-up read to land")
 	mu.Lock()
 	got := reads

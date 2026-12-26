@@ -307,17 +307,6 @@ func menuHoverColor(dark bool) ui.Color {
 // row's text keeps the foreground color over it.
 func MenuHoverFill(t *ui.Theme) ui.Color { return menuHoverColor(t.Dark) }
 
-// ComposerAgentMenuOptions is the agent picker's menu: the reference
-// layout's mode menu rows carry a description under the title, so they are
-// taller than the other pickers'.
-func ComposerAgentMenuOptions(t *ui.Theme, end bool, width float32) ui.PopoverMenuButtonOptions {
-	options := ComposerMenuOptions(t, end, width)
-	options.Item = func(item ui.Element) {
-		item.Padding(8).Radius(6).FontSize(13).MinHeight(52)
-	}
-	return options
-}
-
 // ComposerMenuOptions styles a composer picker's menu as the reference
 // layout draws its dropdowns: the menu surface, one hairline, 8px corners,
 // 4px padding, a soft shadow, and compact 28-high rows. The menu opens above
