@@ -10,12 +10,14 @@ import (
 	"github.com/ijkzen/artemis/internal/hook"
 	"github.com/ijkzen/artemis/internal/provider"
 	"github.com/ijkzen/artemis/internal/state"
+	"github.com/ijkzen/artemis/protocol"
 )
 
 const (
-	maxTitleBytes    = 4096
-	maxTitleRunes    = 256
-	titleOutputLimit = 256
+	maxTitleBytes      = 4096
+	maxTitleRunes      = 256
+	titleOutputLimit   = 2048
+	maxTitleInputRunes = 1200
 )
 
 // scheduleTitle starts one background naming request for an untitled root
@@ -62,7 +64,7 @@ func (r *Runtime) generateTitle(ctx context.Context, sessionID, workspaceID stri
 	if resolved == nil {
 		resolved = &TurnContext{}
 	}
-	messages, _, err := r.providerRequest(ctx, sessionID)
+	input, err := r.titleInput(ctx, sessionID)
 	if err != nil {
 		return err
 	}
@@ -71,10 +73,12 @@ func (r *Runtime) generateTitle(ctx context.Context, sessionID, workspaceID stri
 		model = r.opts.Model
 	}
 	request := provider.Request{
-		Model:           model,
-		WorkspaceID:     workspaceID,
-		System:          resolved.System,
-		Messages:        messages,
+		Model:       model,
+		WorkspaceID: workspaceID,
+		System:      resolved.System,
+		Messages: []provider.Message{
+			{Role: provider.RoleUser, Text: input},
+		},
 		MaxOutputTokens: titleOutputLimit,
 	}
 	if r.opts.Hooks != nil {
@@ -122,9 +126,44 @@ func (r *Runtime) generateTitle(ctx context.Context, sessionID, workspaceID stri
 				return fmt.Errorf("agent: session title exceeds %d bytes", maxTitleBytes)
 			}
 		case *provider.Finish:
-			return r.setSessionTitle(ctx, sessionID, normalizeTitle(text.String()))
+			title := normalizeTitle(text.String())
+			if title == "" {
+				return fmt.Errorf("agent: title stream returned empty text (finish reason %q)", event.Reason)
+			}
+			return r.setSessionTitle(ctx, sessionID, title)
 		}
 	}
+}
+
+// titleInput returns the first ordinary user prompt as bounded single-line
+// source material. Sending the raw conversation ends on an assistant reply,
+// which Anthropic-compatible endpoints treat as prefill to continue rather
+// than a request to name the session.
+func (r *Runtime) titleInput(ctx context.Context, sessionID string) (string, error) {
+	messages, err := r.store.ListMessages(ctx, sessionID)
+	if err != nil {
+		return "", err
+	}
+	notices, err := r.store.MessageNotices(ctx, sessionID)
+	if err != nil {
+		return "", err
+	}
+	for _, message := range messages {
+		if message.Role != protocol.MessageRoleUser || message.Status != protocol.MessageStatusComplete ||
+			notices[message.ID] == string(protocol.MessageNoticeSynthetic) {
+			continue
+		}
+		text := strings.Join(strings.Fields(message.Text), " ")
+		if text == "" {
+			continue
+		}
+		runes := []rune(text)
+		if len(runes) > maxTitleInputRunes {
+			text = string(runes[:maxTitleInputRunes])
+		}
+		return text, nil
+	}
+	return "", fmt.Errorf("agent: session %s has no user prompt for a title", sessionID)
 }
 
 // setSessionTitle renames an untitled session to title. An empty title or a
