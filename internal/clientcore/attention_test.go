@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/ijkzen/artemis/internal/clientcore"
+	"github.com/ijkzen/artemis/internal/clientkit"
 	"github.com/ijkzen/artemis/protocol"
 )
 
@@ -194,6 +195,13 @@ func TestAttentionConnectionLostAndRestored(t *testing.T) {
 	if got := len(core.Attention()); got != 1 {
 		t.Fatalf("intents = %d, want one deduplicated lost intent", got)
 	}
+
+	// Let the outage outlast the degraded feed so recovery traverses a full
+	// reconnect attempt (connecting, authenticating, syncing) before live.
+	awaitCore(t, func() bool {
+		st := server.State()
+		return st != clientkit.StateLive && st != clientkit.StateDegraded
+	}, "the connection to leave the degraded state")
 
 	// Recover: the connection reaches live again and the restored intent
 	// fires.

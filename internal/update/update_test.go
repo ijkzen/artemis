@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -276,7 +277,9 @@ func TestFetchManifestAndDownloadVerifyBytesAndReuseCache(t *testing.T) {
 	if err != nil || !bytes.Equal(got, payload) {
 		t.Fatalf("downloaded bytes mismatch: %v", err)
 	}
-	if st, _ := os.Stat(path); st.Mode().Perm() != 0o755 {
+	if st, err := os.Stat(path); err != nil {
+		t.Fatalf("stat downloaded server: %v", err)
+	} else if runtime.GOOS != "windows" && st.Mode().Perm() != 0o755 {
 		t.Fatalf("linux server mode = %v, want 0755", st.Mode().Perm())
 	}
 	if _, err := src.Download(context.Background(), m, update.TargetLinuxAMD64, update.KindLinuxServer, dst, nil); err != nil {

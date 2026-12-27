@@ -87,6 +87,14 @@ func QuestionCard(c *ui.Context, prompts []clientcore.QuestionPrompt, o Question
 	t := c.Theme()
 	scale := textScale(c)
 	card := ui.Column(c.Key("question-card")).FillWidth().Gap(QuestionCardGap)
+	if o.Embedded {
+		// The sheet's host bounds the sheet to its max detent: let the
+		// embedded card shrink there instead of keeping its content minimum,
+		// which used to push the footer past the sheet's bottom edge once
+		// platform font metrics made the rows a pixel taller, clipping the
+		// footer actions under the 44-DIP touch target.
+		card.MinHeight(0)
+	}
 	if !o.Embedded {
 		card.Background(InputSurface(t)).BorderWidth(1).BorderColor(t.Border).
 			Radius(QuestionCardRadius).Padding(QuestionCardPadding)
@@ -378,14 +386,14 @@ func questionFooter(c *ui.Context, count, page int, prompts []clientcore.Questio
 				TextColor(t.TextMuted).Wrap().Grow(1)
 		}
 		ui.Spacer(c)
-		dismiss := ui.Button(c, msg(c, "sheet.dismiss", nil)).Height(buttonHeight)
+		dismiss := ui.Button(c, msg(c, "sheet.dismiss", nil)).Height(buttonHeight).MinHeight(buttonHeight)
 		if o.Replying {
 			dismiss.Disabled(true)
 		}
 		if dismiss.Clicked() {
 			o.dismiss()
 		}
-		primary := ui.PrimaryButton(c, msg(c, footerActionKey(count, page), nil)).Height(buttonHeight)
+		primary := ui.PrimaryButton(c, msg(c, footerActionKey(count, page), nil)).Height(buttonHeight).MinHeight(buttonHeight)
 		if o.Replying {
 			primary.Disabled(true)
 		}

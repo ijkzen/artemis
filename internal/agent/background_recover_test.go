@@ -623,6 +623,7 @@ func TestBackgroundRecoveryOrderBeforeRootAndNoPermissionAutoApprove(t *testing.
 	if err != nil {
 		t.Fatalf("state.Open: %v", err)
 	}
+	t.Cleanup(func() { _ = store1.Close() })
 	ws, err := store1.RegisterWorkspace(ctx, t.TempDir())
 	if err != nil {
 		t.Fatalf("RegisterWorkspace: %v", err)
@@ -637,6 +638,10 @@ func TestBackgroundRecoveryOrderBeforeRootAndNoPermissionAutoApprove(t *testing.
 		t.Fatalf("AdmitPrompt: %v", err)
 	}
 	canary := filepath.Join(t.TempDir(), "unapproved-ran.txt")
+	shellInput, err := json.Marshal(map[string]string{"command": "touch " + canary})
+	if err != nil {
+		t.Fatalf("encode shell input: %v", err)
+	}
 	msgID := protocol.NewID(protocol.PrefixMessage)
 	execs, err := store1.AppendClaimedBatch(ctx, root.ID,
 		eventInput(t, protocol.EventExecutionStarted, &protocol.ExecutionStartedData{Model: "fake"}),
@@ -645,7 +650,7 @@ func TestBackgroundRecoveryOrderBeforeRootAndNoPermissionAutoApprove(t *testing.
 		eventInput(t, protocol.EventMessageStarted, &protocol.MessageStartedData{MessageID: msgID, Step: 1}),
 		eventInput(t, protocol.EventToolCalled, &protocol.ToolCalledData{
 			ToolCallID: "call_unapproved_bg", Tool: "shell",
-			Input: json.RawMessage(`{"command":"touch ` + canary + `"}`), MessageID: msgID,
+			Input: json.RawMessage(shellInput), MessageID: msgID,
 		}),
 	)
 	if err != nil || len(execs) == 0 {

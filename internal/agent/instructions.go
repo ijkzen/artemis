@@ -145,11 +145,12 @@ func (r *Runtime) releaseInstructions(sessionID string, claimed []string) {
 
 // describeInstructionPath shows paths inside the workspace root relative to
 // it; paths outside (for example after moving to an external session root)
-// keep their absolute form rather than emitting ".." chains.
+// keep their absolute form rather than emitting ".." chains. Descriptions use
+// slash separators on every platform.
 func describeInstructionPath(root, path string) string {
 	rel, err := filepath.Rel(root, path)
 	if err != nil || filepath.IsAbs(rel) || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return path
+		return filepath.ToSlash(path)
 	}
-	return rel
+	return filepath.ToSlash(rel)
 }

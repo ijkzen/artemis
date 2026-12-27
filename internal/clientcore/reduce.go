@@ -92,16 +92,23 @@ func (s *ServerCore) hookState(from, to clientkit.State, err error) {
 func (s *ServerCore) applyStateChange(from, to clientkit.State) {
 	lost := (from == clientkit.StateLive && to == clientkit.StateDegraded) ||
 		((from == clientkit.StateLive || from == clientkit.StateDegraded) && isLostState(to))
+	s.mu.Lock()
+	wasLost := s.connLost
+	if lost || to == clientkit.StateDegraded || isLostState(to) {
+		s.connLost = true
+	}
 	restored := to == clientkit.StateLive &&
-		(from == clientkit.StateDegraded || isLostState(from))
+		(wasLost || from == clientkit.StateDegraded || isLostState(from))
+	if to == clientkit.StateLive || to == clientkit.StateDisconnected || to == clientkit.StateSuspended {
+		s.connLost = false
+	}
 	if restored {
 		// A re-attached global feed cannot replay the transient invalidations
 		// published while it was down; invalidate every settings stamp once so
 		// open pages refetch the current server state.
-		s.mu.Lock()
 		s.bumpAllSettingsStampsLocked()
-		s.mu.Unlock()
 	}
+	s.mu.Unlock()
 	if lost || restored {
 		kind := AttentionConnectionLost
 		if restored {

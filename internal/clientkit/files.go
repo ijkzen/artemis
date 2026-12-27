@@ -112,7 +112,13 @@ func ReadWorkspaceFileText(ctx context.Context, conn *Connection, workspace prot
 // so both spellings resolve and dedupe to the same workspace file tab.
 func WorkspaceRelativePath(root, filePath string) string {
 	clean := filepath.Clean(filePath)
-	if root != "" && filepath.IsAbs(clean) {
+	// On Windows a rooted path without a drive, such as "/repo/src/main.go",
+	// is not IsAbs (only a leading "\\" or a drive makes it absolute), but it
+	// still names a location outside the current directory that Rel can
+	// compare against a rooted workspace root. Treat any leading separator as
+	// rooted so POSIX-spelled and Windows-spelled roots normalize alike.
+	rooted := filepath.IsAbs(clean) || strings.HasPrefix(clean, string(filepath.Separator))
+	if root != "" && rooted {
 		if rel, err := filepath.Rel(root, clean); err == nil &&
 			rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			clean = rel

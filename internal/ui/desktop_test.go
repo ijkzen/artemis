@@ -164,12 +164,30 @@ func newDesktopHarnessFull(t *testing.T, syncBody, permissions, summaries string
 	}
 	h.tt = ui.NewTester(d.view, tw, th)
 	t.Cleanup(func() {
-		d.mu.Lock()
-		d.quitting = true // skip the confirmation path in cleanup
-		d.mu.Unlock()
+		markQuitting(d)
 		_ = d.Core().Close()
 	})
 	return h
+}
+
+// markQuitting sets the desktop's quitting flag for teardown. A failed
+// assertion can Goexit while a test still holds d.mu; cleanup must not wait
+// on that lock forever, or one failing test stalls the whole package for the
+// timeout. It retries through ordinary contention, then proceeds anyway so
+// Core.Close still ends the test's SSE streams.
+func markQuitting(d *Desktop) {
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if d.mu.TryLock() {
+			d.quitting = true
+			d.mu.Unlock()
+			return
+		}
+		if time.Now().After(deadline) {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 }
 
 // wireBusySessionSync is the busy fixture: one running execution.
@@ -1067,9 +1085,7 @@ func TestShellLateAttachFetchesTheModelCatalog(t *testing.T) {
 		t.Fatalf("NewDesktop: %v", err)
 	}
 	t.Cleanup(func() {
-		d.mu.Lock()
-		d.quitting = true // skip the confirmation path in cleanup
-		d.mu.Unlock()
+		markQuitting(d)
 		d.finishQuit()
 	})
 
@@ -1528,9 +1544,7 @@ func TestShellStartAttachesTheRegistry(t *testing.T) {
 		t.Fatalf("AddServer: %v", err)
 	}
 	t.Cleanup(func() {
-		d.mu.Lock()
-		d.quitting = true
-		d.mu.Unlock()
+		markQuitting(d)
 		_ = d.Core().Close()
 	})
 
@@ -1546,9 +1560,7 @@ func TestShellStartAttachesTheRegistry(t *testing.T) {
 		t.Fatalf("Start: %v", err)
 	}
 	t.Cleanup(func() {
-		fresh.mu.Lock()
-		fresh.quitting = true
-		fresh.mu.Unlock()
+		markQuitting(fresh)
 		_ = fresh.Core().Close()
 	})
 	if _, err := fresh.Core().Server(pin); err != nil {
@@ -1843,9 +1855,7 @@ func TestShellStartAttachesTheSpawnedChild(t *testing.T) {
 		t.Fatalf("NewDesktop: %v", err)
 	}
 	t.Cleanup(func() {
-		d.mu.Lock()
-		d.quitting = true // skip the confirmation path in cleanup
-		d.mu.Unlock()
+		markQuitting(d)
 		d.finishQuit()
 	})
 
@@ -1929,9 +1939,7 @@ func TestShellStartSurvivesAChildThatCrashesFirst(t *testing.T) {
 		t.Fatalf("NewDesktop: %v", err)
 	}
 	t.Cleanup(func() {
-		d.mu.Lock()
-		d.quitting = true // skip the confirmation path in cleanup
-		d.mu.Unlock()
+		markQuitting(d)
 		d.finishQuit()
 	})
 
@@ -2011,9 +2019,7 @@ func TestShellStartReattachesAfterAChildCrash(t *testing.T) {
 		t.Fatalf("NewDesktop: %v", err)
 	}
 	t.Cleanup(func() {
-		d.mu.Lock()
-		d.quitting = true // skip the confirmation path in cleanup
-		d.mu.Unlock()
+		markQuitting(d)
 		d.finishQuit()
 	})
 

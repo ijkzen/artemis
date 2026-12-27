@@ -532,13 +532,17 @@ func (m *Mobile) mobileWorkspaceFolderRow(c *ui.Context, entry clientcore.Server
 	t := c.Theme()
 	scale := clientui.TextScale(c)
 	selected := entry.Path == m.workspaceRootDraft
-	row := ui.Row(c.Key("mobile-dir-"+entry.Path)).FillWidth().MinHeight(mobileWorkspaceFolderRowHeight).
+	// Height, not MinHeight: the list's viewport is sized from the fixed
+	// mobileWorkspaceFolderRowHeight per row, so a font whose line box needs
+	// a hair more must not grow the row past the viewport and clip the
+	// trailing open action below the 44-DIP touch target.
+	row := ui.Row(c.Key("mobile-dir-"+entry.Path)).FillWidth().Height(mobileWorkspaceFolderRowHeight).
 		AlignItems(ui.Center).Gap(8).Padding(0, 8, 0, 4).Radius(8)
 	if selected {
 		row.Background(t.SurfacePressed)
 	}
 	row.Children(func() {
-		pick := ui.ButtonBase(c.Key("mobile-dir-pick-" + entry.Path)).Grow(1).MinHeight(44).
+		pick := ui.ButtonBase(c.Key("mobile-dir-pick-" + entry.Path)).Grow(1).Height(44).
 			AlignItems(ui.Center).Gap(8).Padding(4).Radius(8).Label(entry.Name)
 		if pick.Pressed() {
 			pick.Background(t.SurfacePressed)

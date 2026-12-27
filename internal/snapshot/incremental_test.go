@@ -1,20 +1,124 @@
 package snapshot_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/ijkzen/artemis/internal/snapshot"
 )
+
+// TestMain lets the test binary double as a Git wrapper when re-executed via a
+// hardlinked .exe path carrying a sidecar .cfg (Windows cannot exec .sh scripts).
+func TestMain(m *testing.M) {
+	if data, err := os.ReadFile(os.Args[0] + ".cfg"); err == nil {
+		lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+		if len(lines) == 3 {
+			os.Exit(runGitWrapper(lines[0], lines[1], lines[2], os.Args[1:]))
+		}
+		os.Exit(2)
+	}
+	os.Exit(m.Run())
+}
+
+func runGitWrapper(mode, dir, realGit string, args []string) int {
+	var stdin io.Reader = os.Stdin
+	switch mode {
+	case "log":
+		if len(args) > 0 && args[0] == "hash-object" {
+			base := filepath.Join(dir, fmt.Sprintf("call-%d.args", os.Getpid()))
+			_ = os.WriteFile(base, []byte(strings.Join(args, "\n")+"\n"), 0o644)
+			for _, a := range args {
+				if a == "--stdin-paths" {
+					data, _ := io.ReadAll(os.Stdin)
+					_ = os.WriteFile(base+".stdin", data, 0o644)
+					stdin = bytes.NewReader(data)
+					break
+				}
+			}
+		}
+	case "barrier":
+		if len(args) > 0 && args[0] == "diff-files" {
+			sum := sha256.Sum256([]byte(os.Getenv("GIT_DIR")))
+			marker := filepath.Join(dir, "marker-"+hex.EncodeToString(sum[:4]))
+			_ = os.WriteFile(marker, []byte("1"), 0o644)
+			deadline := time.Now().Add(10 * time.Second)
+			for {
+				entries, _ := os.ReadDir(dir)
+				count := 0
+				for _, e := range entries {
+					if strings.HasPrefix(e.Name(), "marker-") {
+						count++
+					}
+				}
+				if count >= 2 {
+					break
+				}
+				if time.Now().After(deadline) {
+					fmt.Fprintln(os.Stderr, "cross-repo capture was serialized")
+					return 1
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+		}
+	}
+	cmd := exec.Command(realGit, args...)
+	cmd.Stdin = stdin
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	cmd.Env = os.Environ()
+	if err := cmd.Run(); err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			return exitErr.ExitCode()
+		}
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	return 0
+}
+
+// nativeGitWrapper builds a Windows-executable wrapper around the test binary
+// (a hardlink named .exe plus its .cfg) from the same lines a POSIX sh script uses.
+func nativeGitWrapper(t *testing.T, mode, workDir string) string {
+	t.Helper()
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatalf("LookPath git: %v", err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	link := filepath.Join(dir, "git-wrapper.exe")
+	if err := os.Link(exe, link); err != nil {
+		data, rerr := os.ReadFile(exe)
+		if rerr != nil {
+			t.Fatal(rerr)
+		}
+		if werr := os.WriteFile(link, data, 0o755); werr != nil {
+			t.Fatal(werr)
+		}
+	}
+	cfg := mode + "\n" + workDir + "\n" + realGit + "\n"
+	if err := os.WriteFile(link+".cfg", []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return link
+}
 
 // shadowDirFor returns the shadow repository directory for a session directory,
 // matching snapshot's sha256(canonical-dir)[:8] layout.
@@ -67,6 +171,9 @@ func shadowIndexEntries(t *testing.T, shadow string) map[string]bool {
 // for hash-object --stdin-paths. One file per PID avoids shared counters.
 func newLoggingGit(t *testing.T, logDir string) string {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		return nativeGitWrapper(t, "log", logDir)
+	}
 	realGit, err := exec.LookPath("git")
 	if err != nil {
 		t.Fatalf("LookPath git: %v", err)
@@ -475,11 +582,15 @@ func TestConcurrentCaptureSerializationAndCrossRepoConcurrency(t *testing.T) {
 	assertNoTempIndexes(t, rootDir)
 
 	barrierDir := t.TempDir()
-	realGit, err := exec.LookPath("git")
-	if err != nil {
-		t.Fatal(err)
-	}
-	script := fmt.Sprintf(`#!/bin/sh
+	var wrapper string
+	if runtime.GOOS == "windows" {
+		wrapper = nativeGitWrapper(t, "barrier", barrierDir)
+	} else {
+		realGit, err := exec.LookPath("git")
+		if err != nil {
+			t.Fatal(err)
+		}
+		script := fmt.Sprintf(`#!/bin/sh
 if [ "$1" = "diff-files" ]; then
   key=$(printf '%%s' "$GIT_DIR" | cksum | awk '{print $1}')
   touch %q/marker-$key
@@ -495,9 +606,10 @@ if [ "$1" = "diff-files" ]; then
 fi
 exec %q "$@"
 `, barrierDir, barrierDir, realGit)
-	wrapper := filepath.Join(t.TempDir(), "barrier-git.sh")
-	if err := os.WriteFile(wrapper, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
+		wrapper = filepath.Join(t.TempDir(), "barrier-git.sh")
+		if err := os.WriteFile(wrapper, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 	bm, err := snapshot.New(snapshot.Options{Dir: t.TempDir(), GitPath: wrapper})
 	if err != nil {

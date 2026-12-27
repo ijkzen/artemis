@@ -2,6 +2,7 @@ package clientui_test
 
 import (
 	"fmt"
+	"image"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -93,41 +94,106 @@ func TestAskFreeTextInputsPaintForegroundWhenRowSelected(t *testing.T) {
 					in = row
 				}
 			}
+			// Classify the glyph ink by how it blends out of the input's own
+			// background: every ink pixel lies on the background-to-text
+			// segment when the foreground is right, and on the
+			// background-to-AccentText segment when Selected(true) wins.
+			// Counting only exact near-Text pixels is rasterizer-dependent —
+			// Windows ClearType and Linux subpixel antialiasing leave few
+			// pixels whose three channels all land on the solid glyph color —
+			// so projection onto the two colour segments keeps the color
+			// assertion exact while tolerating platform glyph coverage.
 			img := tt.Image()
-			wantPixels, accentPixels := 0, 0
-			for y := int(in.Bounds.Y) + 3; y < int(in.Bounds.Y+in.Bounds.H)-3; y++ {
-				for x := int(in.Bounds.X) + 3; x < int(in.Bounds.X+in.Bounds.W)-3; x++ {
-					r, g, b, _ := img.At(x, y).RGBA()
-					if nearRGB(r>>8, g>>8, b>>8, theme.Text, 25) {
-						wantPixels++
-					}
-					if nearRGB(r>>8, g>>8, b>>8, theme.AccentText, 10) {
-						accentPixels++
-					}
-				}
-			}
-			// The input's own fill can itself be AccentText-colored (light
-			// mode's white InputSurface equals AccentText), so only count
-			// AccentText pixels as glyph ink when they differ from the fill.
-			fill := clientui.InputSurface(theme)
-			accentDiffersFromFill := !nearRGB(uint32(fill.R), uint32(fill.G), uint32(fill.B), theme.AccentText, 10)
-			if wantPixels < 100 || (accentDiffersFromFill && accentPixels > 0) {
-				t.Errorf("dark=%v %s: input glyphs want theme text %v, got %d near-text and %d near-accent pixels (accent %v)",
-					dark, f.name, fmtColor(theme.Text), wantPixels, accentPixels, fmtColor(theme.AccentText))
+			ink := measureInk(img, in.Bounds, rgbOf(theme.Text), rgbOf(theme.AccentText))
+			const (
+				// Eight typed glyphs cover far more than this; a missing
+				// string or a placeholder (whose ink peaks well below full
+				// foreground coverage) falls short.
+				minInkCoverage  = 24.0
+				minPeakCoverage = 0.75
+			)
+			if ink.text < minInkCoverage || ink.peakText < minPeakCoverage || ink.accent > 0.5 {
+				t.Errorf("dark=%v %s: input glyphs want theme text %v, got coverage %.1f (peak %.2f) toward text and %.1f toward accent %v",
+					dark, f.name, fmtColor(theme.Text), ink.text, ink.peakText, ink.accent, fmtColor(theme.AccentText))
 			}
 		}
 	}
 }
 
-func nearRGB(r, g, b uint32, want ui.Color, tol uint32) bool {
-	wr, wg, wb := uint32(want.R), uint32(want.G), uint32(want.B)
-	d := func(a, b uint32) uint32 {
-		if a > b {
-			return a - b
+type rgb8 struct{ r, g, b float64 }
+
+func rgbOf(c ui.Color) rgb8 { return rgb8{float64(c.R), float64(c.G), float64(c.B)} }
+
+func rgbAt(img image.Image, x, y int) rgb8 {
+	r, g, b, _ := img.At(x, y).RGBA()
+	return rgb8{float64(r >> 8), float64(g >> 8), float64(b >> 8)}
+}
+
+type inkCoverage struct {
+	text     float64 // summed coverage of pixels on the background-to-text segment
+	accent   float64 // summed coverage of pixels on the background-to-AccentText segment
+	peakText float64 // strongest single pixel's coverage on the text segment
+}
+
+// measureInk projects every changed pixel inside bounds (excluding a 3-DIP
+// edge margin) onto the background-to-text and background-to-AccentText RGB
+// segments, and reports how much glyph ink falls on each. The background is
+// the modal pixel in that region, so the check works over the row's surface
+// and the input's opaque fill alike.
+func measureInk(img image.Image, bounds ui.Rect, text, accent rgb8) inkCoverage {
+	x0, x1 := int(bounds.X)+3, int(bounds.X+bounds.W)-3
+	y0, y1 := int(bounds.Y)+3, int(bounds.Y+bounds.H)-3
+	counts := map[rgb8]int{}
+	for y := y0; y < y1; y++ {
+		for x := x0; x < x1; x++ {
+			counts[rgbAt(img, x, y)]++
 		}
-		return b - a
 	}
-	return d(r, wr) <= tol && d(g, wg) <= tol && d(b, wb) <= tol
+	bg, best := rgb8{}, 0
+	for c, n := range counts {
+		if n > best {
+			bg, best = c, n
+		}
+	}
+	var out inkCoverage
+	for y := y0; y < y1; y++ {
+		for x := x0; x < x1; x++ {
+			p := rgbAt(img, x, y)
+			if dist2(p, bg) < 1 {
+				continue
+			}
+			tc, td := segmentProjection(p, bg, text)
+			ac, ad := segmentProjection(p, bg, accent)
+			if td <= ad {
+				out.text += tc
+				if tc > out.peakText {
+					out.peakText = tc
+				}
+			} else {
+				out.accent += ac
+			}
+		}
+	}
+	return out
+}
+
+// segmentProjection returns how far along the a→b segment p's orthogonal
+// projection lies (0 at a, 1 at b) and its squared distance from the segment.
+func segmentProjection(p, a, b rgb8) (coverage, distance float64) {
+	d := rgb8{b.r - a.r, b.g - a.g, b.b - a.b}
+	l2 := d.r*d.r + d.g*d.g + d.b*d.b
+	if l2 == 0 {
+		return 0, dist2(p, a)
+	}
+	t := ((p.r-a.r)*d.r + (p.g-a.g)*d.g + (p.b-a.b)*d.b) / l2
+	t = min(max(t, 0), 1)
+	q := rgb8{a.r + t*d.r, a.g + t*d.g, a.b + t*d.b}
+	return t, dist2(p, q)
+}
+
+func dist2(a, b rgb8) float64 {
+	dr, dg, db := a.r-b.r, a.g-b.g, a.b-b.b
+	return dr*dr + dg*dg + db*db
 }
 
 func fmtColor(c ui.Color) string {

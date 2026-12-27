@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -23,7 +24,7 @@ func TestEnsureKeyPairStable0600AndRejectsMismatchedPubFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EnsureKeyPair: %v", err)
 	}
-	if st, _ := os.Stat(privPath); st.Mode().Perm() != 0o600 {
+	if st, _ := os.Stat(privPath); runtime.GOOS != "windows" && st.Mode().Perm() != 0o600 {
 		t.Fatalf("private key mode = %v, want 0600", st.Mode().Perm())
 	}
 	derived, err := release.PublicKeyFromPrivateFile(privPath)

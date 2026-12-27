@@ -94,7 +94,7 @@ func assertMobileLongQuestionModal(t *testing.T, tt *ui.Tester, w, h int) ui.Rec
 func scrollMobileQuestionOption(t *testing.T, tt *ui.Tester, label string) ui.AccessInfo {
 	t.Helper()
 	for i := 0; i < 40; i++ {
-		if info, ok := tt.AccessByRole(ui.RoleOption, label); ok && !info.Offscreen && info.Bounds.H >= auditMobileMinHit {
+		if info, ok := tt.AccessByRole(ui.RoleOption, label); ok && !info.Offscreen && info.Bounds.H+0.5 >= auditMobileMinHit {
 			return info
 		}
 		ax, ay := float32(150), float32(200)
@@ -139,7 +139,10 @@ func TestMobileLongQuestionSheetStaysUsable(t *testing.T) {
 				dismissBefore := mobileSheetButton(t, tt, "Dismiss")
 				primaryBefore := mobileSheetButton(t, tt, primaryLabel)
 				for _, b := range []ui.AccessInfo{dismissBefore, primaryBefore} {
-					if b.Bounds.W < auditMobileMinHit || b.Bounds.H < auditMobileMinHit {
+					// Half a DIP of fractional-grid slack, as audit's hit-region
+					// rule allows: a 44-DIP control laid out across a fractional
+					// transform can report 43.99997.
+					if b.Bounds.W+0.5 < auditMobileMinHit || b.Bounds.H+0.5 < auditMobileMinHit {
 						t.Fatalf("footer action %q under 44-DIP touch side: %+v", b.Name, b.Bounds)
 					}
 					if b.Bounds.Y+b.Bounds.H > float32(winH)+0.5 {
@@ -149,7 +152,7 @@ func TestMobileLongQuestionSheetStaysUsable(t *testing.T) {
 
 				label := fmt.Sprintf("Option %d-11", page)
 				opt := scrollMobileQuestionOption(t, tt, label)
-				if opt.Bounds.W < auditMobileMinHit || opt.Bounds.H < auditMobileMinHit {
+				if opt.Bounds.W+0.5 < auditMobileMinHit || opt.Bounds.H+0.5 < auditMobileMinHit {
 					t.Fatalf("target option below touch hit side: %+v", opt.Bounds)
 				}
 				assertMobileLongQuestionModal(t, tt, winW, winH)

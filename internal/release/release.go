@@ -17,6 +17,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -93,8 +94,10 @@ func loadPrivate(path string) (ed25519.PrivateKey, error) {
 	if err != nil {
 		return nil, err
 	}
-	if st, err := os.Stat(path); err == nil && st.Mode().Perm()&0o077 != 0 {
-		return nil, fmt.Errorf("release private key %s permissions too open (run chmod 600 %s)", path, path)
+	if runtime.GOOS != "windows" {
+		if st, err := os.Stat(path); err == nil && st.Mode().Perm()&0o077 != 0 {
+			return nil, fmt.Errorf("release private key %s permissions too open (run chmod 600 %s)", path, path)
+		}
 	}
 	return priv, nil
 }
@@ -188,6 +191,9 @@ func WriteAppTarGz(appDir, outPath string) error {
 		if info.IsDir() {
 			hdr.Name += "/"
 		}
+		if runtime.GOOS == "windows" && (info.Mode().IsRegular() || info.IsDir()) {
+			hdr.Mode = int64(windowsBundleMode(name, info))
+		}
 		hdr.ModTime = time.Unix(0, 0).UTC()
 		hdr.AccessTime = time.Time{}
 		hdr.ChangeTime = time.Time{}
@@ -237,10 +243,32 @@ func checkBundleFiles(appDir string) error {
 		return errors.New("app bundle is missing Contents/Info.plist")
 	}
 	exe, err := os.Stat(filepath.Join(appDir, "Contents", "MacOS", "artemis"))
-	if err != nil || !exe.Mode().IsRegular() || exe.Mode().Perm()&0o111 == 0 {
+	if err != nil || !exe.Mode().IsRegular() || (runtime.GOOS != "windows" && exe.Mode().Perm()&0o111 == 0) {
 		return errors.New("app bundle is missing executable Contents/MacOS/artemis")
 	}
 	return nil
+}
+
+// windowsBundleMode supplies the POSIX modes a macOS app bundle needs when
+// packing on Windows, where files carry no Unix permission bits. The archive
+// is extracted on macOS, so directories stay searchable (0755), the main
+// executable and bundled tools stay executable (0755), and plain resources
+// stay readable (0644).
+func windowsBundleMode(name string, info fs.FileInfo) os.FileMode {
+	if info.IsDir() {
+		return 0o755
+	}
+	rel := ""
+	if _, rest, ok := strings.Cut(name, "/"); ok {
+		rel = rest
+	}
+	switch {
+	case rel == "Contents/MacOS/artemis" || strings.HasPrefix(rel, "Contents/MacOS/"),
+		rel == "Contents/Resources/artemisd",
+		rel == "Contents/Resources/rg" || strings.HasPrefix(rel, "Contents/Resources/rg-"):
+		return 0o755
+	}
+	return 0o644
 }
 
 // VerifyAppTarGz checks that archive has one top-level .app directory with a

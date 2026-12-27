@@ -88,15 +88,22 @@ func TestEnsureDaemonInInstallsVerifiedSidecar(t *testing.T) {
 		t.Fatalf("installed bytes = %q err=%v, want %q", string(got), err, content)
 	}
 	link := filepath.Join(binDir, LinkName(runtime.GOOS))
-	resolved, err := filepath.EvalSymlinks(link)
-	if err != nil {
-		t.Fatalf("resolve rg link: %v", err)
-	}
-	if filepath.Base(resolved) != BinaryName(runtime.GOOS) {
-		t.Fatalf("rg link resolves to %q, want %q", resolved, BinaryName(runtime.GOOS))
-	}
-	// Executing through the link works (POSIX shell script fixture).
-	if runtime.GOOS != "windows" {
+	if runtime.GOOS == "windows" {
+		// Windows installs rg.exe as a verified copy (unprivileged symlinks
+		// are unavailable), so assert the link carries the verified bytes.
+		linked, err := os.ReadFile(link)
+		if err != nil || string(linked) != content {
+			t.Fatalf("rg link bytes = %q err=%v, want the verified sidecar bytes %q", string(linked), err, content)
+		}
+	} else {
+		resolved, err := filepath.EvalSymlinks(link)
+		if err != nil {
+			t.Fatalf("resolve rg link: %v", err)
+		}
+		if filepath.Base(resolved) != BinaryName(runtime.GOOS) {
+			t.Fatalf("rg link resolves to %q, want %q", resolved, BinaryName(runtime.GOOS))
+		}
+		// Executing through the link works (POSIX shell script fixture).
 		out, err := exec.Command(link).CombinedOutput()
 		if err != nil || strings.TrimSpace(string(out)) != "sidecar-rg-ok" {
 			t.Fatalf("executing installed rg link = %q err=%v", string(out), err)

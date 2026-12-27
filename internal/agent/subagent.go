@@ -328,7 +328,16 @@ func (r *Runtime) runChildForeground(ctx context.Context, child *state.Session, 
 		open := itemErr == nil && item.State != protocol.InboxStateConsumed
 		if itemErr != nil && !errors.Is(itemErr, state.ErrNotFound) {
 			r.unregisterWaiter(child.ID, wait)
-			r.releaseForegroundSubagent(child.ParentID, entry)
+			if r.releaseForegroundSubagent(child.ParentID, entry) {
+				return subagentStartedOutcome(child.ID), nil
+			}
+			// A scheduler wake may have started the child before this read
+			// failed (including a parent cancel landing on the read). Stop
+			// it so an abandoned foreground call never leaves an actor behind.
+			r.Interrupt(child.ID)
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			return nil, fmt.Errorf("agent: read subagent inbox item: %w", itemErr)
 		}
 		active := r.Active(child.ID)

@@ -59,6 +59,19 @@ jobs:
         with:
           go-version: "1.27.5"
           cache: true
+      - name: Stage pinned ripgrep for search tests
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/ripgrep"
+          python3 scripts/ripgrep_dev.py \
+            --platform "$(go env GOOS)-$(go env GOARCH)" \
+            --out-dir "$stage"
+          version="$(python3 -c 'import json; print(json.load(open("internal/searchbin/dev-pins.json"))["version"])')"
+          ln -sf "$stage/rg-$version" "$stage/rg"
+          test -x "$stage/rg"
+          echo "$stage" >> "$GITHUB_PATH"
       - name: Test with the race detector
         run: go test -race -shuffle=on -count=1 -timeout 30m ./cmd/... ./internal/... ./protocol/... ./sdk/... ./examples/...
 

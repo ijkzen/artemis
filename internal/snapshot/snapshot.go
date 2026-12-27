@@ -539,7 +539,10 @@ func (m *Manager) checkout(ctx context.Context, dir string) (sourceCheckout, err
 		return sourceCheckout{}, err
 	}
 	out, err := m.run(ctx, dir, env, nil, "rev-parse", "--is-inside-work-tree")
-	if err != nil || strings.TrimSpace(string(out)) != "true" {
+	if err != nil {
+		return sourceCheckout{}, fmt.Errorf("%w: %s is not inside a Git work tree: %w", ErrDisabled, dir, err)
+	}
+	if strings.TrimSpace(string(out)) != "true" {
 		return sourceCheckout{}, fmt.Errorf("%w: %s is not inside a Git work tree", ErrDisabled, dir)
 	}
 	paths, err := m.run(ctx, dir, env, nil,

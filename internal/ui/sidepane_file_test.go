@@ -47,6 +47,29 @@ func countSidepaneTabs(tabs []string, kind string) int {
 	return n
 }
 
+// Server workspace roots may use the other OS's path convention (a POSIX root
+// on a Windows client, or a Windows root on a Unix client); both spellings
+// normalize to the same slash-separated relative path used as the tab key.
+func TestWorkspaceRelativePathNormalizesCrossOSRoots(t *testing.T) {
+	t.Parallel()
+	cases := []struct{ root, in, want string }{
+		{"/repo", "/repo/tracked.txt", "tracked.txt"},
+		{"/repo", "src/./main.go", "src/main.go"},
+		{"/repo", "/elsewhere/main.go", "/elsewhere/main.go"},
+		{"/repo", "/repo", ""},
+		{`C:\repo`, `C:\repo\sub\file.go`, "sub/file.go"},
+		{`C:\repo`, `C:/repo/sub/file.go`, "sub/file.go"},
+		{`C:\repo`, "tracked.txt", "tracked.txt"},
+		{`C:\repo`, `C:\repo`, ""},
+		{"", "a/b/c.go", "a/b/c.go"},
+	}
+	for _, tc := range cases {
+		if got := workspaceRelativePath(tc.root, tc.in); got != tc.want {
+			t.Errorf("workspaceRelativePath(%q, %q) = %q, want %q", tc.root, tc.in, got, tc.want)
+		}
+	}
+}
+
 // Clicking a Read summary's filename in the live transcript must open a right
 // side pane tab whose body comes from the workspace file API (the whole file,
 // not the Read tool's snippet), keep the tool row's own fold untouched, reuse
@@ -105,11 +128,14 @@ func TestTranscriptFileClickOpensReusesAndClosesWorkspaceFileTab(t *testing.T) {
 
 	tabKind := clientui.WorkspaceFileTabKind("tracked.txt")
 	h.d.mu.Lock()
-	if !h.d.paneOpen || countSidepaneTabs(h.d.paneTabs, tabKind) != 1 || h.d.paneActive < 0 || h.d.paneTabs[h.d.paneActive] != tabKind {
-		t.Fatalf("pane tabs = %v active=%d open=%v, want single active file tab", h.d.paneTabs, h.d.paneActive, h.d.paneOpen)
-	}
+	paneTabs := append([]string(nil), h.d.paneTabs...)
+	paneActive := h.d.paneActive
+	paneOpen := h.d.paneOpen
 	tab := h.d.paneFiles[workspaceFileStateKey(h.d.paneWorkspace, "tracked.txt")]
 	h.d.mu.Unlock()
+	if !paneOpen || countSidepaneTabs(paneTabs, tabKind) != 1 || paneActive < 0 || paneActive >= len(paneTabs) || paneTabs[paneActive] != tabKind {
+		t.Fatalf("pane tabs = %v active=%d open=%v, want single active file tab", paneTabs, paneActive, paneOpen)
+	}
 	if tab == nil || !tab.loaded || tab.errText != "" || tab.text != fullText {
 		t.Fatalf("tab fetch state = %+v, want complete file text", tab)
 	}
@@ -129,18 +155,23 @@ func TestTranscriptFileClickOpensReusesAndClosesWorkspaceFileTab(t *testing.T) {
 	h.d.openTranscriptFilePreview("/repo/tracked.txt")
 	tt.Frame()
 	h.d.mu.Lock()
-	if countSidepaneTabs(h.d.paneTabs, tabKind) != 1 || h.d.paneActive < 0 || h.d.paneTabs[h.d.paneActive] != tabKind {
-		t.Fatalf("after absolute-path reopen pane tabs = %v active=%d", h.d.paneTabs, h.d.paneActive)
-	}
-	if len(h.d.paneFiles) != 1 {
-		t.Fatalf("paneFiles map entries = %d, want 1", len(h.d.paneFiles))
-	}
+	paneTabs = append([]string(nil), h.d.paneTabs...)
+	paneActive = h.d.paneActive
+	paneFileCount := len(h.d.paneFiles)
 	h.d.mu.Unlock()
-	mu.Lock()
-	if contentCalls != callsBeforeReopen {
-		t.Fatalf("reopening an already loaded file refetched it: calls %d -> %d", callsBeforeReopen, contentCalls)
+	if countSidepaneTabs(paneTabs, tabKind) != 1 || paneActive < 0 || paneActive >= len(paneTabs) || paneTabs[paneActive] != tabKind {
+		t.Fatalf("after absolute-path reopen pane tabs = %v active=%d", paneTabs, paneActive)
 	}
+	if paneFileCount != 1 {
+		t.Fatalf("paneFiles map entries = %d, want 1", paneFileCount)
+	}
+	mu.Lock()
+	refetched := contentCalls != callsBeforeReopen
+	refetchCalls := contentCalls
 	mu.Unlock()
+	if refetched {
+		t.Fatalf("reopening an already loaded file refetched it: calls %d -> %d", callsBeforeReopen, refetchCalls)
+	}
 
 	// The header's refresh action replaces the body with the latest file text.
 	mu.Lock()

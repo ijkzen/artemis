@@ -112,14 +112,24 @@ func (p *Patch) Prepare(input json.RawMessage, env *Env) (*Plan, error) {
 		return nil, &Error{Type: "patch_verification_failed", Message: "patch rejected: empty patch"}
 	}
 
+	// Derive the preview under sorted multi-path locks so a concurrent in-place
+	// write cannot expose a torn read to this pre-approval validation pass. The
+	// locks are released before returning; Run re-acquires them after approval.
+	unlockPreview := env.Locks.LockAll(patchLockKeys(env, hunks))
 	prepared := make([]preparedPatchItem, 0, len(hunks))
 	sim := make(map[string]patchSimState, len(hunks)*2)
+	var prepErr error
 	for _, hunk := range hunks {
-		item, prepErr := preparePatchHunk(env, hunk, sim)
-		if prepErr != nil {
-			return nil, prepErr
+		item, itemErr := preparePatchHunk(env, hunk, sim)
+		if itemErr != nil {
+			prepErr = itemErr
+			break
 		}
 		prepared = append(prepared, item)
+	}
+	unlockPreview()
+	if prepErr != nil {
+		return nil, prepErr
 	}
 
 	stages, _ := patchPermissionStages(env, prepared)
@@ -137,6 +147,24 @@ func (p *Patch) Prepare(input json.RawMessage, env *Env) (*Plan, error) {
 			return runPatch(ctx, env, hunks, lockKeys)
 		},
 	}, nil
+}
+
+// patchLockKeys returns every resolvable canonical path touched by hunks.
+// Resolution errors are ignored here so preparePatchHunk keeps reporting them
+// in hunk order under the lock.
+func patchLockKeys(env *Env, hunks []patchHunk) []string {
+	keys := make([]string, 0, len(hunks)*2)
+	for _, hunk := range hunks {
+		if target, err := resolvePatchTarget(env, hunk.path); err == nil {
+			keys = append(keys, target.Canonical)
+		}
+		if hunk.hasMove {
+			if target, err := resolvePatchTarget(env, hunk.movePath); err == nil {
+				keys = append(keys, target.Canonical)
+			}
+		}
+	}
+	return keys
 }
 
 func preparePatchHunk(env *Env, hunk patchHunk, sim map[string]patchSimState) (preparedPatchItem, error) {

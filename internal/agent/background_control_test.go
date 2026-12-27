@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -18,6 +19,24 @@ import (
 	"github.com/ijkzen/artemis/internal/tool"
 	"github.com/ijkzen/artemis/protocol"
 )
+
+// toolOutputNamesDir reports whether tool output names dir. Git Bash on
+// Windows prints MSYS drive paths (/c/Users/...) for pwd, so accept that exact
+// translation alongside the native path.
+func toolOutputNamesDir(output, dir string) bool {
+	if strings.Contains(output, dir) {
+		return true
+	}
+	if runtime.GOOS != "windows" {
+		return false
+	}
+	volume := filepath.VolumeName(dir)
+	if len(volume) != 2 || volume[1] != ':' {
+		return false
+	}
+	msys := "/" + strings.ToLower(volume[:1]) + filepath.ToSlash(dir[len(volume):])
+	return strings.Contains(strings.ToLower(output), strings.ToLower(msys))
+}
 
 func canonicalDir(t *testing.T, dir string) string {
 	t.Helper()
@@ -316,7 +335,7 @@ func TestActiveMoveWaitsForStepBoundaryAndAppliesNewCwdEverywhere(t *testing.T) 
 				}
 			}
 			joined := strings.Join(texts, "\n")
-			if !strings.Contains(joined, "content-in-new-dir") || !strings.Contains(joined, newDir) {
+			if !strings.Contains(joined, "content-in-new-dir") || !toolOutputNamesDir(joined, newDir) {
 				return nil, &provider.Error{Code: "test_assertion", Message: "tool outputs did not use new cwd: " + joined}
 			}
 			return contractTextEvents("move verified in new directory"), nil

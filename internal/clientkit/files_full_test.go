@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"runtime"
 	"sync"
 	"testing"
 
@@ -99,6 +100,16 @@ func TestWorkspaceRelativePathNormalizesAbsoluteAndRelative(t *testing.T) {
 		{"/repo", "/repo/main.go", "main.go"},
 		{"/repo", "/elsewhere/main.go", "/elsewhere/main.go"},
 		{"", "a/b/c.go", "a/b/c.go"},
+	}
+	if runtime.GOOS == "windows" {
+		// Drive-qualified absolute paths and drive-rooted workspace roots
+		// normalize through the same relative/slash contract.
+		cases = append(cases,
+			struct{ root, in, want string }{`C:\repo`, `C:\repo\src\main.go`, "src/main.go"},
+			struct{ root, in, want string }{`C:\repo`, `C:\repo\main.go`, "main.go"},
+			struct{ root, in, want string }{`C:\repo`, `C:\elsewhere\main.go`, "C:/elsewhere/main.go"},
+			struct{ root, in, want string }{`C:\repo`, `\repo\src\main.go`, "src/main.go"},
+		)
 	}
 	for _, tc := range cases {
 		if got := clientkit.WorkspaceRelativePath(tc.root, tc.in); got != tc.want {

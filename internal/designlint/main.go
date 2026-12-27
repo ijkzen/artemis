@@ -88,7 +88,7 @@ func lintFile(path string, anchors []sharedContainer, satisfied map[int]bool) []
 	slash := filepath.ToSlash(path)
 	var mine []int
 	for i, anchor := range anchors {
-		if anchor.file == slash {
+		if filepath.ToSlash(anchor.file) == slash {
 			mine = append(mine, i)
 		}
 	}

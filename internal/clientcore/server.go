@@ -20,6 +20,12 @@ type ServerCore struct {
 	// device is the paired device this client is on the server, set at
 	// attach. The zero value pairs no device and reports nothing.
 	device DeviceIdentity
+	// connLost remembers that the connection lost a working state and has
+	// not reached live or been explicitly stopped/suspended since. A
+	// reconnect attempt traverses connecting, authenticating, and syncing
+	// before live; the flag keeps the restoration visible across that
+	// sequence. Guarded by mu; updated only on the owner goroutine.
+	connLost bool
 
 	// owner serializes deliveries and command executions. done ends it;
 	// stopped confirms its exit.

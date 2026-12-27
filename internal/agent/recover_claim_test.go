@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -123,7 +124,11 @@ func TestRecoverResumesClaimedTurnWithPromptAndPriorWork(t *testing.T) {
 	}
 	step1Msg := protocol.NewID(protocol.PrefixMessage)
 	step2Msg := protocol.NewID(protocol.PrefixMessage)
-	canaryPath := t.TempDir() + "/must-not-be-written.txt"
+	canaryPath := filepath.Join(t.TempDir(), "must-not-be-written.txt")
+	writeInput, err := json.Marshal(map[string]string{"path": canaryPath})
+	if err != nil {
+		t.Fatalf("encode write input: %v", err)
+	}
 	if _, err := store.AppendClaimedBatch(ctx, session.ID,
 		eventInput(t, protocol.EventExecutionStarted, &protocol.ExecutionStartedData{Model: "fake"}),
 		eventInput(t, protocol.EventInboxDelivered, &protocol.InboxDeliveredData{ItemID: item.ID, ExecutionID: "old"}),
@@ -140,7 +145,7 @@ func TestRecoverResumesClaimedTurnWithPromptAndPriorWork(t *testing.T) {
 		eventInput(t, protocol.EventStepStarted, &protocol.StepStartedData{Step: 2, MessageID: step2Msg}),
 		eventInput(t, protocol.EventMessageStarted, &protocol.MessageStartedData{MessageID: step2Msg, Step: 2}),
 		eventInput(t, protocol.EventToolCalled, &protocol.ToolCalledData{
-			ToolCallID: "call_open", Tool: "write", Input: json.RawMessage(`{"path":"` + canaryPath + `"}`), MessageID: step2Msg,
+			ToolCallID: "call_open", Tool: "write", Input: json.RawMessage(writeInput), MessageID: step2Msg,
 		}),
 	); err != nil {
 		t.Fatalf("seed AppendClaimedBatch: %v", err)

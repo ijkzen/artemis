@@ -35,6 +35,7 @@ func TestEmbeddedServerStartAutoResumesClaimedTurn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("state.Open: %v", err)
 	}
+	t.Cleanup(func() { _ = store.Close() })
 	workspace, err := store.RegisterWorkspace(ctx, canaryDir)
 	if err != nil {
 		t.Fatalf("RegisterWorkspace: %v", err)
@@ -50,7 +51,11 @@ func TestEmbeddedServerStartAutoResumesClaimedTurn(t *testing.T) {
 		t.Fatalf("AdmitPrompt: %v", err)
 	}
 	messageID := protocol.NewID(protocol.PrefixMessage)
-	inputJSON := json.RawMessage(`{"command":"touch ` + canaryFile + `"}`)
+	seedInput, err := json.Marshal(map[string]string{"command": "touch " + canaryFile})
+	if err != nil {
+		t.Fatalf("encode shell input: %v", err)
+	}
+	inputJSON := json.RawMessage(seedInput)
 	if _, err := store.AppendClaimedBatch(ctx, session.ID,
 		state.EventInput{Type: protocol.EventExecutionStarted, Version: protocol.EventVersion1, Data: mustJSONRecover(t, &protocol.ExecutionStartedData{Model: "fake"})},
 		state.EventInput{Type: protocol.EventInboxDelivered, Version: protocol.EventVersion1, Data: mustJSONRecover(t, &protocol.InboxDeliveredData{ItemID: item.ID, ExecutionID: "seed"})},

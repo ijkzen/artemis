@@ -148,11 +148,21 @@ func (r *Runtime) execute(ctx context.Context, sessionID, workspaceID string, ex
 	// execution below, so clients waiting on execution status never mistake a
 	// compaction-only actor's close for a turn's outcome.
 	if !execution.recovering {
+		// The pre-flight reads must not inherit the execution's cancellation.
+		// A parent interrupt that lands before the actor's first instruction
+		// would otherwise make these queries fail, the inbox look empty, and
+		// the actor exit without a terminal fact or queue pause; the scheduler
+		// would then restart the session with a fresh context and lose the
+		// interrupt. Reading through an uncancelable context lets a canceled
+		// actor with turn work still open the claim and close interrupted
+		// below instead of treating cancellation as an empty inbox.
+		canceledPreflight := false
 		for {
 			handled, controlErr := r.applyPendingCompactionControl(ctx, sessionID, workspaceID, nil)
 			if controlErr != nil {
 				if ctx.Err() != nil {
-					return true
+					canceledPreflight = true
+					break
 				}
 				r.log.Error("agent: idle manual compaction failed", "session", sessionID, "error", controlErr)
 				return false
@@ -161,9 +171,10 @@ func (r *Runtime) execute(ctx context.Context, sessionID, workspaceID string, ex
 				break
 			}
 		}
+		readCtx, cancelRead := persistContext(ctx)
 		hasTurn := false
-		if !r.store.InboxPaused(ctx, sessionID) {
-			if items, listErr := r.store.ListPendingItems(ctx, sessionID); listErr == nil {
+		if !r.store.InboxPaused(readCtx, sessionID) {
+			if items, listErr := r.store.ListPendingItems(readCtx, sessionID); listErr == nil {
 				for i := range items {
 					if !r.locked(sessionID, items[i].ID) {
 						hasTurn = true
@@ -172,7 +183,14 @@ func (r *Runtime) execute(ctx context.Context, sessionID, workspaceID string, ex
 				}
 			}
 		}
-		if !hasTurn && !r.store.HasSessionMoveControl(ctx, sessionID) {
+		movePending := r.store.HasSessionMoveControl(readCtx, sessionID)
+		cancelRead()
+		if canceledPreflight && !hasTurn {
+			// Cancellation before a turn began: a compaction-only actor leaves
+			// the queue paused and opens no execution record.
+			return true
+		}
+		if !hasTurn && !movePending {
 			return false
 		}
 	}

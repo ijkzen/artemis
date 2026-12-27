@@ -3,6 +3,8 @@ package ui
 import (
 	"context"
 	"path"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -40,6 +42,43 @@ func workspaceFileStateKey(workspace, relPath string) string {
 	return workspace + "\x00" + relPath
 }
 
+// workspaceRelativePath normalizes a tool call's path to a clean
+// slash-separated workspace-relative path on every client OS. Server
+// workspace roots may use the server's path convention: on Windows,
+// filepath.IsAbs rejects a POSIX root such as "/repo/tracked.txt", and on a
+// Unix client filepath leaves Windows separators alone. The slash-form root
+// prefix is stripped before falling back to clientkit's OS-native resolution.
+func workspaceRelativePath(root, rawPath string) string {
+	rel := clientkit.WorkspaceRelativePath(root, rawPath)
+	rootSlash := path.Clean(filepath.ToSlash(root))
+	relSlash := path.Clean(filepath.ToSlash(rel))
+	if strings.ContainsAny(root+rel, `\`) || hasWindowsVolume(root) || hasWindowsVolume(rel) {
+		rootSlash = path.Clean(strings.ReplaceAll(filepath.ToSlash(root), `\`, "/"))
+		relSlash = path.Clean(strings.ReplaceAll(filepath.ToSlash(rel), `\`, "/"))
+	}
+	if relSlash == "." {
+		return ""
+	}
+	if rootSlash == "" || rootSlash == "." {
+		return rel
+	}
+	if relSlash == rootSlash {
+		return ""
+	}
+	rootAbs := strings.HasPrefix(rootSlash, "/") || hasWindowsVolume(rootSlash)
+	if !rootAbs || rootSlash == "/" {
+		return rel
+	}
+	if prefix := strings.TrimSuffix(rootSlash, "/") + "/"; strings.HasPrefix(relSlash, prefix) {
+		return strings.TrimPrefix(relSlash, prefix)
+	}
+	return rel
+}
+
+func hasWindowsVolume(p string) bool {
+	return len(p) >= 2 && ((p[0] >= 'a' && p[0] <= 'z') || (p[0] >= 'A' && p[0] <= 'Z')) && p[1] == ':'
+}
+
 // openTranscriptFilePreview opens — or activates, deduped by workspace-relative
 // path — the side pane's file preview tab for rawPath.
 func (d *Desktop) openTranscriptFilePreview(rawPath string) {
@@ -49,7 +88,7 @@ func (d *Desktop) openTranscriptFilePreview(rawPath string) {
 		return
 	}
 	_, root := d.workspaceInfo(workspace)
-	rel := clientkit.WorkspaceRelativePath(root, rawPath)
+	rel := workspaceRelativePath(root, rawPath)
 	if rel == "" || rel == "." {
 		return
 	}
