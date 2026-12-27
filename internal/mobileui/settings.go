@@ -162,14 +162,13 @@ func (m *Mobile) serversCard(c *ui.Context) {
 		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, msg(c, "settings.servers.hosts", nil)).Bold().Grow(1)
 			m.settingsMenuButton(c, "servers-add", msg(c, "settings.servers.add", nil), icons.Plus, func(menu *ui.Menu) {
-				if menu.Item(msg(c, "settings.servers.addDirect", nil)).ID("servers-add-direct").Chosen() {
-					m.addOpen = true
-					m.addServerErr = ""
-				}
 				if menu.Item(msg(c, "settings.servers.addPaste", nil)).ID("servers-add-paste").Chosen() {
 					m.pasteOpen = true
 					m.pasteLink = ""
 					m.pasteErr = ""
+				}
+				if menu.Item(msg(c, "settings.servers.addSSH", nil)).ID("servers-add-ssh").Chosen() {
+					m.openSSHTaskSheet()
 				}
 			})
 		})
@@ -333,10 +332,10 @@ func (m *Mobile) settingsMenuButton(c *ui.Context, key, label string, icon *ui.S
 }
 
 // serversSheets renders the Servers settings' sheets while they are open:
-// the manual add, the paste-link draft, the invite, the rename, and the
-// two removal confirmations.
+// SSH bootstrap, the invite, the rename, and the removal confirmations.
+// (pasteSheet is mounted at the shell root in view.go.)
 func (m *Mobile) serversSheets(c *ui.Context) {
-	m.addSheet(c)
+	m.sshServerSheet(c)
 	m.inviteSheet(c)
 	m.renameSheet(c)
 	m.removeServerSheet(c)
@@ -422,69 +421,6 @@ func settingsButtons(c *ui.Context, a settingsActions) {
 		return
 	}
 	ui.Row(c).FillWidth().Justify(ui.End).Gap(clientui.Space8).Children(func() { render(false) })
-}
-
-// addSheet is the manual add, mirroring the desktop's dialog.
-func (m *Mobile) addSheet(c *ui.Context) {
-	t := c.Theme()
-	// A completed add closes the sheet before the fields are bound.
-	m.mu.Lock()
-	if m.addServerDone {
-		m.addServer = mobileAddServerForm{}
-		m.addServerDone = false
-		m.addOpen = false
-	}
-	err := m.addServerErr
-	m.mu.Unlock()
-
-	m.settingsSheet(c, &m.addOpen, msg(c, "settings.servers.add", nil), func() {
-		ui.Text(c, msg(c, "settings.servers.addHint", nil)).
-			FontSize(13 * clientui.TextScale(c)).TextColor(t.TextMuted)
-		addKeys := func(k ui.TextKey) bool {
-			switch k.Key {
-			case ui.KeyEnter:
-				if m.addServer.complete() {
-					m.submitAddServer()
-				}
-				return true
-			case ui.KeyEscape:
-				m.closeAdd()
-				return true
-			}
-			return false
-		}
-		addRow := func(key string, binding *string, label, placeholder string) {
-			clientui.SettingsField(c, label, func() {
-				settingsInput(c, key, binding, label, placeholder).
-					FillWidth().OnTextKey(addKeys)
-			})
-		}
-		addRow("add-name", &m.addServer.name,
-			msg(c, "settings.servers.fieldName", nil), msg(c, "settings.servers.nameExample", nil))
-		addRow("add-endpoint", &m.addServer.endpoint,
-			msg(c, "settings.servers.fieldEndpoint", nil), msg(c, "settings.servers.endpointExample", nil))
-		addRow("add-pin", &m.addServer.pin,
-			msg(c, "settings.servers.fieldPin", nil), msg(c, "settings.servers.pinExample", nil))
-		addRow("add-token", &m.addServer.token,
-			msg(c, "settings.servers.fieldToken", nil), msg(c, "settings.servers.tokenExample", nil))
-		if err != "" {
-			ui.Text(c, err).FontSize(13 * clientui.TextScale(c)).TextColor(t.Danger).
-				LineHeight(1.5).Role(ui.RoleAlert)
-		}
-		settingsButtons(c, settingsActions{
-			cancelKey: "add-cancel", cancelLabel: msg(c, "common.cancel", nil),
-			onCancel:  m.closeAdd,
-			actionKey: "add-submit", actionLabel: msg(c, "settings.servers.addServer", nil),
-			actionDisabled: !m.addServer.complete(),
-			onAction:       m.submitAddServer,
-		})
-	})
-}
-
-// closeAdd drops the add sheet and its error, whatever closed it.
-func (m *Mobile) closeAdd() {
-	m.addOpen = false
-	m.addServerErr = ""
 }
 
 // pasteSheet adds a server from a minted artemis://pair link: the draft

@@ -200,18 +200,30 @@ type Mobile struct {
 	workspaceFooterH         float32
 
 	// The Servers settings' dialogs and drafts, mirroring the desktop's
-	// shape: the add form, the paste-link draft, the invite, the rename
-	// target, and the two removal confirmations. The fetched data is under
-	// mu; the dialogs' fields are view-thread owned.
-	addServer     mobileAddServerForm
-	addServerDone bool
-	addServerErr  string
-	addOpen       bool
-	pasteOpen     bool
-	pasteLink     string
-	lastPairLink  string
-	lastPairAt    time.Time
-	pasteErr      string
+	// shape: the SSH bootstrap form/task, the paste-link draft, the invite,
+	// the rename target, and the two removal confirmations.
+	sshOpen            bool
+	sshForm            clientui.SSHFormDraft
+	sshFormErr         error
+	sshRunErr          error
+	sshTask            clientui.SSHTaskRunner
+	sshSeq             uint64
+	sshKeySeq          uint64
+	sshKeyBusy         bool
+	sshKnownHosts      *clientcore.SSHKnownHosts
+	sshRelayURL        string
+	sshRelayKey        string
+	sshRelayFor        string
+	sshKeyboardID      uint64
+	sshKeyboardVals    []string
+	sshTaskFactory     func(clientcore.SSHTaskOptions, clientcore.SSHConnectSpec) (clientui.SSHTaskRunner, error)
+	sshStorePaired     func(*clientcore.SSHPairedServer) (string, error)
+	sshPendingSelectID string
+	pasteOpen          bool
+	pasteLink          string
+	lastPairLink       string
+	lastPairAt         time.Time
+	pasteErr           string
 	// The relay sheet: opens by reading the current stanza into relaySaved;
 	// read-only when configured, edit on Edit, read-only again on submit.
 	// Form bindings are view-thread owned; worker outcomes land under mu.
@@ -615,6 +627,10 @@ func NewMobile(cfg MobileConfig) (*Mobile, error) {
 	if err != nil {
 		return nil, err
 	}
+	sshKnownHosts, khErr := clientcore.OpenSSHKnownHosts(clientcore.SSHKnownHostsPathForRegistry(registry))
+	if khErr != nil {
+		return nil, khErr
+	}
 	saveState, err := clientcore.OpenSaveState(cfg.SaveStatePath)
 	if err != nil {
 		return nil, err
@@ -627,6 +643,7 @@ func NewMobile(cfg MobileConfig) (*Mobile, error) {
 		sessionsRouter: ui.NewRouter(sessionsRootPath), curSessionsPath: sessionsRootPath, curSettingsPath: settingsRootPath,
 		settingsRouter: ui.NewRouter(settingsRootPath),
 		openFileDialog: mygo.Dialog.Open,
+		sshKnownHosts:  sshKnownHosts,
 		scannerBackend: defaultScannerBackend(),
 	}
 	m.prefsPath = cfg.PrefsPath

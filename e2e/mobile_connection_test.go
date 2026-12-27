@@ -103,52 +103,80 @@ func TestMobilePairPasteValidationAndCancelBeforeClaim(t *testing.T) {
 	})
 }
 
-// TestMobileManualAddServerForm protects manual server entry: submit is
-// disabled until all four fields are filled, and a valid endpoint, pin and
-// device token pair and attach the server.
-func TestMobileManualAddServerForm(t *testing.T) {
+// The phone's add menu has no manual entry. It opens a real SSH bootstrap
+// sheet (with its own host/port/auth fields, disabled until complete) and
+// keeps the paste-link sheet reachable; neither claims without confirmation.
+func TestMobileServerAddMenuHasPasteAndSSHWithoutManual(t *testing.T) {
 	t.Parallel()
 
 	mf := startMobile(t, mobileOptions{unpaired: true})
-	pairLink := mintDirectPairLink(t, mf.primary.api)
-	payload, err := clientkit.ParsePairLink(pairLink)
-	if err != nil {
-		t.Fatal(err)
-	}
-	claim, err := clientkit.ClaimPair(payload, clientkit.LocalDeviceInfo(clientkit.KindMobile))
-	if err != nil {
-		t.Fatalf("claim a device token for manual add: %v", err)
-	}
-	endpoint := clientkit.TrimEndpoint(payload.Endpoint)
-
 	mf.openSettingsCategory("servers")
-	mf.pressMenuButton("servers-add", "Enter manually")
-	mf.waitTree(10*time.Second, "the manual add sheet", func(s *treeSnapshot) bool {
-		return s.byKey("add-submit") != nil
+	mf.press("servers-add")
+	mf.settle()
+	s := mf.client.tree(mf.winID)
+	trigger := s.byKey("servers-add")
+	if trigger == nil {
+		t.Fatalf("servers-add trigger missing: %s", s.summarize(80))
+	}
+	sawManual, sawPaste, sawSSH := false, false, false
+	for _, n := range s.Nodes {
+		if !strings.HasPrefix(n.Role, "menuItem") {
+			continue
+		}
+		switch n.Label {
+		case "Enter manually":
+			sawManual = true
+		case "Paste a pairing link":
+			sawPaste = true
+		case "Add via SSH":
+			sawSSH = true
+		}
+	}
+	if sawManual || !sawPaste || !sawSSH {
+		t.Fatalf("mobile add menu: manual=%v paste=%v ssh=%v\n%s", sawManual, sawPaste, sawSSH, s.summarize(80))
+	}
+	mf.chooseMenuNearAt(trigger.Bounds.X+trigger.Bounds.Width/2, trigger.Bounds.Y+trigger.Bounds.Height/2, "Add via SSH")
+	mf.waitTree(10*time.Second, "the SSH add sheet", func(s *treeSnapshot) bool {
+		return s.byKey("ssh-submit") != nil
 	})
-	if submit := mf.client.tree(mf.winID).byKey("add-submit"); !submit.Disabled() {
-		t.Error("add-submit is enabled with an empty form, want disabled")
+	if submit := mf.client.tree(mf.winID).byKey("ssh-submit"); !submit.Disabled() {
+		t.Error("ssh-submit enabled with an empty host/password")
 	}
-	mf.setField("add-name", "Manual Studio")
-	mf.setField("add-endpoint", endpoint)
-	mf.setField("add-pin", payload.Fingerprint)
-	if submit := mf.client.tree(mf.winID).byKey("add-submit"); !submit.Disabled() {
-		t.Error("add-submit is enabled without a token, want disabled")
+	if mf.client.tree(mf.winID).byKey("add-pin") != nil {
+		t.Error("manual pin field still rendered")
 	}
-	mf.setField("add-token", claim.Token)
-	mf.waitTree(5*time.Second, "add-submit to enable once the form is complete", func(s *treeSnapshot) bool {
-		n := s.byKey("add-submit")
+	mf.setField("ssh-host", "192.0.2.30")
+	mf.setField("ssh-user", "ubuntu")
+	mf.setField("ssh-password", "memory-only-pw")
+	mf.waitTree(5*time.Second, "ssh-submit to enable once complete", func(s *treeSnapshot) bool {
+		n := s.byKey("ssh-submit")
 		return n != nil && !n.Disabled()
 	})
-	mf.press("add-submit")
-	mf.waitTree(20*time.Second, "the manual add sheet to close on success", func(s *treeSnapshot) bool {
-		return s.byKey("add-submit") == nil
+	mf.press("ssh-cancel")
+	mf.waitTree(5*time.Second, "the SSH sheet to close on Cancel", func(s *treeSnapshot) bool {
+		return s.byKey("ssh-submit") == nil
 	})
-	mf.goSessionsRoot()
-	mf.openSettingsCategory("servers")
-	mf.waitTree(15*time.Second, "the manually added server tile", func(s *treeSnapshot) bool {
-		return s.byLabel("Manual Studio") != nil
+
+	mf.pressMenuButton("servers-add", "Paste a pairing link")
+	mf.waitTree(10*time.Second, "the paste sheet to open from menu", func(s *treeSnapshot) bool {
+		return s.byKey("paste-link") != nil
 	})
+	mf.press("paste-cancel")
+	mf.waitTree(5*time.Second, "the paste sheet to close on cancel", func(s *treeSnapshot) bool {
+		return s.byKey("paste-link") == nil
+	})
+
+	var devices struct {
+		Items []struct {
+			ID string `json:"id"`
+		} `json:"items"`
+	}
+	if err := mf.primary.api.do("GET", "/api/v1/devices", nil, &devices); err != nil {
+		t.Fatalf("list devices: %v", err)
+	}
+	if len(devices.Items) != 0 {
+		t.Errorf("opening forms enrolled %d devices, want 0", len(devices.Items))
+	}
 }
 
 // TestMobileMultiServerSwitcherAndWorkspaceIsolation pairs a second

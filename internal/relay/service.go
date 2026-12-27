@@ -38,6 +38,14 @@ type Service struct {
 	limiter *rateLimiter
 	metrics *metrics
 
+	enrollMu        sync.Mutex
+	enrollLimiter   *rateLimiter
+	enrollEnabled   bool
+	enrollKeyHash   [32]byte
+	enrollMax       int
+	staticEnrolled  map[string]bool
+	dynamicEnrolled map[string]bool
+
 	mu         sync.Mutex
 	ready      bool
 	enrolled   map[string]*enrolledServer
@@ -112,6 +120,10 @@ func New(opts Options) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
+	enrollment, err := loadEnrollmentRuntime(opts.Config)
+	if err != nil {
+		return nil, fmt.Errorf("relay: enrollment: %w", err)
+	}
 	s := &Service{
 		cfg:              opts.Config,
 		limits:           opts.Config.Limits,
@@ -121,13 +133,36 @@ func New(opts Options) (*Service, error) {
 		controlHeartbeat: relayproto.ControlHeartbeatMS * time.Millisecond,
 		limiter:          newRateLimiter(opts.Config.Limits.ConnectsPerMinute, opts.Config.Limits.ConnectBurst),
 		metrics:          newMetrics(nil),
+		enrollLimiter:    newRateLimiter(enrollRatePerMinute, enrollRateBurst),
 		enrolled:         make(map[string]*enrolledServer, len(opts.Config.Servers)),
+		staticEnrolled:   make(map[string]bool, len(opts.Config.Servers)),
+		dynamicEnrolled:  make(map[string]bool),
 		registered:       make(map[string]*serverState),
 		byHash:           make(map[[32]byte]*grantRef),
 	}
 	for i := range opts.Config.Servers {
 		entry := opts.Config.Servers[i]
 		s.enrolled[entry.RelayID] = &enrolledServer{relayID: entry.RelayID, name: entry.Name, tokenHash: entry.TokenHash}
+		s.staticEnrolled[entry.RelayID] = true
+	}
+	if enrollment != nil {
+		s.enrollEnabled = true
+		s.enrollKeyHash = enrollment.keyHash
+		s.enrollMax = enrollment.maxServers
+		for _, record := range enrollment.servers {
+			if s.staticEnrolled[record.relayID] {
+				logger.Warn("relay: ignoring persisted enrollment for a static relay id",
+					"relay_id", record.relayID)
+				continue
+			}
+			if _, exists := s.enrolled[record.relayID]; exists {
+				continue
+			}
+			s.enrolled[record.relayID] = &enrolledServer{
+				relayID: record.relayID, name: record.name, tokenHash: record.tokenHash,
+			}
+			s.dynamicEnrolled[record.relayID] = true
+		}
 	}
 	s.metrics.gauges = s.liveGauges
 	return s, nil
@@ -158,13 +193,15 @@ func (s *Service) Gauge() (servers, tunnels, streams, pending int) {
 	return s.liveGauges()
 }
 
-// Handler returns the relay's HTTP handler: the three /v1 WebSocket paths
-// plus the unauthenticated health and ready endpoints.
+// Handler returns the relay's HTTP handler: the three /v1 WebSocket paths,
+// the enrollment POST path, plus the unauthenticated health and ready
+// endpoints.
 func (s *Service) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc(relayproto.PathServer, s.serveControl)
 	mux.HandleFunc(relayproto.PathTunnel, s.serveTunnel)
 	mux.HandleFunc(relayproto.PathConnect, s.serveConnect)
+	mux.HandleFunc(relayproto.PathEnroll, s.serveEnroll)
 	mux.HandleFunc(relayproto.PathHealthz, s.serveHealthz)
 	mux.HandleFunc(relayproto.PathReadyz, s.serveReadyz)
 	return mux

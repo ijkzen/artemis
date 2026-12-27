@@ -1,7 +1,9 @@
 # Relay wire protocol
 
-`artemis-relay` is a stateless, self-hosted WSS forwarder: one process serves
-many servers, holds no database, and forwards opaque bytes. Server and client
+`artemis-relay` is a self-hosted WSS forwarder: one process serves many
+servers, holds no database or traffic payloads, and forwards opaque bytes.
+When optional self-enrollment is configured it persists only enrolled server
+`token_hash` records in a JSON file (see Operation); otherwise it is stateless. Server and client
 legs are outbound-only; end-to-end TLS 1.3 to the server's pinned certificate
 runs inside the relay, so the relay never sees plaintext API content, device
 tokens, or PTY bytes. The hand-written types live in `protocol/relay`; the
@@ -15,7 +17,9 @@ service lives in `internal/relay`.
   `Origin` header are refused (native clients only), and there are no
   redirects.
 - Every `/v1` request carries `X-Artemis-Relay-Version: 1`. A missing or
-  different major is refused with `426 relay_version_unsupported`.
+  different major is refused with `426 relay_version_unsupported`. The three
+  WebSocket routes require the `artemis-relay.v1` subprotocol; the plain-HTTP
+  `POST /v1/enroll` route does not.
 - The relay terminates its own TLS with its config's certificate. Relay
   certificates are not pinned — links are immutable and rotation must not
   break them — because the inner server pin is the integrity boundary.
@@ -75,6 +79,18 @@ service lives in `internal/relay`.
   progress for 30 seconds and closes both sides when the second direction
   finishes.
 
+- `POST /v1/enroll` — controlled self-enrollment of a new server identity.
+  This is the **only non-WebSocket `/v1` endpoint**: a plain JSON HTTP `POST`
+  with `Content-Type: application/json`, `X-Artemis-Relay-Version: 1`, empty
+  `Origin`, and `Authorization: Bearer <enrollmentKey>` — **no**
+  `Sec-WebSocket-Protocol` header. Body is at most 16 KiB with unknown fields
+  rejected: `{ "relayId": "rly_…", "name": "…", "tokenHash": "sha256:<64 lowercase hex>" }`.
+  `tokenHash` is the SHA-256 of the server's 32-byte base64url relay token; the
+  raw token never crosses this request. Success is `201` with
+  `{ "relayId": "rly_…", "created": true }` or `200` with `created: false` on an
+  idempotent replay of an identical `(relayId, tokenHash)`. Requires
+  `enrollment` configured on the relay; otherwise `403 relay_enrollment_disabled`.
+
 ## Refusals
 
 Failures use the documented error envelope `{type, code, message, status?}`:
@@ -97,6 +113,23 @@ errors retry with backoff and honor `Retry-After` (`Retry-After` is a
 minimum wait; clients add positive jitter so refused streams do not all
 retry on one exact tick).
 
+Enrollment (`POST /v1/enroll`) refusals use the same JSON error envelope and
+version-header rules, with these additional codes:
+
+| Status | Codes |
+| ------ | ----- |
+| 400 | `relay_enroll_invalid` (malformed JSON, unknown fields, >16 KiB, bad `relayId`/`tokenHash`, name >64 runes or control characters) |
+| 401 | `relay_enrollment_unauthorized` (missing or wrong enrollment bearer key) |
+| 403 | `relay_enrollment_disabled` (enrollment not configured), `relay_origin_refused` (`Origin` header present) |
+| 405 | `method_not_allowed` (method other than `POST`) |
+| 409 | `relay_already_enrolled` (`relayId` already enrolled with a different `tokenHash` — never overwrites an existing identity) |
+| 429 | `relay_rate_limited` (dedicated per-IP enrollment limit: 20/min, burst 5, applied before body read/auth) |
+| 503 | `relay_capacity` (dynamic enrollment count would exceed `max_servers`), `relay_not_ready` |
+
+Clients generating a fresh random 128-bit `relayId` retry a timeout/transport
+failure once with the same identity (idempotent `200` on a request the relay
+already persisted), and mint a fresh identity on an explicit `409` (bounded).
+
 ## Limits
 
 Documented defaults, all configurable under `limits`: 64 streams per server,
@@ -110,10 +143,27 @@ no-progress close.
 - `artemis-relay --config artemis-relay.jsonc [--check]`. `--check` validates
   the config: unknown keys are refused, and every limit must stay positive.
   Config keys: `listen`, `public_url`, `tls {cert_file, key_file}`,
-  `servers [{relay_id, name, token_hash}]`, `trusted_proxies`, `limits`,
-  `metrics {listen}` (default loopback, empty disables), `log {level,
-  format}`. Only servers with an enrolled `token_hash` in the config may
-  register; there is no enrollment path on the wire.
+  `servers [{relay_id, name, token_hash}]`, `enrollment`, `trusted_proxies`,
+  `limits`, `metrics {listen}` (default loopback, empty disables), `log`
+  `{level, format}`. Static servers register with their configured
+  `token_hash`; when `enrollment` is configured, new servers may also
+  self-enroll over `POST /v1/enroll` (ADR-0028).
+- `enrollment` is optional: `{ "token_file": "/abs/path/key", "store_file": "/abs/path/enrollments.json", "max_servers": 256 }`.
+  Paths must be clean absolute paths; `max_servers` defaults to 256 and bounds
+  dynamic entries only. `token_file` must be a regular 0600 (or stricter) file
+  holding at least 32 trimmed bytes (at least 32 random bytes recommended);
+  the relay keeps only its SHA-256 in memory. `--check` validates `token_file`
+  and `store_file` existence/permissions/schema when `enrollment` is set, so
+  `--check` must run where those mounted paths exist (inside the container).
+- Dynamic store schema is `{ "version": 1, "servers": [{ "relay_id", "name", "token_hash" }] }`
+  (snake_case keys like relay config). Writes are serialized under `enrollMu`
+  and committed to a 0600 sibling temp file → fsync → atomic rename into a
+  0700 directory **before** inserting into `s.enrolled`, so a failed write
+  leaves memory unchanged and survives container restart. Static `servers`
+  load first; a dynamic record whose ID collides with a static ID is skipped
+  on startup (warning naming only `relay_id`) and can never overwrite a static
+  entry via the API. Persist dynamic store files outside the release/compose
+  directory so redeploys do not erase them.
 - `/healthz` (liveness) and `/readyz` (config loaded, serving) are
   unauthenticated and detail-free. The Prometheus exposition is served on the
   metrics listener: gauges for connected servers, tunnels, active streams,

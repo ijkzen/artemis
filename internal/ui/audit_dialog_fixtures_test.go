@@ -7,6 +7,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/ijkzen/artemis/internal/clientcore"
+	"github.com/ijkzen/artemis/internal/clientui"
 )
 
 // Every dialog state below opens a real dialog on a settled frame and then
@@ -68,8 +69,10 @@ func dialogAuditFixtures() []auditFixture {
 	}
 
 	raw := []entry{
-		setStatic("Add a server", func(h *desktopHarness) {
-			h.d.addServerOpen = true
+		setStatic("Connect over SSH", func(h *desktopHarness) {
+			h.d.sshForm = clientui.NewSSHFormDraft("build")
+			h.d.sshForm.Password = "memory-only"
+			h.d.sshOpen = true
 		}),
 		setStatic("Pair from a link", func(h *desktopHarness) {
 			h.d.pastePairOpen = true
@@ -105,7 +108,7 @@ func dialogAuditFixtures() []auditFixture {
 		}),
 	}
 	names := []string{
-		"dialog servers add",
+		"dialog servers ssh form",
 		"dialog servers paste link",
 		"dialog servers rename",
 		"dialog servers remove",
@@ -142,6 +145,77 @@ func dialogAuditFixtures() []auditFixture {
 		raw[i].name = names[i]
 		raw[i].w, raw[i].h, raw[i].prefs = 1280, 820, prefs
 		add(raw[i], pages[i])
+	}
+
+	setSSHSnapshot := func(snap clientcore.SSHSnapshot) func(h *desktopHarness) {
+		return func(h *desktopHarness) {
+			h.d.mu.Lock()
+			h.d.sshForm = clientui.NewSSHFormDraft("build")
+			h.d.sshTask = &fakeSSHRunner{snap: snap}
+			h.d.sshOpen = true
+			h.d.mu.Unlock()
+		}
+	}
+	for _, fx := range []entry{
+		{
+			name: "dialog servers ssh host key", w: 1280, h: 820, prefs: prefs, wantText: "Trust this SSH host?",
+			prepare: func(t *testing.T, h *desktopHarness, _ *ui.Tester) string {
+				setSSHSnapshot(clientcore.SSHSnapshot{
+					Stage: clientcore.SSHStageConnecting, WaitingFor: clientcore.SSHPromptHostKey, PromptID: 1,
+					HostKey: &clientcore.HostKeyPromptInfo{Address: "example.com:22", KeyType: "ssh-ed25519", Fingerprint: "SHA256:example-host-fingerprint"},
+				})(h)
+				return "Trust this SSH host?"
+			},
+		},
+		{
+			name: "dialog servers ssh overwrite", w: 1280, h: 820, prefs: prefs,
+			prepare: func(t *testing.T, h *desktopHarness, _ *ui.Tester) string {
+				setSSHSnapshot(clientcore.SSHSnapshot{
+					Stage: clientcore.SSHStageProbing, WaitingFor: clientcore.SSHPromptOverwrite, PromptID: 2,
+					Overwrite: &clientcore.OverwritePromptInfo{BinPath: "/home/build/.local/bin/artemisd", InstalledVersion: "0.1.0", Running: true},
+				})(h)
+				return "Server already installed"
+			},
+		},
+		{
+			name: "dialog servers ssh relay", w: 1280, h: 820, prefs: prefs,
+			prepare: func(t *testing.T, h *desktopHarness, _ *ui.Tester) string {
+				setSSHSnapshot(clientcore.SSHSnapshot{
+					Stage: clientcore.SSHStageProbingDirect, WaitingFor: clientcore.SSHPromptRelay, PromptID: 3,
+					ErrorKind: clientcore.SSHErrRelayEnrollUnauthorized,
+					Relay:     &clientcore.SSHRelayPromptInfo{DirectURL: "https://build.example.com:4096", ExistingRelayURL: "wss://relay.example.com"},
+				})(h)
+				return "Direct connection unavailable"
+			},
+		},
+		{
+			name: "dialog servers ssh downloading", w: 1280, h: 820, prefs: prefs,
+			wantText: "Received 4.0 of 8.0 MB",
+			prepare: func(t *testing.T, h *desktopHarness, _ *ui.Tester) string {
+				setSSHSnapshot(clientcore.SSHSnapshot{
+					Stage: clientcore.SSHStageDownloading, ReceivedBytes: 4 << 20, TotalBytes: 8 << 20,
+				})(h)
+				return "Received 4.0 of 8.0 MB"
+			},
+		},
+		{
+			name: "dialog servers ssh narrow", w: 768, h: 780, prefs: prefs, wantText: "Connect over SSH",
+		},
+		{
+			name: "dialog servers ssh 200% text", w: 1280, h: 900, prefs: auditTextScalePrefs, wantText: "Connect over SSH",
+		},
+	} {
+		if fx.prepare == nil {
+			fx.prepare = func(t *testing.T, h *desktopHarness, _ *ui.Tester) string {
+				h.d.mu.Lock()
+				h.d.sshForm = clientui.NewSSHFormDraft("build")
+				h.d.sshForm.Password = "memory-only"
+				h.d.sshOpen = true
+				h.d.mu.Unlock()
+				return fx.wantText
+			}
+		}
+		add(fx, serversPage)
 	}
 
 	// Invite dialog with a canonical minted pair link, QR, and code: direct,

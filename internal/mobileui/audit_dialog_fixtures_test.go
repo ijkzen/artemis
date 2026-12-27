@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	"github.com/ijkzen/artemis/internal/clientcore"
 )
 
 // Mobile dialog states join the mobile audit gate so alerts, custom
@@ -67,7 +69,41 @@ func mobileDialogAuditFixtures() []mobileDialogFixture {
 		return h, h.tt
 	}
 
+	sshFixture := func(name string, width, height int, prefs ui.Preferences, snap *clientcore.SSHSnapshot, want string) mobileDialogFixture {
+		return mobileDialogFixture{name: name, w: width, h: height, open: func(t *testing.T) *ui.Tester {
+			h := newMobileHarness(t)
+			tt := openAuditSettings(t, h)
+			h.m.mu.Lock()
+			h.m.sshForm.Host = "build.example.com"
+			h.m.sshForm.User = "build"
+			h.m.sshForm.Port = "22"
+			h.m.sshForm.ServerPort = "4096"
+			h.m.sshForm.Password = "memory-only"
+			if snap != nil {
+				h.m.sshTask = &fakeMobileSSHRunner{snap: *snap}
+			}
+			h.m.sshOpen = true
+			h.m.mu.Unlock()
+			return mustMobileDialogOpen(t, tt, width, height, prefs, want)
+		}}
+	}
+
 	return []mobileDialogFixture{
+		sshFixture("servers ssh form", 390, 844, auditMotionPrefs, nil, "Connect over SSH"),
+		sshFixture("servers ssh form 200% text", 320, 844, auditTextScalePrefs, nil, "Connect over SSH"),
+		sshFixture("servers ssh host key", 390, 844, auditMotionPrefs, &clientcore.SSHSnapshot{
+			Stage: clientcore.SSHStageConnecting, WaitingFor: clientcore.SSHPromptHostKey, PromptID: 1,
+			HostKey: &clientcore.HostKeyPromptInfo{Address: "build.example.com:22", KeyType: "ssh-ed25519", Fingerprint: "SHA256:ssh-fp"},
+		}, "Trust this SSH host?"),
+		sshFixture("servers ssh overwrite", 390, 844, auditMotionPrefs, &clientcore.SSHSnapshot{
+			Stage: clientcore.SSHStageProbing, WaitingFor: clientcore.SSHPromptOverwrite, PromptID: 2,
+			Overwrite: &clientcore.OverwritePromptInfo{BinPath: "/home/build/.local/bin/artemisd", InstalledVersion: "0.1.0", Running: true},
+		}, "Server already installed"),
+		sshFixture("servers ssh relay", 390, 844, auditMotionPrefs, &clientcore.SSHSnapshot{
+			Stage: clientcore.SSHStageProbingDirect, WaitingFor: clientcore.SSHPromptRelay, PromptID: 3,
+			ErrorKind: clientcore.SSHErrRelayEnrollUnauthorized,
+			Relay:     &clientcore.SSHRelayPromptInfo{DirectURL: "https://build.example.com:4096"},
+		}, "Direct connection unavailable"),
 		{name: "session-remove dialog", w: 390, h: 844, open: func(t *testing.T) *ui.Tester {
 			groups := []groupSession{
 				{ID: testIdleSessionID, Title: "Idle", Status: "idle", Updated: 800, workspace: wireWorkspace},

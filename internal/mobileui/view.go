@@ -56,6 +56,7 @@ func (m *Mobile) view(c *ui.Context) {
 	}
 	c.SetTheme(clientui.ThemeFor(dark).WithPreferences(prefs))
 	m.flushPendingRouterNav()
+	m.flushSSHPendingNav()
 	m.syncRouterState()
 	m.syncSessionView()
 	m.syncModels()

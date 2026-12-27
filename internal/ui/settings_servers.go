@@ -127,20 +127,6 @@ func (d *Desktop) refreshDevices(server *clientcore.ServerCore) {
 func (d *Desktop) serversSettings(c *ui.Context) {
 	t := c.Theme()
 
-	// Apply a completed add before the fields are bound: a success clears
-	// the form and closes its modal, a failure shows beside it. The worker
-	// recorded the outcome under mu, so the form itself is only ever
-	// written here.
-	d.mu.Lock()
-	if d.addServerDone {
-		d.addServer = addServerForm{}
-		d.addServerDone = false
-		d.addServerOpen = false
-	}
-	addOpen := d.addServerOpen
-	addErr := d.addServerErr
-	d.mu.Unlock()
-
 	// Card one: the servers this client reaches, a horizontal tile list
 	// with its add menu. A tile activates its server; its menu renames or
 	// removes it. The managed child is one of them even though it never
@@ -165,12 +151,6 @@ func (d *Desktop) serversSettings(c *ui.Context) {
 			ui.Text(c, msg(c, "settings.servers.hosts", nil)).
 				FontSize(clientui.SettingsIntroSize).Bold().Grow(1)
 			d.iconMenuButton(c, "servers-add", msg(c, "settings.servers.add", nil), icons.Plus, func(m *ui.Menu) {
-				if m.Item(msg(c, "settings.servers.addDirect", nil)).Icon(icons.MenuPencil()).
-					ID("servers-add-direct").Chosen() {
-					d.mu.Lock()
-					d.addServerOpen = true
-					d.mu.Unlock()
-				}
 				if m.Item(msg(c, "settings.servers.addPaste", nil)).Icon(icons.MenuExternalLink()).
 					ID("servers-add-paste").Chosen() {
 					d.mu.Lock()
@@ -178,6 +158,10 @@ func (d *Desktop) serversSettings(c *ui.Context) {
 					d.pastePairLink = ""
 					d.pastePairErr = ""
 					d.mu.Unlock()
+				}
+				if m.Item(msg(c, "settings.servers.addSSH", nil)).Icon(icons.MenuPencil()).
+					ID("servers-add-ssh").Chosen() {
+					d.openSSHDialog()
 				}
 			})
 		})
@@ -343,11 +327,6 @@ func (d *Desktop) serversSettings(c *ui.Context) {
 		// Fresh check runs inside the gate (no-op when fresh or in flight).
 		d.refreshDevices(server)
 	}
-
-	// A failed add keeps its error until the modal reopens or succeeds.
-	if addErr != "" && !addOpen {
-		settingsError(c, addErr)
-	}
 }
 
 // managedTile is the managed child's fixed tile in the servers list. The
@@ -401,7 +380,7 @@ func (d *Desktop) iconMenuButton(c *ui.Context, key, label string, icon *ui.SVG,
 // removal confirmations. It runs at the settings page's root, beside the
 // provider dialogs.
 func (d *Desktop) serversDialogs(c *ui.Context) {
-	d.addServerDialog(c)
+	d.sshServerDialog(c)
 	d.pastePairDialog(c)
 	d.inviteDialog(c)
 	d.renameDialog(c)
@@ -416,68 +395,6 @@ func (d *Desktop) serversDialogs(c *ui.Context) {
 // side padding and paint past the card's right edge.
 func settingsDialogFrame(c *ui.Context, build func()) {
 	ui.Column(c).FillWidth().Gap(clientui.Space12).Children(build)
-}
-
-// addServerDialog is the manual add, moved out of the page's body: the
-// four fields it always asked for, with its save.
-func (d *Desktop) addServerDialog(c *ui.Context) {
-	t := c.Theme()
-	// A completed add closes the dialog before the fields are bound; the
-	// worker recorded the outcome under mu.
-	d.mu.Lock()
-	if d.addServerDone {
-		d.addServer = addServerForm{}
-		d.addServerDone = false
-		d.addServerOpen = false
-	}
-	open := d.addServerOpen
-	err := d.addServerErr
-	d.mu.Unlock()
-	if !open {
-		return
-	}
-
-	panel, dismissed := clientui.Modal(c, "servers-add", open, func() {
-		settingsDialogFrame(c, func() {
-			ui.Text(c, msg(c, "settings.servers.add", nil)).Bold().FontSize(clientui.SettingsTitleSize - 6)
-			ui.Text(c, msg(c, "settings.servers.addHint", nil)).
-				FontSize(clientui.SettingsIntroSize).TextColor(t.TextMuted).LineHeight(24.0 / 14.0)
-			addRow := func(key string, binding *string, label, placeholder string) {
-				ui.TextInput(c.Key(key), binding).Label(label).Placeholder(placeholder).FillWidth()
-			}
-			addRow("add-name", &d.addServer.name,
-				msg(c, "settings.servers.fieldName", nil), msg(c, "settings.servers.nameExample", nil))
-			addRow("add-endpoint", &d.addServer.endpoint,
-				msg(c, "settings.servers.fieldEndpoint", nil), msg(c, "settings.servers.endpointExample", nil))
-			addRow("add-pin", &d.addServer.pin,
-				msg(c, "settings.servers.fieldPin", nil), msg(c, "settings.servers.pinExample", nil))
-			addRow("add-token", &d.addServer.token,
-				msg(c, "settings.servers.fieldToken", nil), msg(c, "settings.servers.tokenExample", nil))
-			if err != "" {
-				settingsError(c, err)
-			}
-			ui.Row(c).Gap(clientui.Space8).Children(func() {
-				if ui.PrimaryButton(c, msg(c, "settings.servers.addServer", nil)).
-					Disabled(!d.addServer.complete()).Clicked() {
-					d.submitAddServer()
-				}
-				if ui.Button(c, msg(c, "common.cancel", nil)).Clicked() {
-					d.mu.Lock()
-					d.addServerOpen = false
-					d.addServerErr = ""
-					d.mu.Unlock()
-				}
-				ui.Spacer(c)
-			})
-		})
-	})
-	if dismissed {
-		d.mu.Lock()
-		d.addServerOpen = false
-		d.addServerErr = ""
-		d.mu.Unlock()
-	}
-	panel.Width(480).Label(msg(c, "settings.servers.add", nil))
 }
 
 // pastePairDialog adds a server from a minted artemis://pair link: the

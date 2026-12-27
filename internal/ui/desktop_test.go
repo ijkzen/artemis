@@ -1571,10 +1571,9 @@ func TestShellStartAttachesTheRegistry(t *testing.T) {
 	}
 }
 
-// The Settings window's Servers page lists the registry and adds a server
-// through the form: the entry is durable and the token reaches the secret
-// store alone.
-func TestShellSettingsServersAddsAServer(t *testing.T) {
+// The Servers page's add menu offers paste-link pairing and SSH deployment,
+// never manual endpoint/pin/token entry.
+func TestShellSettingsServersAddMenuOffersPasteAndSSH(t *testing.T) {
 	h := newDesktopHarness(t)
 	tt := ui.NewTester(func(c *ui.Context) { h.d.settingsView(c) }, 840, 1200)
 	tt.Frame()
@@ -1585,66 +1584,46 @@ func TestShellSettingsServersAddsAServer(t *testing.T) {
 	awaitSettings(t, tt, func() bool {
 		return textsContain(tt.Texts(), "Connected clients")
 	}, "the servers page's client section")
-	if !tt.HasText("Saved servers") {
-		t.Fatalf("the Servers page never showed its saved servers: %q", tt.Texts())
-	}
-	// The add form is a dialog the card's plus opens.
+
 	if err := tt.Click("Add a server"); err != nil {
 		t.Fatalf("the add trigger is not clickable: %v", err)
 	}
 	tt.Frame()
-	if err := tt.Click("Enter manually"); err != nil {
-		t.Fatalf("the add menu's manual entry is not clickable: %v", err)
+	if tt.HasText("Enter manually") || tt.HasText("Certificate fingerprint") {
+		t.Fatalf("manual server entry still offered: %q", tt.Texts())
 	}
-	awaitSettings(t, tt, func() bool {
-		add, ok := tt.AccessByRole(ui.RoleButton, "Add server")
-		return ok && add.Disabled
-	}, "the add dialog's disabled save")
-	for _, field := range []struct{ label, value string }{
-		{"Name", "Remote box"},
-		{"Endpoint", "https://remote.example.com"},
-		{"Certificate fingerprint", "sha256:02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021"},
-		{"Device token", "dev_token_1"},
-	} {
-		// The row's label sits beside the field; the field itself takes the
-		// click through its role.
-		clickField(t, tt, field.label)
-		tt.Type(field.value)
+	if !tt.HasText("Paste a pairing link") || !tt.HasText("Add via SSH") {
+		t.Fatalf("add menu missing paste or SSH choices: %q", tt.Texts())
+	}
+	if err := tt.Click("Add via SSH"); err != nil {
+		t.Fatalf("the SSH add menu item is not clickable: %v", err)
 	}
 	tt.Frame()
-	if add, ok := tt.AccessByRole(ui.RoleButton, "Add server"); !ok || add.Disabled {
-		t.Fatalf("the completed form's Add is still disabled: %+v (found %v)", add, ok)
+	if !tt.HasText("Connect over SSH") || !tt.HasText("SSH port") {
+		t.Fatalf("SSH dialog did not open: %q", tt.Texts())
 	}
-	if err := tt.Click("Add server"); err != nil {
-		t.Fatalf("the completed form's Add is not clickable: %v", err)
+	if tt.HasText("Certificate fingerprint") || tt.HasText("Device token") {
+		t.Fatalf("SSH dialog exposed manual fingerprint/token fields: %q", tt.Texts())
 	}
-	// Wait for the worker to record its outcome and for the view to consume
-	// it: the success flag clears the form on the next build, so a completed
-	// add is an empty form plus the registry entry. Waiting for the flag
-	// itself raced the view, which consumes it.
-	deadline := time.Now().Add(20 * time.Second)
-	for {
-		tt.Frame()
-		h.d.mu.Lock()
-		err := h.d.addServerErr
-		cleared := h.d.addServer.name == "" && h.d.addServer.token == ""
-		h.d.mu.Unlock()
-		if err != "" {
-			t.Fatalf("the add failed: %s", err)
-		}
-		if cleared && len(readRegistryMaybe(t, h.d.cfg.RegistryPath)) == 1 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the form never added the server")
-		}
-		time.Sleep(5 * time.Millisecond)
+	// Closing the modal leaves nothing running or stored.
+	if err := tt.Click("Cancel"); err != nil {
+		t.Fatalf("close SSH dialog: %v", err)
 	}
-	if entries := readRegistryMaybe(t, h.d.cfg.RegistryPath); len(entries) != 1 {
-		t.Fatalf("registry = %+v, want the one added server", entries)
+	tt.Frame()
+
+	if err := tt.Click("Add a server"); err != nil {
+		t.Fatalf("reopen add menu: %v", err)
 	}
-	if token, ok := h.secrets.Get("sha256:02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021"); !ok || token != "dev_token_1" {
-		t.Errorf("secret store = %q/%v, want the device token", token, ok)
+	tt.Frame()
+	if err := tt.Click("Paste a pairing link"); err != nil {
+		t.Fatalf("the paste add menu item is not clickable: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("Pair from a link") {
+		t.Fatalf("paste pairing dialog did not open: %q", tt.Texts())
+	}
+	if len(readRegistryMaybe(t, h.d.cfg.RegistryPath)) != 0 {
+		t.Fatal("opening add dialogs must not add registry entries")
 	}
 }
 

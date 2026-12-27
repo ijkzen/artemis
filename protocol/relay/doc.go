@@ -4,7 +4,9 @@
 // carries three WebSocket paths over TLS 1.3 with subprotocol
 // artemis-relay.v1: /v1/server is the server's JSON control connection,
 // /v1/tunnel is the server's smux v2 data tunnel, and /v1/connect is one raw
-// WebSocket per client TCP connection. Every /v1 request carries
+// WebSocket per client TCP connection. /v1/enroll is the only non-WebSocket
+// /v1 route: a plain POST authenticated by an enrollment key that adds a
+// dynamic server identity to the relay. Every /v1 request carries
 // X-Artemis-Relay-Version with the major; a mismatch is refused with 426.
 //
 // The control messages are hello (authoritative grant set), hello_ok

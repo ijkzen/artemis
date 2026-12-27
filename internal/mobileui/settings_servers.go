@@ -82,23 +82,6 @@ func (f *mobileRelayForm) ready(configured bool) bool {
 		(configured || strings.TrimSpace(f.token) != "")
 }
 
-// mobileAddServerForm is the manual add's draft. Memory-only: the token
-// reaches only the secret store, through AddServer.
-type mobileAddServerForm struct {
-	name     string
-	endpoint string
-	pin      string
-	token    string
-}
-
-// complete reports whether the form has everything AddServer asks for.
-func (f *mobileAddServerForm) complete() bool {
-	return strings.TrimSpace(f.name) != "" &&
-		strings.TrimSpace(f.endpoint) != "" &&
-		strings.TrimSpace(f.pin) != "" &&
-		strings.TrimSpace(f.token) != ""
-}
-
 // serverDeviceRow is one paired device for the clients card.
 type serverDeviceRow struct {
 	id         clientcore.ID
@@ -271,36 +254,6 @@ func (m *Mobile) RemoveServer(serverID string) {
 			log.Printf("mobileui: remove the server %s: %v / %v / %v", shortID(serverID), removeErr, secretErr, ticketErr)
 		}
 		m.onMain(func() { m.queueSessionsNav("finish-remove-server", serverID) })
-	}()
-}
-
-// submitAddServer adds the add sheet's server off the UI thread. The
-// worker records its outcome under mu; the view applies it on the next
-// build.
-func (m *Mobile) submitAddServer() {
-	m.mu.Lock()
-	form := m.addServer
-	m.addServerDone = false
-	m.addServerErr = ""
-	m.mu.Unlock()
-	go func() {
-		spec := mobileAddSpec{
-			Name:     strings.TrimSpace(form.name),
-			Endpoint: strings.TrimSpace(form.endpoint),
-			Pin:      strings.TrimSpace(form.pin),
-			Token:    strings.TrimSpace(form.token),
-		}
-		_, err := m.AddServer(spec)
-		m.mu.Lock()
-		if err != nil {
-			m.addServerErr = err.Error()
-			m.mu.Unlock()
-			m.onMain(func() {})
-			return
-		}
-		m.addServerDone = true
-		m.mu.Unlock()
-		m.onMain(func() {})
 	}()
 }
 

@@ -351,14 +351,10 @@ func (a *daemonAPI) devicesList(t *testing.T) []struct {
 	return list.Items
 }
 
-// TestServersManualAddRenameRemove protects the manual add: the save stays
-// disabled while the draft is incomplete, a malformed fingerprint fails
-// inside the dialog before anything stores, a canonical but wrong one
-// stores and shows Needs attention once the TLS dial refuses it — the
-// attach's failure is a connection state, not a dialog error — and the
-// real one connects. The tile renames and removes through its menu; each
-// removal revokes this client's device on the server.
-func TestServersManualAddRenameRemove(t *testing.T) {
+// The Servers add menu has no manual entry: it offers paste-link pairing and
+// SSH deployment. Pairing by pasted link connects, renames through the tile
+// menu, and removing a live paired server revokes this client's device.
+func TestServersAddMenuOmitsManualAndPasteRenameRemoveRevokes(t *testing.T) {
 	t.Parallel()
 
 	f := startApp(t, startOptions{
@@ -370,100 +366,65 @@ func TestServersManualAddRenameRemove(t *testing.T) {
 	openSettings(f)
 	gotoSettingsPage(f, "servers", "servers-add")
 
-	// The add menu opens the manual form.
-	f.pressMenuButton("servers-add", "Enter manually")
-	f.waitTree(5*time.Second, "the add dialog", func(s *treeSnapshot) bool {
-		return s.byKey("servers-add-panel") != nil
-	})
-
-	// An incomplete draft cannot leave: the save stays disabled.
-	f.waitTree(5*time.Second, "the save to stay disabled while empty", func(s *treeSnapshot) bool {
-		save := f.client.tree(f.winID).byLabel("Add server")
-		return save != nil && save.Disabled()
-	})
-
-	// The probe pin: a canonical fingerprint that is not the daemon's.
-	// The all-zero value would trip the zero-pin refusal instead, so the
-	// probe pin is ones.
-	wrongKey := "server-tile-sha256:" + strings.Repeat("1", 64)
-
-	// A malformed fingerprint is refused before anything stores: the
-	// dialog keeps the draft and shows the error.
-	f.typeInto("add-name", "Peer Server")
-	f.typeInto("add-endpoint", peer.endpoint)
-	f.typeInto("add-pin", "not-a-fingerprint")
-	f.typeInto("add-token", peer.api.token)
-	pressLabelWhenEnabled(f, "Add server")
-	f.waitTree(5*time.Second, "the malformed pin to fail inside the dialog", func(s *treeSnapshot) bool {
-		for _, n := range f.client.tree(f.winID).subtreeOf("servers-add-panel") {
-			if n.Role == "alert" {
-				return true
-			}
+	f.press("servers-add")
+	f.settle()
+	s := f.client.tree(f.winID)
+	trigger := s.byKey("servers-add")
+	if trigger == nil {
+		t.Fatalf("servers-add trigger missing: %s", s.summarize(80))
+	}
+	sawManual, sawPaste, sawSSH := false, false, false
+	for _, n := range s.Nodes {
+		if !strings.HasPrefix(n.Role, "menuItem") {
+			continue
 		}
-		return false
-	})
-	if f.client.tree(f.winID).byKey(wrongKey) != nil {
-		t.Error("the malformed add stored an entry")
+		switch n.Label {
+		case "Enter manually":
+			sawManual = true
+		case "Paste a pairing link":
+			sawPaste = true
+		case "Add via SSH":
+			sawSSH = true
+		}
 	}
-
-	// A canonical but wrong fingerprint stores and attaches; the pinned
-	// TLS dial refuses it and the switcher's state line reads Needs
-	// attention.
-	f.typeInto("add-pin", "sha256:"+strings.Repeat("1", 64))
-	pressLabelWhenEnabled(f, "Add server")
-	f.waitTree(5*time.Second, "the add dialog to close", func(s *treeSnapshot) bool {
-		return f.client.tree(f.winID).byKey("servers-add-panel") == nil
-	})
-	f.waitTree(10*time.Second, "the wrong-pin tile", func(s *treeSnapshot) bool {
-		return f.client.tree(f.winID).byKey(wrongKey) != nil
-	})
-	if state := f.serverSwitcherState("Peer Server", 15*time.Second); state != "Needs attention" {
-		t.Errorf("the wrong pin's state = %q, want Needs attention", state)
+	if sawManual || !sawPaste || !sawSSH {
+		t.Fatalf("add menu items: manual=%v paste=%v ssh=%v\n%s", sawManual, sawPaste, sawSSH, s.summarize(80))
 	}
-
-	// The removal drops the wrong entry. The connection never went live,
-	// so the removal cannot reach the server to revoke its device — the
-	// local entry still goes, and the enrolled device stays.
-	openSettings(f)
-	gotoSettingsPage(f, "servers", "servers-add")
-	f.tileMenuChoose(wrongKey, "Delete")
-	f.waitTree(5*time.Second, "the removal dialog", func(s *treeSnapshot) bool {
-		return s.byKey("servers-remove-panel") != nil
+	f.chooseMenuNearAt(trigger.Bounds.X+trigger.Bounds.Width/2, trigger.Bounds.Y+trigger.Bounds.Height/2, "Paste a pairing link")
+	f.waitTree(5*time.Second, "the paste dialog", func(s *treeSnapshot) bool {
+		return s.byKey("servers-paste-panel") != nil
 	})
-	f.pressInDialog("servers-remove-panel", "Delete")
-	f.waitTree(10*time.Second, "the wrong-pin tile to vanish", func(s *treeSnapshot) bool {
-		return f.client.tree(f.winID).byKey(wrongKey) == nil
-	})
-	if revoked := countRevoked(t, peer.api); revoked != 0 {
-		t.Errorf("the unreachable entry's removal revoked %d devices, want 0", revoked)
-	}
 
-	// The real fingerprint connects: a fresh claim replaces the token the
-	// removal burned.
 	link := mintPairLink(t, peer.api)
-	_, code, _ := pairLinkFields(t, link)
-	fresh := claimDevice(t, peer.endpoint, code, "Peer Server")
-	f.pressMenuButton("servers-add", "Enter manually")
-	f.waitTree(5*time.Second, "the add dialog to reopen", func(s *treeSnapshot) bool {
-		return s.byKey("servers-add-panel") != nil
+	f.typeInto("paste-link", link)
+	f.pressLabel("Connect")
+	f.waitTree(15*time.Second, "the probe to verify the server", func(s *treeSnapshot) bool {
+		return s.byKey("pair-confirm-panel") != nil && s.hasText("Server: ")
 	})
-	f.typeInto("add-name", "Peer Server")
-	f.typeInto("add-endpoint", peer.endpoint)
-	f.typeInto("add-pin", peer.fingerprint)
-	f.typeInto("add-token", fresh.token)
-	pressLabelWhenEnabled(f, "Add server")
-	f.waitTree(5*time.Second, "the add dialog to close again", func(s *treeSnapshot) bool {
-		return f.client.tree(f.winID).byKey("servers-add-panel") == nil
+	pair := f.waitTree(5*time.Second, "the Pair button to arm", func(s *treeSnapshot) bool {
+		button := s.byRole("button", "Pair")
+		return button != nil && !button.Disabled()
+	}).byRole("button", "Pair")
+	f.pressNode(pair)
+	f.waitTree(20*time.Second, "the claim to land", func(s *treeSnapshot) bool {
+		return s.hasText("Paired. The server is in your registry.")
 	})
+	if closeBtn := f.client.tree(f.winID).byRole("button", "Close"); closeBtn != nil {
+		f.pressNode(closeBtn)
+	}
+	f.waitTree(5*time.Second, "the pairing dialog to close", func(s *treeSnapshot) bool {
+		return s.byKey("pair-confirm-panel") == nil
+	})
+
 	tileKey := "server-tile-" + peer.fingerprint
-	f.waitTree(10*time.Second, "the peer tile", func(s *treeSnapshot) bool {
+	f.waitTree(15*time.Second, "the paired tile", func(s *treeSnapshot) bool {
 		return f.client.tree(f.winID).byKey(tileKey) != nil
 	})
-	if state := f.serverSwitcherState("Peer Server", 20*time.Second); state != "Connected" {
-		t.Errorf("the real pin's state = %q, want Connected", state)
+	name := f.client.tree(f.winID).byKey(tileKey).Label
+	if state := f.serverSwitcherState(name, 20*time.Second); state != "Connected" {
+		t.Errorf("the paired server's state = %q, want Connected", state)
 	}
 
-	// Rename through the tile's menu.
 	openSettings(f)
 	gotoSettingsPage(f, "servers", "servers-add")
 	f.tileMenuChoose(tileKey, "Rename")
@@ -477,22 +438,16 @@ func TestServersManualAddRenameRemove(t *testing.T) {
 		return tile != nil && tile.Label == "Renamed Peer"
 	})
 
-	// Remove through the tile's menu and its confirmation.
 	f.tileMenuChoose(tileKey, "Delete")
-	f.waitTree(5*time.Second, "the removal dialog again", func(s *treeSnapshot) bool {
+	f.waitTree(5*time.Second, "the removal dialog", func(s *treeSnapshot) bool {
 		return s.byKey("servers-remove-panel") != nil
 	})
 	f.pressInDialog("servers-remove-panel", "Delete")
 	f.waitTree(10*time.Second, "the tile to vanish", func(s *treeSnapshot) bool {
 		return f.client.tree(f.winID).byKey(tileKey) == nil
 	})
-
-	// The manual entry carries no device identity — the wire has no
-	// self-disclosure — so even this live removal cannot revoke: the
-	// device stays enrolled on the server. The paired flow's removal
-	// (TestServersPasteInviteAndPairing) is where the promise holds.
-	if revoked := countRevoked(t, peer.api); revoked != 0 {
-		t.Errorf("the manual entry's removal revoked %d devices, want 0", revoked)
+	if revoked := countRevoked(t, peer.api); revoked != 1 {
+		t.Errorf("removing the live paired server revoked %d devices, want 1", revoked)
 	}
 }
 

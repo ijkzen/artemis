@@ -18,3 +18,6 @@ services:
       - no-new-privileges:true
     volumes:
       - ./artemis-relay.jsonc:/etc/artemis-relay/artemis-relay.jsonc:ro
+      # Persistent enrollment state (bearer key + dynamic enrollment store)
+      # lives outside the compose release dir so redeploys never erase it.
+      - /var/lib/artemis-relay:/var/lib/artemis-relay:rw

@@ -26,11 +26,18 @@ type ServeOptions struct {
 	Stderr io.Writer
 }
 
-// Check loads and validates one config file. It is the --check gate: it
+// Check loads and validates one config file, including its enrollment key
+// and store files when enrollment is configured. It is the --check gate: it
 // prints nothing and reports the first problem.
 func Check(path string) error {
-	_, err := Load(path)
-	return err
+	cfg, err := Load(path)
+	if err != nil {
+		return err
+	}
+	if _, err := loadEnrollmentRuntime(cfg); err != nil {
+		return fmt.Errorf("config: %s: %w", path, err)
+	}
+	return nil
 }
 
 // Serve runs the relay until ctx ends: it loads the config, serves the three

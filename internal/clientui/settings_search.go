@@ -26,7 +26,7 @@ var SettingsSearchIndex = []SettingsSearchItem{
 	{Key: "general.notifications", Category: "general", LabelKey: "settings.notifications.enable",
 		Keywords: []string{"notify", "tray", "notifications", "通知", "提醒"}},
 	{Key: "servers.add", Category: "servers", LabelKey: "settings.servers.add", Section: true,
-		Keywords: []string{"add", "pair", "direct", "relay", "添加", "服务器", "配对"}},
+		Keywords: []string{"add", "pair", "ssh", "remote", "relay", "添加", "服务器", "远程", "配对"}},
 	{Key: "servers.devices", Category: "servers", LabelKey: "settings.servers.clients", Section: true,
 		Keywords: []string{"device", "paired", "invite", "设备", "邀请"}},
 	{Key: "workspaces.add", Category: "workspaces", LabelKey: "settings.workspaces.add", Section: true,

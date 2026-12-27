@@ -47,16 +47,6 @@ func settingsPage(category string) int {
 	return 0
 }
 
-// addServerForm is the Servers page's add form. Memory-only: nothing about
-// it is ever persisted; the token reaches only the secret store, through
-// AddServer.
-type addServerForm struct {
-	name     string
-	endpoint string
-	pin      string
-	token    string
-}
-
 // relayTokenMask stands in for the write-only token in the read-only form.
 const relayTokenMask = "••••••••"
 
@@ -77,53 +67,6 @@ func (f *relayForm) ready(configured bool) bool {
 		(configured || strings.TrimSpace(f.token) != "")
 }
 
-// complete reports whether the form has everything AddServer asks for.
-func (f *addServerForm) complete() bool {
-	return strings.TrimSpace(f.name) != "" &&
-		strings.TrimSpace(f.endpoint) != "" &&
-		strings.TrimSpace(f.pin) != "" &&
-		strings.TrimSpace(f.token) != ""
-}
-
-// submitAddServer adds the form's server: the registry entry, the token in
-// the secret store, the attach, and the rail's activation. A failure shows
-// in the form; the fields stay.
-//
-// The worker never touches the form: its fields are bound to the text inputs
-// by pointer and owned by the UI thread. It records the outcome under mu and
-// asks for a repaint; serversSettings applies it on the next build.
-func (d *Desktop) submitAddServer() {
-	d.mu.Lock()
-	form := d.addServer
-	d.addServerDone = false
-	d.addServerErr = ""
-	d.mu.Unlock()
-	spec := AddServerSpec{
-		Name:     strings.TrimSpace(form.name),
-		Endpoint: strings.TrimSpace(form.endpoint),
-		Pin:      strings.TrimSpace(form.pin),
-		Token:    strings.TrimSpace(form.token),
-	}
-	go func() {
-		serverID, err := d.AddServer(spec)
-		d.mu.Lock()
-		if err != nil {
-			d.addServerErr = err.Error()
-		} else {
-			d.addServerDone = true
-		}
-		d.mu.Unlock()
-		if err != nil {
-			// The attach that failed leaves the core silent, so ask for the
-			// repaint that renders the notice; the success path's attach
-			// bumped the revision already.
-			d.onMain(func() {})
-			return
-		}
-		d.onMain(func() { d.selectServer(serverID) })
-	}()
-}
-
 // openSettings shows the Settings page in the main window. In-build callers
 // flip the flag and the click's repaint carries it; the menu's and tray's
 // off-thread callers pair it with onMain, as the view toggles do.
@@ -137,6 +80,7 @@ func (d *Desktop) openSettings() {
 // page's own back row calls it during a build, so it only flips the flag:
 // the click's repaint carries it.
 func (d *Desktop) closeSettings() {
+	d.cancelSSHTaskAndClose()
 	d.mu.Lock()
 	d.settingsOpen = false
 	d.mu.Unlock()
@@ -294,6 +238,9 @@ func (d *Desktop) settingsPage(c *ui.Context) {
 		d.commandsDialogs(c)
 		d.skillsDialogs(c)
 		d.mcpDialogs(c)
+		if d.sshOpen && d.settingsNav != settingsPage("servers") {
+			d.cancelSSHTaskAndClose()
+		}
 		if d.settingsNav == settingsPage("servers") {
 			d.serversDialogs(c)
 		}

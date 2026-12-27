@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -45,6 +46,27 @@ type serverEntryRaw struct {
 type MetricsConfig struct {
 	Listen string `json:"listen"`
 }
+
+// EnrollmentConfig enables controlled server self-enrollment: the bearer key
+// file servers must present, the JSON store of dynamically enrolled servers,
+// and the cap on dynamic entries. It is absent when enrollment is disabled.
+type EnrollmentConfig struct {
+	TokenFile  string `json:"token_file"`
+	StoreFile  string `json:"store_file"`
+	MaxServers int    `json:"max_servers"`
+}
+
+// rawEnrollment is the config file's enrollment object before defaults and
+// validation.
+type rawEnrollment struct {
+	TokenFile  string `json:"token_file"`
+	StoreFile  string `json:"store_file"`
+	MaxServers int    `json:"max_servers"`
+}
+
+// defaultEnrollmentMaxServers is the dynamic enrollment cap when
+// max_servers is zero or omitted.
+const defaultEnrollmentMaxServers = 256
 
 // LogConfig selects the level and format of the relay's structured log.
 type LogConfig struct {
@@ -105,6 +127,10 @@ type Config struct {
 	// client IP. The default is loopback only.
 	TrustedProxies []string
 
+	// Enrollment enables POST /v1/enroll when non-nil. It is nil when the
+	// config omits the enrollment object.
+	Enrollment *EnrollmentConfig
+
 	Limits  Limits
 	Metrics MetricsConfig
 	Log     LogConfig
@@ -141,6 +167,7 @@ func Parse(data []byte) (*Config, error) {
 		TLS            *TLSConfig       `json:"tls"`
 		Servers        []serverEntryRaw `json:"servers"`
 		TrustedProxies []string         `json:"trusted_proxies"`
+		Enrollment     *rawEnrollment   `json:"enrollment"`
 		Limits         map[string]any   `json:"limits"`
 		Metrics        *MetricsConfig   `json:"metrics"`
 		Log            *LogConfig       `json:"log"`
@@ -171,10 +198,46 @@ func Parse(data []byte) (*Config, error) {
 	}
 	cfg.Limits = limits
 
+	if raw.Enrollment != nil {
+		enrollment := &EnrollmentConfig{
+			TokenFile:  raw.Enrollment.TokenFile,
+			StoreFile:  raw.Enrollment.StoreFile,
+			MaxServers: raw.Enrollment.MaxServers,
+		}
+		if err := validateEnrollmentConfig(enrollment); err != nil {
+			return nil, err
+		}
+		cfg.Enrollment = enrollment
+	}
+
 	if err := validateStructure(cfg, raw.Servers); err != nil {
 		return nil, err
 	}
 	return cfg, nil
+}
+
+// validateEnrollmentConfig checks the structural enrollment fields and fills
+// the default dynamic server cap. It performs no filesystem access: Load and
+// Parse stay pure so structural tests may use container paths.
+func validateEnrollmentConfig(enrollment *EnrollmentConfig) error {
+	for _, field := range []struct {
+		name  string
+		value string
+	}{
+		{"token_file", enrollment.TokenFile},
+		{"store_file", enrollment.StoreFile},
+	} {
+		if field.value == "" || !filepath.IsAbs(field.value) || filepath.Clean(field.value) != field.value {
+			return fmt.Errorf("enrollment: %s must be a clean absolute path", field.name)
+		}
+	}
+	if enrollment.MaxServers < 0 {
+		return fmt.Errorf("enrollment: max_servers must not be negative")
+	}
+	if enrollment.MaxServers == 0 {
+		enrollment.MaxServers = defaultEnrollmentMaxServers
+	}
+	return nil
 }
 
 // validateStructure checks the raw entries and fills the typed server list.
@@ -233,11 +296,17 @@ func parseTokenHash(raw string) ([32]byte, error) {
 	var hash [32]byte
 	encoded, ok := strings.CutPrefix(raw, "sha256:")
 	if !ok || len(encoded) != 64 {
-		return hash, fmt.Errorf("must be sha256: plus 64 hex characters")
+		return hash, fmt.Errorf("must be sha256: plus 64 lowercase hex characters")
+	}
+	for i := 0; i < len(encoded); i++ {
+		c := encoded[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return hash, fmt.Errorf("must be sha256: plus 64 lowercase hex characters")
+		}
 	}
 	decoded, err := hex.DecodeString(encoded)
 	if err != nil {
-		return hash, fmt.Errorf("must be sha256: plus 64 hex characters")
+		return hash, fmt.Errorf("must be sha256: plus 64 lowercase hex characters")
 	}
 	copy(hash[:], decoded)
 	return hash, nil

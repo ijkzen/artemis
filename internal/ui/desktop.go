@@ -429,14 +429,24 @@ type Desktop struct {
 	// controller.
 	automationsOpen bool
 	automations     *clientui.AutomationsController
-	addServer       addServerForm
-	addServerDone   bool
-	addServerErr    string
-	// The Servers page's dialogs and drafts, all UI-thread owned: the add
-	// modal, the paste-link draft, the invite dialog, the rename target,
-	// and the two removal confirmations. Workers record their outcomes
-	// under mu; the modals render at the settings page's root.
-	addServerOpen       bool
+	// SSH bootstrap dialog: form bindings are UI-thread owned; task state
+	// lives in the clientcore task and workers repaint via onMain.
+	sshOpen             bool
+	sshForm             clientui.SSHFormDraft
+	sshFormErr          error
+	sshRunErr           error
+	sshTask             clientui.SSHTaskRunner
+	sshSeq              uint64
+	sshKeySeq           uint64
+	sshKeyBusy          bool
+	sshKnownHosts       *clientcore.SSHKnownHosts
+	sshRelayURL         string
+	sshRelayKey         string
+	sshRelayFor         string
+	sshKeyboardID       uint64
+	sshKeyboardVals     []string
+	sshTaskFactory      func(clientcore.SSHTaskOptions, clientcore.SSHConnectSpec) (clientui.SSHTaskRunner, error)
+	sshOpenFile         func(mygo.OpenDialogOptions) ([]string, error)
 	pastePairOpen       bool
 	pastePairLink       string
 	pastePairErr        string
@@ -768,6 +778,11 @@ func NewDesktop(cfg DesktopConfig) (*Desktop, error) {
 		return nil, err
 	}
 	d.registry = registry
+	sshKnownHosts, khErr := clientcore.OpenSSHKnownHosts(clientcore.SSHKnownHostsPathForRegistry(registry))
+	if khErr != nil {
+		return nil, khErr
+	}
+	d.sshKnownHosts = sshKnownHosts
 	saveState, err := clientcore.OpenSaveState(d.cfg.SaveStatePath)
 	if err != nil {
 		return nil, err

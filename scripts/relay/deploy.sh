@@ -242,11 +242,28 @@ if [ "$LOCAL_ONLY" -eq 0 ]; then
 		CGO_ENABLED=0 GOOS=linux GOARCH="$GOARCH" go build -trimpath \
 			-ldflags "-s -w -X github.com/ijkzen/artemis/internal/version.Version=${RELAY_VERSION}" \
 			-o "$WORK_DIR/stage/artemis-relay" ./cmd/artemis-relay
-		GODEBUG=goindex=0 CGO_ENABLED=0 go build -trimpath \
-			-o "$WORK_DIR/bin/artemis-relay-host" ./cmd/artemis-relay
 	)
 
 	cp "$SCRIPT_DIR/Dockerfile" "$SCRIPT_DIR/compose.yaml" "$SCRIPT_DIR/caddy_configure.py" "$WORK_DIR/stage/"
+
+	# Fetch the current remote config before anything replaces it, so static
+	# servers enrolled on the relay survive redeploys. Stdout goes straight to
+	# a 0600 file inside WORK_DIR; contents are never printed. Missing file or
+	# SSH failure is tolerated as a fresh server list.
+	REMOTE_CONFIG="$REMOTE_DIR/artemis-relay.jsonc"
+	REMOTE_CURRENT="$WORK_DIR/remote_current.jsonc"
+	rm -f "$REMOTE_CURRENT"
+	if ssh -o BatchMode=yes "$SSH_HOST" "test -f '$REMOTE_CONFIG' && cat -- '$REMOTE_CONFIG'" >"$REMOTE_CURRENT" 2>/dev/null; then
+		chmod 600 "$REMOTE_CURRENT"
+		log "Fetched existing remote relay config for static server merge"
+	else
+		rm -f "$REMOTE_CURRENT"
+		log "No readable existing remote relay config at $SSH_HOST:$REMOTE_CONFIG; staging fresh server list"
+	fi
+	python3 "$SCRIPT_DIR/merge_servers.py" \
+		--local "$WORK_DIR/relay_servers.json" \
+		--remote "$REMOTE_CURRENT" \
+		--out "$WORK_DIR/relay_servers.json"
 
 	python3 - "$WORK_DIR" "$WORK_DIR/stage/artemis-relay.jsonc" "$PUBLIC_URL" "$LISTEN_PORT" "$METRICS_PORT" <<'PY'
 import json
@@ -259,6 +276,11 @@ doc = {
     "listen": f"127.0.0.1:{listen_port}",
     "public_url": public_url,
     "servers": servers,
+    "enrollment": {
+        "token_file": "/var/lib/artemis-relay/enrollment.key",
+        "store_file": "/var/lib/artemis-relay/enrollments.json",
+        "max_servers": 256,
+    },
     "trusted_proxies": ["127.0.0.1/32", "::1/128"],
     "limits": {"connects_per_minute": 600, "connect_burst": 60},
     "metrics": {"listen": f"127.0.0.1:{metrics_port}"},
@@ -269,9 +291,6 @@ with open(out_path, "w") as fh:
     fh.write("\n")
 PY
 	chmod 600 "$WORK_DIR/stage/artemis-relay.jsonc"
-
-	log "Validating artemis-relay.jsonc locally with --check"
-	"$WORK_DIR/bin/artemis-relay-host" --config "$WORK_DIR/stage/artemis-relay.jsonc" --check
 
 	log "Uploading staged build to $SSH_HOST"
 	REMOTE_UPLOAD="/tmp/artemis-relay-upload.$$"
@@ -292,42 +311,91 @@ docker compose version >/dev/null 2>&1 || { echo "remote docker compose plugin m
 CADDYFILE="/etc/caddy/Caddyfile"
 [ -f "$CADDYFILE" ] || { echo "missing $CADDYFILE" >&2; exit 1; }
 
-# Stop and remove old containers before touching images or directories.
-docker rm -f artemis-hub artemis-relay >/dev/null 2>&1 || true
-for proj in artemis-hub artemis-relay; do
-	ids="$(docker ps -aq --filter "label=com.docker.compose.project=$proj")"
-	if [ -n "$ids" ]; then
-		# shellcheck disable=SC2086
-		docker rm -f $ids >/dev/null 2>&1 || true
-	fi
+# Persistent enrollment state lives outside REMOTE_DIR so redeploys never wipe
+# it: mint the bearer key only when absent and initialize the dynamic store
+# only when absent, preserving existing contents while re-owning both files to
+# the container's UID 10001 with 0600 permissions.
+ENROLL_DIR="/var/lib/artemis-relay"
+mkdir -p "$ENROLL_DIR"
+chmod 0700 "$ENROLL_DIR"
+python3 - "$ENROLL_DIR" <<'PY'
+import json
+import os
+import secrets
+import sys
+
+base = sys.argv[1]
+key_path = os.path.join(base, "enrollment.key")
+store_path = os.path.join(base, "enrollments.json")
+
+def create_exclusive(path, payload):
+	try:
+		fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+	except FileExistsError:
+		return
+	with os.fdopen(fd, "w", encoding="utf-8") as fh:
+		fh.write(payload)
+
+create_exclusive(key_path, secrets.token_urlsafe(32))
+create_exclusive(store_path, json.dumps({"version": 1, "servers": []}, indent=2) + "\n")
+for path in (key_path, store_path):
+	os.chown(path, 10001, 10001)
+	os.chmod(path, 0o600)
+PY
+chown 10001:10001 "$ENROLL_DIR"
+chmod 0700 "$ENROLL_DIR"
+
+# Stage the new release beside REMOTE_DIR so the running container's config
+# bind mount is untouched until the new build and --check both succeed.
+NEXT_DIR="${REMOTE_DIR}.next"
+PREV_DIR="${REMOTE_DIR}.prev"
+rm -rf "$NEXT_DIR"
+mkdir -p "$NEXT_DIR"
+chmod 0755 "$NEXT_DIR"
+for f in Dockerfile compose.yaml caddy_configure.py artemis-relay artemis-relay.jsonc; do
+	cp "$UPLOAD_DIR/$f" "$NEXT_DIR/$f"
 done
-
-# Remove named tags of legacy relay/hub images so the new build never inherits them.
-# Leave untagged images belonging to unrelated projects alone (no global prune).
-old_imgs="$(docker images --format '{{.Repository}}:{{.Tag}}' | grep -E '^(artemis-hub|artemis-relay):' || true)"
-if [ -n "$old_imgs" ]; then
-	# shellcheck disable=SC2086
-	docker image rm -f $old_imgs >/dev/null 2>&1 || true
-fi
-
-if [ "$KEEP_LEGACY" -eq 0 ]; then
-	rm -rf /opt/artemis-hub
-fi
-
-# Fresh project directory; config file is bind-mounted read-only.
-rm -rf "$REMOTE_DIR"
-mkdir -p "$REMOTE_DIR"
-chmod 0755 "$REMOTE_DIR"
-	for f in Dockerfile compose.yaml caddy_configure.py artemis-relay artemis-relay.jsonc; do
-		cp "$UPLOAD_DIR/$f" "$REMOTE_DIR/$f"
-	done
-	chown root:root "$REMOTE_DIR/Dockerfile" "$REMOTE_DIR/compose.yaml" "$REMOTE_DIR/caddy_configure.py" "$REMOTE_DIR/artemis-relay"
-	chmod 0644 "$REMOTE_DIR/Dockerfile" "$REMOTE_DIR/compose.yaml" "$REMOTE_DIR/caddy_configure.py"
-	chmod 0755 "$REMOTE_DIR/artemis-relay"
+chown root:root "$NEXT_DIR/Dockerfile" "$NEXT_DIR/compose.yaml" "$NEXT_DIR/caddy_configure.py" "$NEXT_DIR/artemis-relay"
+chmod 0644 "$NEXT_DIR/Dockerfile" "$NEXT_DIR/compose.yaml" "$NEXT_DIR/caddy_configure.py"
+chmod 0755 "$NEXT_DIR/artemis-relay"
 # Container runs as UID 10001 (non-root); 0600 owned by 10001 keeps hashes off
 # group/other while letting the relay read its own config.
-chown 10001:10001 "$REMOTE_DIR/artemis-relay.jsonc"
-chmod 0600 "$REMOTE_DIR/artemis-relay.jsonc"
+chown 10001:10001 "$NEXT_DIR/artemis-relay.jsonc"
+chmod 0600 "$NEXT_DIR/artemis-relay.jsonc"
+
+OLD_RELAY_IMAGE_ID="$(docker image inspect -f '{{.Id}}' artemis-relay:local 2>/dev/null || true)"
+
+rm -rf "$PREV_DIR"
+if [ -d "$REMOTE_DIR" ]; then
+	mv "$REMOTE_DIR" "$PREV_DIR"
+fi
+mv "$NEXT_DIR" "$REMOTE_DIR"
+
+cd "$REMOTE_DIR"
+# Build and validate the new image/config before touching the running relay
+# container. The one-off --check sees the real UID and bind mounts
+# (/etc/artemis-relay/artemis-relay.jsonc ro, /var/lib/artemis-relay rw).
+docker compose build </dev/null
+# -T plus </dev/null: never let one-off containers touch stdin.
+docker compose run -T --rm --no-deps artemis-relay \
+	--config /etc/artemis-relay/artemis-relay.jsonc --check </dev/null
+
+# Only after build + --check succeed, remove legacy hub artifacts. Never prune
+# unrelated containers or images globally.
+if [ "$KEEP_LEGACY" -eq 0 ]; then
+	docker rm -f artemis-hub >/dev/null 2>&1 || true
+	hub_ids="$(docker ps -aq --filter 'label=com.docker.compose.project=artemis-hub' || true)"
+	if [ -n "$hub_ids" ]; then
+		# shellcheck disable=SC2086
+		docker rm -f $hub_ids >/dev/null 2>&1 || true
+	fi
+	old_hub_imgs="$(docker images --format '{{.Repository}}:{{.Tag}}' | grep -E '^artemis-hub:' || true)"
+	if [ -n "$old_hub_imgs" ]; then
+		# shellcheck disable=SC2086
+		docker image rm -f $old_hub_imgs >/dev/null 2>&1 || true
+	fi
+	rm -rf /opt/artemis-hub
+fi
 
 backup="${CADDYFILE}.bak-artemis-deploy-$(date -u +%Y%m%dT%H%M%SZ)"
 cp -p "$CADDYFILE" "$backup"
@@ -351,11 +419,7 @@ else
 	caddy reload --config "$CADDYFILE"
 fi
 
-cd "$REMOTE_DIR"
-docker compose build </dev/null
-# -T plus </dev/null: never let one-off containers touch stdin.
-docker compose run -T --rm --no-deps artemis-relay \
-	--config /etc/artemis-relay/artemis-relay.jsonc --check </dev/null
+# Recreate the relay container only after the new build/config validated.
 docker compose up -d --force-recreate </dev/null
 
 ready=0
@@ -374,6 +438,13 @@ if [ "$ready" -ne 1 ]; then
 fi
 echo "container healthy on loopback 127.0.0.1:$LISTEN_PORT (metrics 127.0.0.1:$METRICS_PORT)"
 docker compose ps </dev/null
+if [ -n "$OLD_RELAY_IMAGE_ID" ]; then
+	NEW_RELAY_IMAGE_ID="$(docker image inspect -f '{{.Id}}' artemis-relay:local 2>/dev/null || true)"
+	if [ -n "$NEW_RELAY_IMAGE_ID" ] && [ "$OLD_RELAY_IMAGE_ID" != "$NEW_RELAY_IMAGE_ID" ]; then
+		docker image rm "$OLD_RELAY_IMAGE_ID" >/dev/null 2>&1 || true
+	fi
+fi
+rm -rf "$PREV_DIR"
 REMOTE_EOF
 	chmod 0700 "$WORK_DIR/remote_deploy.sh"
 	ssh -o BatchMode=yes "$SSH_HOST" "rm -rf '$REMOTE_UPLOAD' '$REMOTE_SCRIPT' && mkdir -p -m 700 '$REMOTE_UPLOAD'"
@@ -414,6 +485,28 @@ with open(path) as fh:
 if status != "401" or body.get("code") != "relay_ticket_invalid":
     raise SystemExit(f"deploy.sh: /v1/connect fingerprint check failed: status={status} body={body}")
 print("public HTTPS /v1/connect fingerprint OK: 401 relay_ticket_invalid")
+PY
+
+	# Enrollment probe: unauthenticated POST /v1/enroll (no Origin, no bearer)
+	# must reach artemis-relay and return its 401 JSON error code, proving the
+	# enrollment handler is live behind Caddy rather than disabled or proxied
+	# to a fallback.
+	ENROLL_STATUS="$(curl -sS -m 10 -o "$WORK_DIR/enroll_probe.json" -w '%{http_code}' \
+		-X POST \
+		-H 'X-Artemis-Relay-Version: 1' \
+		-H 'Content-Type: application/json' \
+		--data-binary '{}' \
+		"$PUBLIC_HTTP_URL/v1/enroll")"
+	python3 - "$ENROLL_STATUS" "$WORK_DIR/enroll_probe.json" <<'PY'
+import json
+import sys
+
+status, path = sys.argv[1], sys.argv[2]
+with open(path) as fh:
+    body = json.load(fh)
+if status != "401" or body.get("code") != "relay_enrollment_unauthorized":
+    raise SystemExit(f"deploy.sh: /v1/enroll unauthorized check failed: status={status} body={body}")
+print("public HTTPS /v1/enroll unauthorized check OK: 401 relay_enrollment_unauthorized")
 PY
 fi
 

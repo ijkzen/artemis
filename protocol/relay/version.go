@@ -22,6 +22,10 @@ const (
 	PathTunnel = "/v1/tunnel"
 	// PathConnect is the client connect WebSocket path.
 	PathConnect = "/v1/connect"
+	// PathEnroll is the server self-enrollment path: the only non-WebSocket
+	// /v1 route. It authenticates with an enrollment key, not a WebSocket
+	// subprotocol.
+	PathEnroll = "/v1/enroll"
 
 	// PathHealthz is the unauthenticated liveness endpoint.
 	PathHealthz = "/healthz"

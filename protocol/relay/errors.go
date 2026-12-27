@@ -43,6 +43,16 @@ const (
 	// CodeVersionUnsupported reports a missing or different major relay
 	// protocol version.
 	CodeVersionUnsupported = "relay_version_unsupported"
+	// CodeEnrollDisabled reports an enrollment request on a relay with no
+	// enrollment key configured.
+	CodeEnrollDisabled = "relay_enrollment_disabled"
+	// CodeEnrollUnauthorized reports a missing or wrong enrollment key.
+	CodeEnrollUnauthorized = "relay_enrollment_unauthorized"
+	// CodeEnrollInvalid reports a malformed enrollment request object.
+	CodeEnrollInvalid = "relay_enroll_invalid"
+	// CodeEnrollConflict reports a relay ID already enrolled with a
+	// different token hash.
+	CodeEnrollConflict = "relay_already_enrolled"
 )
 
 // Envelope type families, shared with the server's Error shape.
@@ -51,6 +61,7 @@ const (
 	TypeAuthenticationRequired = "authentication_required"
 	TypeForbidden              = "forbidden"
 	TypeNotFound               = "not_found"
+	TypeConflict               = "conflict"
 	TypeUpgradeRequired        = "upgrade_required"
 	TypeTooManyRequests        = "too_many_requests"
 	TypeUnavailable            = "unavailable"
@@ -94,12 +105,16 @@ func NewError(status int, code, message string) *Error {
 // Unknown codes report 503: a client treats it as retryable.
 func StatusForCode(code string) int {
 	switch code {
-	case CodeTicketInvalid, CodeTicketExpired, CodeTicketUsed:
+	case CodeTicketInvalid, CodeTicketExpired, CodeTicketUsed, CodeEnrollUnauthorized:
 		return 401
-	case CodeGrantRevoked, CodeOriginRefused:
+	case CodeGrantRevoked, CodeOriginRefused, CodeEnrollDisabled:
 		return 403
 	case CodeUnknownServer:
 		return 404
+	case CodeEnrollConflict:
+		return 409
+	case CodeEnrollInvalid:
+		return 400
 	case CodeRateLimited:
 		return 429
 	case CodeVersionUnsupported:
@@ -121,6 +136,8 @@ func familyForStatus(status int) string {
 		return TypeForbidden
 	case 404:
 		return TypeNotFound
+	case 409:
+		return TypeConflict
 	case 426:
 		return TypeUpgradeRequired
 	case 429:
