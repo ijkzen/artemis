@@ -6,6 +6,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/ijkzen/artemis/internal/clientcore"
 	"github.com/ijkzen/artemis/internal/clientui"
 	"github.com/ijkzen/artemis/internal/clientui/icons"
 	"github.com/ijkzen/artemis/internal/version"
@@ -16,8 +17,8 @@ import (
 // returns. Nine categories in three groups: General, Servers, About &
 // Updates; Providers & Models, Agents, Commands, Skills, MCP; and Projects.
 // Agents and Commands edit the user's definition files; Skills is read-only.
-// The data pages fetch once per server or workspace and repaint when the
-// workers land.
+// The data pages fetch per server or workspace and silently refetch in place
+// when their domain feed stamps advance (ADR-0026).
 
 // settingsGroups is the Settings page's nav, three titled groups the way the
 // reference's settingsPageConfig stacks basics, agentCapabilities and
@@ -365,37 +366,38 @@ func (d *Desktop) refetchSettingsPage(nav int) {
 	switch settingsCategories[nav] {
 	case "servers":
 		d.mu.Lock()
-		d.devicesTried = nil
+		clientcore.ResetFetchGates(&d.devicesTried)
+		d.devicesErr = ""
 		d.mu.Unlock()
 	case "workspaces":
 		d.mu.Lock()
 		d.workspaceOverview = nil
-		d.workspaceOverviewTried = false
+		d.workspaceOverviewGate = d.workspaceOverviewGate.Reset()
 		d.workspaceErr = ""
 		d.workspaceNote = ""
 		d.mu.Unlock()
 	case "providers":
 		d.mu.Lock()
-		d.providersTried = nil
+		clientcore.ResetFetchGates(&d.providersTried)
 		d.mu.Unlock()
 	case "agents":
 		d.mu.Lock()
-		d.agentTried = nil
+		clientcore.ResetFetchGates(&d.agentTried)
 		d.agentErr = ""
 		d.mu.Unlock()
 	case "commands":
 		d.mu.Lock()
-		d.commandTried = nil
+		clientcore.ResetFetchGates(&d.commandTried)
 		d.commandErr = ""
 		d.mu.Unlock()
 	case "skills":
 		d.mu.Lock()
-		d.skillTried = nil
+		clientcore.ResetFetchGates(&d.skillTried)
 		d.skillErr = ""
 		d.mu.Unlock()
 	case "mcp":
 		d.mu.Lock()
-		d.mcpTried = nil
+		clientcore.ResetFetchGates(&d.mcpTried)
 		d.mu.Unlock()
 	}
 }

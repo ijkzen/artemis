@@ -218,7 +218,6 @@ func (m *Mobile) clientsCard(c *ui.Context) {
 	m.mu.Lock()
 	devices := m.serverDevices[serverID]
 	devicesErr := m.devicesErr
-	tried := m.devicesTried[serverID]
 	m.mu.Unlock()
 
 	ui.Column(c).Gap(8).FillWidth().Children(func() {
@@ -282,9 +281,8 @@ func (m *Mobile) clientsCard(c *ui.Context) {
 			})
 		}
 	})
-	if !tried {
-		m.refreshDevices(server)
-	}
+	// Gate-guarded inside refreshDevices: no-op when fresh or in flight.
+	m.refreshDevices(server)
 }
 
 // deviceClientLine renders the client facts a device reported: the kind

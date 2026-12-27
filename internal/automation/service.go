@@ -319,6 +319,7 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (*state.Automation
 			s.log.Warn("automation: freeze bound session title", "session", created.TargetSessionID, "error", err)
 		}
 	}
+	s.publishChanged()
 	return created, nil
 }
 
@@ -329,7 +330,7 @@ func (s *Service) List(ctx context.Context) ([]state.Automation, error) {
 		return nil, err
 	}
 	// Reconcile run outcomes so a task card's latest status is current.
-	_ = s.reconcile(ctx)
+	s.reconcile(ctx)
 	return list, nil
 }
 
@@ -454,7 +455,12 @@ func (s *Service) Update(ctx context.Context, id string, in UpdateInput) (*state
 	updated.DispatchAttempts = attempts
 	updated.RetryAt = retryAt
 	updated.LastError = lastError
-	return s.store.UpdateAutomation(ctx, &updated)
+	updatedTask, err := s.store.UpdateAutomation(ctx, &updated)
+	if err != nil {
+		return nil, err
+	}
+	s.publishChanged()
+	return updatedTask, nil
 }
 
 // SetEnabled pauses or resumes a task.
@@ -494,7 +500,12 @@ func (s *Service) setEnabledLocked(ctx context.Context, existing *state.Automati
 		updated.LifecycleStatus = state.AutomationPaused
 		updated.NextRunAt = nil
 	}
-	return s.store.UpdateAutomation(ctx, &updated)
+	updatedTask, err := s.store.UpdateAutomation(ctx, &updated)
+	if err != nil {
+		return nil, err
+	}
+	s.publishChanged()
+	return updatedTask, nil
 }
 
 // Pause pauses an active task, as CronPauseSelf does. A task that is missing
@@ -546,14 +557,23 @@ func (s *Service) Restart(ctx context.Context, id string) (*state.Automation, er
 		updated.LifecycleStatus = state.AutomationCompleted
 		updated.NextRunAt = nil
 	}
-	return s.store.UpdateAutomation(ctx, &updated)
+	updatedTask, err := s.store.UpdateAutomation(ctx, &updated)
+	if err != nil {
+		return nil, err
+	}
+	s.publishChanged()
+	return updatedTask, nil
 }
 
 // Delete removes one task and its run history.
 func (s *Service) Delete(ctx context.Context, id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.store.DeleteAutomation(ctx, id)
+	if err := s.store.DeleteAutomation(ctx, id); err != nil {
+		return err
+	}
+	s.publishChanged()
+	return nil
 }
 
 // RunNow dispatches an independent manual run. It never changes the task's
@@ -589,6 +609,7 @@ func (s *Service) RunNow(ctx context.Context, id string) (RunNowResult, error) {
 		stored.Outcome = ""
 		stored.Error = dispatchErr.Error()
 		_, _ = s.store.UpdateAutomationRun(ctx, stored)
+		s.publishChanged()
 		return RunNowResult{}, fmt.Errorf("%w: %v", ErrDispatchFailed, dispatchErr)
 	}
 	stored.SessionID = &sessionID
@@ -603,6 +624,7 @@ func (s *Service) RunNow(ctx context.Context, id string) (RunNowResult, error) {
 	update := *task
 	update.LastRunAt = &now
 	_, _ = s.store.UpdateAutomation(ctx, &update)
+	s.publishChanged()
 	return RunNowResult{Status: "queued", Run: stored}, nil
 }
 
@@ -612,8 +634,11 @@ func (s *Service) ListRuns(ctx context.Context, id string) ([]state.AutomationRu
 		return nil, err
 	}
 	s.mu.Lock()
-	_ = s.reconcileLocked(ctx)
+	changed, _ := s.reconcileLocked(ctx)
 	s.mu.Unlock()
+	if changed {
+		s.publishChanged()
+	}
 	return s.store.ListAutomationRuns(ctx, id)
 }
 
@@ -622,7 +647,11 @@ func (s *Service) DeleteRun(ctx context.Context, automationID, runID string) err
 	if _, err := s.store.GetAutomation(ctx, automationID); err != nil {
 		return err
 	}
-	return s.store.DeleteAutomationRun(ctx, automationID, runID)
+	if err := s.store.DeleteAutomationRun(ctx, automationID, runID); err != nil {
+		return err
+	}
+	s.publishChanged()
+	return nil
 }
 
 // Tick claims due tasks, dispatches them, and reconciles open runs.
@@ -635,25 +664,35 @@ func (s *Service) Tick(ctx context.Context) {
 	s.tickLocked(ctx)
 }
 
-func (s *Service) tickLocked(ctx context.Context) {
+func (s *Service) tickLocked(ctx context.Context) (changed bool) {
+	// Coalesce every write of one scheduler tick into a single invalidation
+	// event; an idle tick writes nothing and publishes nothing.
+	defer func() {
+		if changed {
+			s.publishChanged()
+		}
+	}()
 	now := s.now().UnixMilli()
-	_ = s.reconcileLocked(ctx)
+	reconciled, _ := s.reconcileLocked(ctx)
+	changed = reconciled
 	due, err := s.store.ListDueAutomations(ctx, now)
 	if err != nil {
 		s.log.Warn("automation: list due tasks", "error", err)
-		return
+		return changed
 	}
 	for i := range due {
 		if ctx.Err() != nil {
-			return
+			return changed
 		}
-		s.dispatchDueLocked(ctx, due[i], now)
+		dispatched := s.dispatchDueLocked(ctx, due[i], now)
+		changed = changed || dispatched
 	}
+	return changed
 }
 
-func (s *Service) dispatchDueLocked(ctx context.Context, task state.Automation, now int64) {
+func (s *Service) dispatchDueLocked(ctx context.Context, task state.Automation, now int64) (changed bool) {
 	if task.NextRunAt == nil {
-		return
+		return changed
 	}
 	scheduledAt := *task.NextRunAt
 	runID := protocol.AutomationRunID(task.ID, scheduledAt)
@@ -667,8 +706,9 @@ func (s *Service) dispatchDueLocked(ctx context.Context, task state.Automation, 
 	claimed, err := s.store.UpdateAutomation(ctx, &task)
 	if err != nil {
 		s.log.Warn("automation: claim task", "automation", task.ID, "error", err)
-		return
+		return false
 	}
+	changed = true
 
 	run, err := s.store.GetAutomationRun(ctx, runID)
 	if err != nil {
@@ -682,7 +722,7 @@ func (s *Service) dispatchDueLocked(ctx context.Context, task state.Automation, 
 		run, err = s.store.InsertAutomationRun(ctx, insert)
 		if err != nil {
 			s.log.Warn("automation: create run record", "automation", task.ID, "error", err)
-			return
+			return changed
 		}
 	} else {
 		run.DispatchStatus = state.AutomationDispatchClaimed
@@ -693,14 +733,14 @@ func (s *Service) dispatchDueLocked(ctx context.Context, task state.Automation, 
 		run, err = s.store.UpdateAutomationRun(ctx, run)
 		if err != nil {
 			s.log.Warn("automation: reclaim run record", "automation", task.ID, "error", err)
-			return
+			return changed
 		}
 	}
 
 	sessionID, dispatchErr := s.dispatch(ctx, *claimed, *run)
 	if dispatchErr != nil {
 		s.failScheduledLocked(ctx, claimed, run, dispatchErr, now)
-		return
+		return changed
 	}
 	run.SessionID = &sessionID
 	run.DispatchStatus = state.AutomationDispatchDispatched
@@ -734,15 +774,17 @@ func (s *Service) dispatchDueLocked(ctx context.Context, task state.Automation, 
 	if _, err := s.store.UpdateAutomation(ctx, &next); err != nil {
 		s.log.Warn("automation: advance schedule", "automation", task.ID, "error", err)
 	}
+	return changed
 }
 
-func (s *Service) failScheduledLocked(ctx context.Context, task *state.Automation, run *state.AutomationRun, dispatchErr error, now int64) {
+func (s *Service) failScheduledLocked(ctx context.Context, task *state.Automation, run *state.AutomationRun, dispatchErr error, now int64) bool {
 	run.DispatchStatus = state.AutomationDispatchFailedToDispatch
 	run.Outcome = ""
 	run.Error = dispatchErr.Error()
 	run.Attempts = task.DispatchAttempts
-	if _, err := s.store.UpdateAutomationRun(ctx, run); err != nil {
-		s.log.Warn("automation: record failed run", "automation", task.ID, "error", err)
+	_, runErr := s.store.UpdateAutomationRun(ctx, run)
+	if runErr != nil {
+		s.log.Warn("automation: record failed run", "automation", task.ID, "error", runErr)
 	}
 	task.LastError = dispatchErr.Error()
 	task.DispatchStatus = state.AutomationDispatchFailedToDispatch
@@ -755,9 +797,11 @@ func (s *Service) failScheduledLocked(ctx context.Context, task *state.Automatio
 		retry := now + int64(time.Duration(1<<uint(min(int(task.DispatchAttempts)-1, 5)))*5*time.Second/time.Millisecond)
 		task.RetryAt = &retry
 	}
-	if _, err := s.store.UpdateAutomation(ctx, task); err != nil {
-		s.log.Warn("automation: record dispatch failure", "automation", task.ID, "error", err)
+	_, taskErr := s.store.UpdateAutomation(ctx, task)
+	if taskErr != nil {
+		s.log.Warn("automation: record dispatch failure", "automation", task.ID, "error", taskErr)
 	}
+	return runErr == nil || taskErr == nil
 }
 
 func (s *Service) dispatch(ctx context.Context, task state.Automation, run state.AutomationRun) (string, error) {
@@ -769,17 +813,24 @@ func (s *Service) dispatch(ctx context.Context, task state.Automation, run state
 
 // reconcile updates the outcomes of runs whose session execution finished.
 // It is safe to call repeatedly; finished runs are not rewritten.
-func (s *Service) reconcile(ctx context.Context) error {
+func (s *Service) reconcile(ctx context.Context) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.reconcileLocked(ctx)
+	changed, _ := s.reconcileLocked(ctx)
+	s.mu.Unlock()
+	if changed {
+		s.publishChanged()
+	}
 }
 
-func (s *Service) reconcileLocked(ctx context.Context) error {
+// reconcileLocked updates the outcomes of runs whose session execution
+// finished. It reports whether it wrote any row so callers emit at most one
+// invalidation; finished runs are not rewritten.
+func (s *Service) reconcileLocked(ctx context.Context) (bool, error) {
 	open, err := s.store.ListOpenAutomationRuns(ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
+	changed := false
 	now := s.now().UnixMilli()
 	for i := range open {
 		run := open[i]
@@ -791,14 +842,20 @@ func (s *Service) reconcileLocked(ctx context.Context) error {
 				run.DispatchStatus = state.AutomationDispatchFailedToDispatch
 				run.Outcome = ""
 				run.Error = "dispatch interrupted"
-				_, _ = s.store.UpdateAutomationRun(ctx, &run)
+				if _, uerr := s.store.UpdateAutomationRun(ctx, &run); uerr == nil {
+					changed = true
+				}
 				if task, err := s.store.GetAutomation(ctx, run.AutomationID); err == nil &&
 					task.DispatchStatus == state.AutomationDispatchClaimed {
 					if run.Trigger == state.AutomationRunTriggerSchedule {
-						s.failScheduledLocked(ctx, task, &run, errors.New("dispatch interrupted"), now)
+						if s.failScheduledLocked(ctx, task, &run, errors.New("dispatch interrupted"), now) {
+							changed = true
+						}
 					} else {
 						task.DispatchStatus = state.AutomationDispatchIdle
-						_, _ = s.store.UpdateAutomation(ctx, task)
+						if _, uerr := s.store.UpdateAutomation(ctx, task); uerr == nil {
+							changed = true
+						}
 					}
 				}
 			}
@@ -808,7 +865,9 @@ func (s *Service) reconcileLocked(ctx context.Context) error {
 		if err != nil {
 			if errors.Is(err, state.ErrNotFound) {
 				run.Outcome = state.AutomationRunOutcomeStopped
-				_, _ = s.store.UpdateAutomationRun(ctx, &run)
+				if _, uerr := s.store.UpdateAutomationRun(ctx, &run); uerr == nil {
+					changed = true
+				}
 			}
 			continue
 		}
@@ -834,9 +893,18 @@ func (s *Service) reconcileLocked(ctx context.Context) error {
 		default:
 			continue
 		}
-		_, _ = s.store.UpdateAutomationRun(ctx, &run)
+		if _, uerr := s.store.UpdateAutomationRun(ctx, &run); uerr == nil {
+			changed = true
+		}
 	}
-	return nil
+	return changed, nil
+}
+
+// publishChanged broadcasts one coarse transient invalidation on the global
+// feed. PublishTransient never blocks; clients refetch through their own
+// single-flight gates.
+func (s *Service) publishChanged() {
+	s.store.PublishTransient(state.NewTransientEvent(protocol.EventAutomationsChanged, "", "", protocol.EventVersion1, []byte("{}")))
 }
 
 func cloneRule(rule *ScheduleRule) *ScheduleRule {

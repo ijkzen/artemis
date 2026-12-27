@@ -89,7 +89,6 @@ func (m *Mobile) commandsListView(c *ui.Context) {
 		m.commandScope = "user"
 	}
 	m.mu.Lock()
-	tried := m.commandTried[workspace]
 	list := m.commandList[workspace]
 	commandsErr := m.commandErr
 	scope := m.commandScope
@@ -122,7 +121,7 @@ func (m *Mobile) commandsListView(c *ui.Context) {
 			if clientui.QuietIcon(c, "commands-refresh", refreshLabel, refreshLabel, icons.RefreshCw,
 				clientui.QuietIconOptions{Density: clientui.DensityComfortable}).Clicked() {
 				m.mu.Lock()
-				delete(m.commandTried, workspace)
+				clientcore.ResetFetchGate(&m.commandTried, workspace)
 				m.mu.Unlock()
 			}
 			if clientui.QuietIcon(c, "commands-new", newLabel, newLabel, icons.Plus,
@@ -189,9 +188,7 @@ func (m *Mobile) commandsListView(c *ui.Context) {
 			})
 		})
 	})
-	if !tried {
-		m.refreshCommandDefinitions(server, workspace)
-	}
+	m.refreshCommandDefinitions(server, workspace)
 }
 
 // commandScopeLabel names a scope choice the way the scope select shows it.
@@ -462,18 +459,21 @@ func (m *Mobile) commandDeleteDialog(c *ui.Context) {
 // retries.
 func (m *Mobile) refreshCommandDefinitions(server *clientcore.ServerCore, workspace string) {
 	m.mu.Lock()
-	if m.commandTried == nil {
-		m.commandTried = map[string]bool{}
-	}
-	m.commandTried[workspace] = true
+	tok, start := clientcore.BeginFetchGate(&m.commandTried, workspace, server.ConfigStamp())
 	m.mu.Unlock()
+	if !start {
+		return
+	}
 	go func() {
 		list, err := server.Connection().CommandDefinitions(context.Background(), workspace)
 		m.onMain(func() {
 			m.mu.Lock()
+			if !clientcore.DoneFetchGate(&m.commandTried, workspace, tok) {
+				m.mu.Unlock()
+				return
+			}
 			if err != nil {
 				m.commandErr = err.Error()
-				delete(m.commandTried, workspace)
 				m.mu.Unlock()
 				return
 			}
@@ -524,7 +524,7 @@ func (m *Mobile) setCommandEnabled(workspace string, command mobileCommandView, 
 			if err != nil {
 				m.commandErr = err.Error()
 			}
-			delete(m.commandTried, workspace)
+			clientcore.ResetFetchGate(&m.commandTried, workspace)
 			m.mu.Unlock()
 			if err == nil {
 				m.invalidateSlashCatalog(workspace)
@@ -569,7 +569,7 @@ func (m *Mobile) submitCommandForm(server *clientcore.ServerCore, workspace, edi
 				return
 			}
 			m.commandFormEdit = ""
-			delete(m.commandTried, workspace)
+			clientcore.ResetFetchGate(&m.commandTried, workspace)
 			m.mu.Unlock()
 			m.leaveSettingsFormPath(commandFormRoutePath)
 			m.invalidateSlashCatalog(workspace)
@@ -600,7 +600,7 @@ func (m *Mobile) submitCommandDelete(server *clientcore.ServerCore, workspace, i
 			}
 			m.commandDeleteOpen = false
 			m.commandDeleteID = ""
-			delete(m.commandTried, workspace)
+			clientcore.ResetFetchGate(&m.commandTried, workspace)
 			m.mu.Unlock()
 			m.leaveSettingsFormPath(commandFormRoutePath)
 			m.invalidateSlashCatalog(workspace)

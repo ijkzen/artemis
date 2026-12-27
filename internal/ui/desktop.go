@@ -494,7 +494,7 @@ type Desktop struct {
 	// servers: the paired devices and the minted pairing link with its
 	// code, per server.
 	serverDevices map[string][]deviceRow
-	devicesTried  map[string]bool
+	devicesTried  map[string]clientcore.FetchGate
 	devicesErr    string
 	pairLinks     map[string]string
 	pairCodes     map[string]string
@@ -519,40 +519,42 @@ type Desktop struct {
 	// editor's document, the provider's models, and the notes the workers
 	// leave. The page's forms are UI-thread owned; the fetched data is under
 	// mu.
-	providers                 []providerRow
-	providersTried            map[string]bool
-	providersErr              string
-	providersNote             string
-	openProvider              string
-	providerDoc               *providerDocState
-	providerDocErr            string
-	providerDocLoading        bool
-	providerDocLoadingID      string
-	providerSearch            string
-	providerCreating          bool
-	providerReturn            string
-	providerCreate            providerCreateForm
-	providerCreateRevision    string
-	providerCreateErr         string
-	providerCreateField       string
-	providerCreateBusy        bool
-	providerCreateFocus       bool
-	providerModels            []providerModelRow
-	providerModelsRevision    string
-	providerModelsErr         string
-	providerModelsLoading     bool
-	providerModelsExpanded    bool
-	providerSaving            bool
-	providerSaveQueued        bool
-	providerSent              providerForm
-	providerFeedback          *providerFeedback
-	providerFeedbackToken     int
-	providerIdleToken         int
-	providerProtocolOpen      bool
-	providerDraftDiscardOpen  bool
-	providerCredentialVisible bool
-	providerConfirm           *providerConfirm
-	providerConfirmOpen       bool
+	providers                  []providerRow
+	providersTried             map[string]clientcore.FetchGate
+	providersErr               string
+	providersNote              string
+	openProvider               string
+	providerDoc                *providerDocState
+	providerDocErr             string
+	providerDocLoading         bool
+	providerDocLoadingID       string
+	providerSearch             string
+	providerCreating           bool
+	providerReturn             string
+	providerCreate             providerCreateForm
+	providerCreateRevision     string
+	providerCreateErr          string
+	providerCreateField        string
+	providerCreateBusy         bool
+	providerCreateFocus        bool
+	providerModels             []providerModelRow
+	providerModelsRevision     string
+	providerDocFetchedStamp    int64
+	providerModelsFetchedStamp int64
+	providerModelsErr          string
+	providerModelsLoading      bool
+	providerModelsExpanded     bool
+	providerSaving             bool
+	providerSaveQueued         bool
+	providerSent               providerForm
+	providerFeedback           *providerFeedback
+	providerFeedbackToken      int
+	providerIdleToken          int
+	providerProtocolOpen       bool
+	providerDraftDiscardOpen   bool
+	providerCredentialVisible  bool
+	providerConfirm            *providerConfirm
+	providerConfirmOpen        bool
 
 	// modelOpen and modelDialog are the add/edit-model modal; modelConfirm
 	// is the pending delete or reset.
@@ -579,36 +581,31 @@ type Desktop struct {
 	// defaults writes issued and configDefaultSettled the ones that returned:
 	// a read that left with a write still out may predate it, so it stamps
 	// the revision without applying, and the write's own read applies.
-	configDefaultModel     string
-	configAgents           map[string]string
-	configDefaultErr       string
-	configDefaultNote      string
-	configDefaultsRevision string
-	configDefaultsFetching bool
-	configDefaultsDirty    bool
-	configDefaultWrites    uint64
-	configDefaultSettled   uint64
+	configDefaultModel         string
+	configAgents               map[string]string
+	configDefaultErr           string
+	configDefaultNote          string
+	configDefaultsRevision     string
+	configDefaultsFetchedStamp int64
+	configDefaultsFetching     bool
+	configDefaultsDirty        bool
+	configDefaultWrites        uint64
+	configDefaultSettled       uint64
 
 	// The General page's select choices, owned by the UI thread: each is a
 	// pointer the select writes through, so a change applies once.
 	settingsTheme  *string
 	settingsLocale *string
 	mcpList        []mcpRow
-	mcpTried       map[string]bool
+	mcpTried       map[string]clientcore.FetchGate
 	mcpErr         string
-	// mcpFetchedStamp is the MCP stamp each workspace's page data was
-	// fetched at, so a feed-driven MCP change refetches the open page.
-	mcpFetchedStamp map[string]int64
-	// providersFetchedRevision is the config revision the providers page's
-	// data was fetched against; an external change refetches.
-	providersFetchedRevision map[string]string
 	// restartSeen is the restart mark each server's notice was shown for.
 	restartSeen map[string]int64
 
 	// The Agents page's resolved profiles, fetched once per workspace, and
 	// its form and dialogs, owned by the UI thread like the servers' forms.
 	agentList       map[string][]agentView
-	agentTried      map[string]bool
+	agentTried      map[string]clientcore.FetchGate
 	agentErr        string
 	agentQuery      string
 	agentForm       agentEditForm
@@ -632,7 +629,7 @@ type Desktop struct {
 	// The Commands page's resolved definitions, fetched once per workspace,
 	// and its form and dialogs, owned by the UI thread like the agents'.
 	commandList           map[string][]commandView
-	commandTried          map[string]bool
+	commandTried          map[string]clientcore.FetchGate
 	commandErr            string
 	commandScope          string
 	commandSearch         string
@@ -651,7 +648,7 @@ type Desktop struct {
 	// its scope filter, detail, create, and delete dialogs, owned by the UI
 	// thread like the agents' forms.
 	skillList        map[string][]skillView
-	skillTried       map[string]bool
+	skillTried       map[string]clientcore.FetchGate
 	skillErr         string
 	skillDiagnostics []skillDiagnostic
 	skillScope       string
@@ -675,25 +672,25 @@ type Desktop struct {
 	// workspaceFormOpen replaces the listing, workspaceFormMode names the
 	// add or the relocate, and workspaceFormTarget the relocated project.
 	// workspaceSelectedPath is the folder the picker chose.
-	workspaceMode          string
-	workspaceSelected      string
-	workspaceName          string
-	workspaceBusy          bool
-	workspaceErr           string
-	workspaceNote          string
-	workspaceImportBusy    bool
-	workspaceOverview      *clientcore.WorkspaceOverview
-	workspaceOverviewTried bool
-	workspaceFormOpen      bool
-	workspaceFormMode      string
-	workspaceFormTarget    string
-	workspaceBrowse        *clientcore.ServerDirectoryList
-	workspaceBrowseTarget  string
-	workspaceBrowseGen     uint64
-	workspaceSelectedPath  string
-	workspaceShowHidden    bool
-	workspaceBrowseBusy    bool
-	workspaceBrowseError   string
+	workspaceMode         string
+	workspaceSelected     string
+	workspaceName         string
+	workspaceBusy         bool
+	workspaceErr          string
+	workspaceNote         string
+	workspaceImportBusy   bool
+	workspaceOverview     *clientcore.WorkspaceOverview
+	workspaceOverviewGate clientcore.FetchGate
+	workspaceFormOpen     bool
+	workspaceFormMode     string
+	workspaceFormTarget   string
+	workspaceBrowse       *clientcore.ServerDirectoryList
+	workspaceBrowseTarget string
+	workspaceBrowseGen    uint64
+	workspaceSelectedPath string
+	workspaceShowHidden   bool
+	workspaceBrowseBusy   bool
+	workspaceBrowseError  string
 
 	// The folder list virtualizes directories past a few hundred entries,
 	// and its chosen row indexes the entries it currently shows, -1 when
@@ -1883,6 +1880,7 @@ func (d *Desktop) refreshConfigValues() {
 		return
 	}
 	d.configDefaultsFetching = true
+	d.configDefaultsFetchedStamp = server.ConfigStamp()
 	settled := d.configDefaultSettled
 	d.mu.Unlock()
 	go func() {

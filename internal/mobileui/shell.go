@@ -184,6 +184,7 @@ type Mobile struct {
 	workspaceErr             string
 	workspaceImportBusy      bool
 	workspaceOverview        *clientcore.WorkspaceOverview
+	workspaceOverviewGate    clientcore.FetchGate
 	workspaceShowHidden      bool
 	workspaceBrowse          *clientcore.ServerDirectoryList
 	workspaceBrowseTarget    string
@@ -261,7 +262,7 @@ type Mobile struct {
 	// The active server's paired devices and the minted pairing, per
 	// server, under mu; the invites refetch the devices on the outcome.
 	serverDevices map[string][]serverDeviceRow
-	devicesTried  map[string]bool
+	devicesTried  map[string]clientcore.FetchGate
 	devicesErr    string
 	pairLinks     map[string]string
 	pairCodes     map[string]string
@@ -272,7 +273,7 @@ type Mobile struct {
 	// under mu, with the create/edit form, search query, failure details,
 	// and removal confirmation beside them.
 	mcpList          map[string][]mobileMCPServer
-	mcpTried         map[string]bool
+	mcpTried         map[string]clientcore.FetchGate
 	mcpErr           string
 	mcpQuery         string
 	mcpFormOpen      bool
@@ -292,9 +293,6 @@ type Mobile struct {
 	mcpRemoveOpen    bool
 	mcpRemoveName    string
 	mcpRemoveBusy    bool
-	// mcpFetchedStamp is the MCP stamp each workspace's card data was
-	// fetched at, so a feed-driven MCP change refetches the open card.
-	mcpFetchedStamp map[string]int64
 	// The resources dialog: the open server's listing, its fetch outcome,
 	// and the read's result, fetched and read off the UI thread under mu.
 	mcpResourcesName   string
@@ -327,52 +325,53 @@ type Mobile struct {
 	// list, the selected provider's document and models, and the save
 	// feedback under mu; the forms' fields are view-thread owned through
 	// their bindings.
-	providers                 []mobileProviderRow
-	providersTried            map[string]bool
-	providersFetchedRevision  map[string]string
-	providersErr              string
-	providersNote             string
-	providerSearch            string
-	providerOpenID            string
-	providerCreating          bool
-	providerReturn            string
-	providerDoc               *mobileProviderDocState
-	providerDocLoading        bool
-	providerDocLoadingID      string
-	providerDocErr            string
-	providerModels            []mobileProviderModel
-	providerModelsLoading     bool
-	providerModelsErr         string
-	providerModelsRevision    string
-	providerModelsExpanded    bool
-	providerSaving            bool
-	providerSent              mobileProviderForm
-	providerSaveQueued        bool
-	providerIdleToken         uint64
-	providerFeedback          *mobileProviderFeedback
-	providerFeedbackToken     uint64
-	providerCredentialVisible bool
-	providerCredReset         bool
-	providerCreate            mobileProviderCreateForm
-	providerCreateRevision    string
-	providerCreateErr         string
-	providerCreateBusy        bool
-	providerCreateField       string
-	providerProtocolOpen      bool
-	providerConfirmOpen       bool
-	providerConfirm           *mobileProviderConfirm
-	providerDraftDiscardOpen  bool
-	modelOpen                 bool
-	modelDialog               mobileModelDialogState
-	modelConfirmOpen          bool
-	modelConfirm              *mobileModelConfirm
-	settingsFocus             string
-	settingsSearchOpen        bool
-	settingsSearchQuery       string
-	settingsSearchFocus       bool
-	settingsJumpKey           string
-	settingsJumpAt            time.Time
-	settingsJumpScrolled      bool
+	providers                  []mobileProviderRow
+	providersTried             map[string]clientcore.FetchGate
+	providersErr               string
+	providersNote              string
+	providerSearch             string
+	providerOpenID             string
+	providerCreating           bool
+	providerReturn             string
+	providerDoc                *mobileProviderDocState
+	providerDocLoading         bool
+	providerDocLoadingID       string
+	providerDocErr             string
+	providerModels             []mobileProviderModel
+	providerModelsLoading      bool
+	providerModelsErr          string
+	providerModelsRevision     string
+	providerDocFetchedStamp    int64
+	providerModelsFetchedStamp int64
+	providerModelsExpanded     bool
+	providerSaving             bool
+	providerSent               mobileProviderForm
+	providerSaveQueued         bool
+	providerIdleToken          uint64
+	providerFeedback           *mobileProviderFeedback
+	providerFeedbackToken      uint64
+	providerCredentialVisible  bool
+	providerCredReset          bool
+	providerCreate             mobileProviderCreateForm
+	providerCreateRevision     string
+	providerCreateErr          string
+	providerCreateBusy         bool
+	providerCreateField        string
+	providerProtocolOpen       bool
+	providerConfirmOpen        bool
+	providerConfirm            *mobileProviderConfirm
+	providerDraftDiscardOpen   bool
+	modelOpen                  bool
+	modelDialog                mobileModelDialogState
+	modelConfirmOpen           bool
+	modelConfirm               *mobileModelConfirm
+	settingsFocus              string
+	settingsSearchOpen         bool
+	settingsSearchQuery        string
+	settingsSearchFocus        bool
+	settingsJumpKey            string
+	settingsJumpAt             time.Time
+	settingsJumpScrolled       bool
 
 	// The Skills page's state: the fetched catalog per workspace and the
 	// fetch outcome under mu; the scope, the search, the banners' open
@@ -381,7 +380,7 @@ type Mobile struct {
 	skillSelectOpen  bool
 	skillSearch      string
 	skillList        map[string][]mobileSkillView
-	skillTried       map[string]bool
+	skillTried       map[string]clientcore.FetchGate
 	skillErr         string
 	skillDiagnostics []mobileSkillDiagnostic
 	skillDiagOpen    bool
@@ -404,7 +403,7 @@ type Mobile struct {
 	commandFormSelectOpen bool
 	commandSearch         string
 	commandList           map[string][]mobileCommandView
-	commandTried          map[string]bool
+	commandTried          map[string]clientcore.FetchGate
 	commandErr            string
 	commandForm           mobileCommandEditForm
 	commandFormEdit       string
@@ -419,7 +418,7 @@ type Mobile struct {
 	// profiles per workspace and the fetch outcome under mu; the search,
 	// the row menus' flags, and the form's fields are view-thread owned.
 	agentList       map[string][]mobileAgentView
-	agentTried      map[string]bool
+	agentTried      map[string]clientcore.FetchGate
 	agentErr        string
 	agentQuery      string
 	agentRowMenus   map[string]*boolRef
@@ -489,10 +488,11 @@ type Mobile struct {
 	// configValuesTried marks the servers whose fetch already ran.
 	// configValuesFetching holds a config read in flight and
 	// configValuesDirty the follow-up a call during it is owed.
-	composerConfig       map[string]composerConfigDefaults
-	configValuesTried    map[string]bool
-	configValuesFetching bool
-	configValuesDirty    bool
+	composerConfig           map[string]composerConfigDefaults
+	configValuesTried        map[string]bool
+	configValuesFetching     bool
+	configValuesFetchedStamp int64
+	configValuesDirty        bool
 
 	// The failure banner above the composer: the dismissals this shell
 	// remembers, the failure currently rendered, the open details overlay,

@@ -66,7 +66,11 @@ file name and ID are the name as written — commands are case-sensitive, and
 the renderer writes a frontmatter-less command as the bare body.
 
 After any write, the config manager republishes `config.updated`, and the
-next step resolves and pins the new revision. A command's agent and model
+next step resolves and pins the new revision.
+Open Agents/Commands/Skills settings lists on both shells also refetch
+silently through a single-flight gate when `ConfigStamp` advances on
+`config.updated` (and on feed reconnect), without touching open form drafts
+(ADR-0026). A command's agent and model
 override applies to every step of the turn its expanded item runs, not to
 later turns.
 

@@ -15,6 +15,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -24,6 +25,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/ijkzen/artemis/internal/state"
+	"github.com/ijkzen/artemis/protocol"
 	relayproto "github.com/ijkzen/artemis/protocol/relay"
 )
 
@@ -419,6 +421,7 @@ func (s *Service) Claim(ctx context.Context, code, name string, metadata state.D
 		s.releasePairGrant(pairID)
 	}
 	s.log(ctx, "pairing.claimed", "device", device.ID, "name", device.Name)
+	s.publishDevicesChanged(device.ID)
 	return &Claimed{Device: device, Token: token, RelayTicket: relayTicket, RelayGrant: relayGrant}, nil
 }
 
@@ -501,6 +504,7 @@ func (s *Service) Revoke(ctx context.Context, id string) (bool, error) {
 			sink.Revoke(relayGrantID, true)
 		}
 		s.log(ctx, "device.revoked", "device", id)
+		s.publishDevicesChanged(id)
 	}
 	return found, nil
 }
@@ -520,6 +524,7 @@ func (s *Service) RenameDevice(ctx context.Context, id, name string) (bool, erro
 	}
 	if found {
 		s.log(ctx, "device.renamed", "device", id)
+		s.publishDevicesChanged(id)
 	}
 	return found, nil
 }
@@ -546,6 +551,7 @@ func (s *Service) Delete(ctx context.Context, id string) (bool, error) {
 	}
 	if deleted {
 		s.log(ctx, "device.deleted", "device", id)
+		s.publishDevicesChanged(id)
 	}
 	return deleted, nil
 }
@@ -554,11 +560,35 @@ func (s *Service) Delete(ctx context.Context, id string) (bool, error) {
 // its own facts: the daemon refuses a metadata update that names another
 // device. It reports whether the device existed.
 func (s *Service) UpdateDeviceInfo(ctx context.Context, id string, metadata state.DeviceMetadata) (bool, error) {
-	found, err := s.store.UpdateDeviceMetadata(ctx, id, normalizeMetadata(metadata))
+	metadata = normalizeMetadata(metadata)
+	// Every client re-reports identical metadata on each StateLive transition;
+	// an unchanged report writes nothing and broadcasts nothing so reconnects
+	// cannot fan out into a device-list refetch storm.
+	if existing, err := s.store.DeviceByID(ctx, id); err == nil && existing != nil {
+		if existing.Metadata == metadata {
+			return true, nil
+		}
+	}
+	found, err := s.store.UpdateDeviceMetadata(ctx, id, metadata)
 	if err != nil {
 		return false, err
 	}
+	if found {
+		s.publishDevicesChanged(id)
+	}
 	return found, nil
+}
+
+// publishDevicesChanged broadcasts a coarse transient invalidation on the
+// global feed after a committed device-list mutation. Publishing never
+// blocks the caller: state.Store.PublishTransient drops only a slow
+// subscriber's queue, and a reconnected client refetches from its stamps.
+func (s *Service) publishDevicesChanged(deviceID string) {
+	raw, err := json.Marshal(protocol.DevicesChangedData{DeviceID: deviceID})
+	if err != nil {
+		return
+	}
+	s.store.PublishTransient(state.NewTransientEvent(protocol.EventDevicesChanged, "", "", protocol.EventVersion1, raw))
 }
 
 // normalizeName trims a claimed device name and applies the default and the

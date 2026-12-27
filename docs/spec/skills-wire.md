@@ -53,6 +53,10 @@ is ever built from request input.
 
 After any write, the config manager republishes `config.updated`, and the
 next step resolves and pins the new revision.
+Open Agents/Commands/Skills settings lists on both shells also refetch
+silently through a single-flight gate when `ConfigStamp` advances on
+`config.updated` (and on feed reconnect), without touching open form drafts
+(ADR-0026).
 
 ## The file format
 

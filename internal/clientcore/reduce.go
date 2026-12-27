@@ -94,6 +94,14 @@ func (s *ServerCore) applyStateChange(from, to clientkit.State) {
 		((from == clientkit.StateLive || from == clientkit.StateDegraded) && isLostState(to))
 	restored := to == clientkit.StateLive &&
 		(from == clientkit.StateDegraded || isLostState(from))
+	if restored {
+		// A re-attached global feed cannot replay the transient invalidations
+		// published while it was down; invalidate every settings stamp once so
+		// open pages refetch the current server state.
+		s.mu.Lock()
+		s.bumpAllSettingsStampsLocked()
+		s.mu.Unlock()
+	}
 	if lost || restored {
 		kind := AttentionConnectionLost
 		if restored {
@@ -238,14 +246,26 @@ func (s *ServerCore) hookStale(ctx context.Context, id protocol.ID, reason error
 // unknown is stale, not crashed.
 func (s *ServerCore) applyDeliveredEvent(envelope protocol.EventEnvelope) {
 	switch envelope.Type {
+	case protocol.EventSessionCreated, protocol.EventSessionForked, protocol.EventSessionDeleted,
+		protocol.EventSessionMoved, protocol.EventExecutionStarted, protocol.EventExecutionSucceeded,
+		protocol.EventExecutionFailed, protocol.EventExecutionInterrupted, protocol.EventJobUpdated:
+		// Coarse lifecycle facts move the workspace overview counters; token
+		// deltas and tool progress deliberately do not bump workspaceStamp.
+		s.mu.Lock()
+		s.workspaceStamp++
+		s.mu.Unlock()
+	}
+	switch envelope.Type {
 	case protocol.EventWorkspaceCreated, protocol.EventWorkspaceUpdated, protocol.EventWorkspaceDeleted:
 		s.mu.Lock()
+		s.workspaceStamp++
 		s.applyWorkspaceEventLocked(envelope)
 		s.mu.Unlock()
 		s.core.changed()
 		return
 	case protocol.EventConfigUpdated, protocol.EventMCPStatus, protocol.EventMCPToolsChanged,
-		protocol.EventMCPResourcesChanged, protocol.EventServerRestarted:
+		protocol.EventMCPResourcesChanged, protocol.EventServerRestarted,
+		protocol.EventDevicesChanged, protocol.EventCredentialsChanged, protocol.EventAutomationsChanged:
 		// Server-scoped events carry no session: they feed the stamps and
 		// marks the settings pages and the shells read.
 		s.mu.Lock()
@@ -337,11 +357,29 @@ func (s *ServerCore) applyServerEventLocked(envelope protocol.EventEnvelope) {
 	switch payload := data.(type) {
 	case *protocol.ConfigUpdatedData:
 		s.cfgRevision = payload.Revision
+		s.configStamp++
 	case *protocol.MCPStatusData, *protocol.MCPToolsChangedData, *protocol.MCPResourcesChangedData:
 		s.mcpStamp++
 	case *protocol.ServerRestartedData:
 		s.restartedAt = envelope.Created
+		s.bumpAllSettingsStampsLocked()
+	case *protocol.DevicesChangedData:
+		s.devicesStamp++
+	case *protocol.CredentialsChangedData:
+		s.credentialsStamp++
+	case *protocol.AutomationsChangedData:
+		s.automationsStamp++
 	}
+}
+
+// bumpAllSettingsStampsLocked invalidates every settings domain after a feed
+// gap or server restart. The caller holds s.mu.
+func (s *ServerCore) bumpAllSettingsStampsLocked() {
+	s.configStamp++
+	s.devicesStamp++
+	s.credentialsStamp++
+	s.automationsStamp++
+	s.workspaceStamp++
 }
 
 func (s *ServerCore) applyWorkspaceEventLocked(envelope protocol.EventEnvelope) {

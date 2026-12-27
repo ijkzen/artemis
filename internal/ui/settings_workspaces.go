@@ -80,7 +80,7 @@ func (d *Desktop) startWorkspaceRelocation(workspace clientcore.Workspace) {
 	d.workspaceName = workspace.Name
 	d.workspaceMode = "overview"
 	d.workspaceOverview = nil
-	d.workspaceOverviewTried = false
+	d.workspaceOverviewGate = d.workspaceOverviewGate.Reset()
 	d.workspaceErr = ""
 	d.resetWorkspaceBrowseLocked()
 	d.workspaceFormMode = "relocate"
@@ -137,7 +137,6 @@ func (d *Desktop) workspacesSettings(c *ui.Context) {
 	errText := d.workspaceErr
 	note := d.workspaceNote
 	overview := d.workspaceOverview
-	overviewTried := d.workspaceOverviewTried
 	d.mu.Unlock()
 	workspaces := server.Workspaces()
 
@@ -186,7 +185,10 @@ func (d *Desktop) workspacesSettings(c *ui.Context) {
 		})
 	}
 
-	if selected != "" && overview == nil && !busy && !overviewTried {
+	// Stamp-gated silent refetch: first selection loads immediately and
+	// server.WorkspaceStamp advances on coarse session/execution/job/project
+	// lifecycle changes. Existing counters stay visible while refreshing.
+	if selected != "" && !busy {
 		d.refreshWorkspaceOverview()
 	}
 	if overview != nil && string(overview.Workspace.ID) == selected {
@@ -317,7 +319,7 @@ func (d *Desktop) selectWorkspaceOverview(workspace clientcore.Workspace) {
 	d.workspaceSelected = string(workspace.ID)
 	d.workspaceName = workspace.Name
 	d.workspaceOverview = nil
-	d.workspaceOverviewTried = false
+	d.workspaceOverviewGate = d.workspaceOverviewGate.Reset()
 	d.workspaceErr = ""
 	d.mu.Unlock()
 }
@@ -364,7 +366,7 @@ func (d *Desktop) registerWorkspace() {
 			d.workspaceMode = "overview"
 			d.workspaceName = workspace.Name
 			d.workspaceOverview = nil
-			d.workspaceOverviewTried = false
+			d.workspaceOverviewGate = d.workspaceOverviewGate.Reset()
 			d.mu.Unlock()
 			if d.workspaceDialog {
 				d.closeWorkspaceDialog()
@@ -450,7 +452,7 @@ func (d *Desktop) updateWorkspace(workspace clientcore.Workspace, req clientcore
 			d.workspaceMode = "overview"
 			d.workspaceName = updated.Name
 			d.workspaceOverview = nil
-			d.workspaceOverviewTried = false
+			d.workspaceOverviewGate = d.workspaceOverviewGate.Reset()
 			d.mu.Unlock()
 			d.workspaceFormOpen = false
 		})
@@ -566,7 +568,7 @@ func (d *Desktop) deleteWorkspace(workspace clientcore.Workspace) {
 			d.workspaceSelected = ""
 			d.workspaceMode = ""
 			d.workspaceOverview = nil
-			d.workspaceOverviewTried = false
+			d.workspaceOverviewGate = d.workspaceOverviewGate.Reset()
 			if clearActive {
 				d.activeSessionID = ""
 			}
@@ -592,21 +594,31 @@ func (d *Desktop) refreshWorkspaceOverview() {
 		d.mu.Unlock()
 		return
 	}
-	d.workspaceBusy = true
-	d.workspaceOverviewTried = true
+	gate, tok, start := d.workspaceOverviewGate.Begin(server.WorkspaceStamp())
+	if !start {
+		d.mu.Unlock()
+		return
+	}
+	d.workspaceOverviewGate = gate
 	d.mu.Unlock()
 	go func() {
 		overview, err := server.Connection().WorkspaceOverview(context.Background(), clientcore.ID(selected))
 		d.onMain(func() {
 			d.mu.Lock()
-			d.workspaceBusy = false
+			defer d.mu.Unlock()
+			g, apply := d.workspaceOverviewGate.Done(tok)
+			d.workspaceOverviewGate = g
+			if !apply || d.workspaceSelected != selected {
+				return
+			}
 			if err != nil {
-				d.workspaceErr = msgNow("settings.workspaces.overviewFailed", map[string]any{"error": err.Error()})
+				if d.workspaceOverview == nil {
+					d.workspaceErr = msgNow("settings.workspaces.overviewFailed", map[string]any{"error": err.Error()})
+				}
 			} else {
 				d.workspaceErr = ""
 				d.workspaceOverview = overview
 			}
-			d.mu.Unlock()
 		})
 	}()
 }

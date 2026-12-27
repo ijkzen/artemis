@@ -101,7 +101,7 @@ func (m *Mobile) mcpListView(c *ui.Context) {
 					if clientui.QuietIcon(c, "mcp-refresh", label, label, icons.RefreshCw,
 						clientui.QuietIconOptions{Density: clientui.DensityComfortable}).Clicked() {
 						m.mu.Lock()
-						delete(m.mcpTried, workspace)
+						clientcore.ResetFetchGate(&m.mcpTried, workspace)
 						m.mcpErr = ""
 						m.mu.Unlock()
 					}
@@ -132,8 +132,6 @@ func (m *Mobile) mcpCard(c *ui.Context) {
 	m.mu.Lock()
 	list := append([]mobileMCPServer(nil), m.mcpList[workspace]...)
 	err := m.mcpErr
-	tried := m.mcpTried[workspace]
-	fetched := m.mcpFetchedStamp[workspace]
 	m.mu.Unlock()
 
 	ui.Column(c).Gap(8).FillWidth().Children(func() {
@@ -211,11 +209,8 @@ func (m *Mobile) mcpCard(c *ui.Context) {
 			})
 		}
 	})
-	if !tried {
-		m.refreshMCPServers(server, workspace)
-	} else if fetched != server.MCPStamp() {
-		m.refreshMCPServers(server, workspace)
-	}
+	// Stamp-gated inside refreshMCPServers: silent single-flight refetch.
+	m.refreshMCPServers(server, workspace)
 }
 
 func mcpOrderTiles(list []mobileMCPServer) []mobileMCPServer {
@@ -346,7 +341,7 @@ func (m *Mobile) toggleMCPServer(server *clientcore.ServerCore, workspace string
 			m.mcpErr = err.Error()
 		} else {
 			m.mcpErr = ""
-			delete(m.mcpTried, workspace)
+			clientcore.ResetFetchGate(&m.mcpTried, workspace)
 		}
 		m.mu.Unlock()
 		m.onMain(func() {})
@@ -355,21 +350,21 @@ func (m *Mobile) toggleMCPServer(server *clientcore.ServerCore, workspace string
 
 func (m *Mobile) refreshMCPServers(server *clientcore.ServerCore, workspace string) {
 	m.mu.Lock()
-	if m.mcpTried == nil {
-		m.mcpTried = map[string]bool{}
-	}
-	m.mcpTried[workspace] = true
-	if m.mcpFetchedStamp == nil {
-		m.mcpFetchedStamp = map[string]int64{}
-	}
-	m.mcpFetchedStamp[workspace] = server.MCPStamp()
+	tok, start := clientcore.BeginFetchGate(&m.mcpTried, workspace, server.MCPStamp())
 	m.mu.Unlock()
+	if !start {
+		return
+	}
 	go func() {
 		list, err := server.Connection().MCPServers(context.Background(), workspace)
 		m.mu.Lock()
+		if !clientcore.DoneFetchGate(&m.mcpTried, workspace, tok) {
+			m.mu.Unlock()
+			m.onMain(func() {})
+			return
+		}
 		if err != nil {
 			m.mcpErr = err.Error()
-			delete(m.mcpTried, workspace)
 			m.mu.Unlock()
 			m.onMain(func() {})
 			return
@@ -800,7 +795,7 @@ func (m *Mobile) submitMCPForm(server *clientcore.ServerCore, workspace string) 
 				return
 			}
 			m.mcpFormEdit = ""
-			delete(m.mcpTried, workspace)
+			clientcore.ResetFetchGate(&m.mcpTried, workspace)
 			m.mu.Unlock()
 			m.leaveSettingsFormPath(mcpFormRoutePath)
 		})
@@ -865,7 +860,7 @@ func (m *Mobile) submitMCPRemove(name string) {
 			m.mcpErr = err.Error()
 		} else {
 			m.mcpErr = ""
-			delete(m.mcpTried, workspace)
+			clientcore.ResetFetchGate(&m.mcpTried, workspace)
 		}
 		m.mu.Unlock()
 		m.onMain(func() {

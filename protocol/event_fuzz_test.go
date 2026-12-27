@@ -39,6 +39,7 @@ func FuzzDecodeEventData(f *testing.F) {
 		"session.tool.called", "session.tool.failed", "session.tool.success",
 		"step.ended", "step.started", "workspace.created",
 		"workspace.deleted", "workspace.updated",
+		"devices.changed", "credentials.changed", "automations.changed",
 	}
 	for _, eventType := range known {
 		f.Add(eventType, int64(1), []byte(`{"id":"e_1"}`))

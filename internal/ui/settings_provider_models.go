@@ -117,6 +117,7 @@ func (d *Desktop) loadProviderModels(server *clientcore.ServerCore, id string) {
 		return
 	}
 	d.providerModelsLoading = true
+	d.providerModelsFetchedStamp = server.ConfigStamp()
 	d.providerModelsErr = ""
 	d.mu.Unlock()
 	go func() {
@@ -930,10 +931,7 @@ func (d *Desktop) saveModelDialog(server *clientcore.ServerCore) {
 			if d.providerDoc != nil && d.providerDoc.id == dialog.providerID {
 				d.providerDoc.revision = list.Revision
 			}
-			if d.providersTried == nil {
-				d.providersTried = map[string]bool{}
-			}
-			delete(d.providersTried, server.ID())
+			clientcore.ResetFetchGate(&d.providersTried, server.ID())
 			if dialog.creating {
 				d.providersNote = msgNow("settings.providers.modelAdded", nil)
 			} else {

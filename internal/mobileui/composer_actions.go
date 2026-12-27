@@ -729,6 +729,7 @@ func (m *Mobile) refreshConfigValues() {
 		return
 	}
 	m.configValuesFetching = true
+	m.configValuesFetchedStamp = server.ConfigStamp()
 	settled := m.configDefaultSettled
 	m.mu.Unlock()
 	go func() {
@@ -809,16 +810,13 @@ func (m *Mobile) providerTitle(id string) string {
 }
 
 func (m *Mobile) ensureProviderTitles() {
-	server, serverID, ok := m.activeServer()
+	server, _, ok := m.activeServer()
 	if !ok {
 		return
 	}
-	m.mu.Lock()
-	tried := m.providersTried[serverID]
-	m.mu.Unlock()
-	if !tried {
-		m.refreshProviders(server)
-	}
+	// Stamp-gated inside refreshProviders: keeps composer provider titles
+	// current after external provider edits without refetch loops.
+	m.refreshProviders(server)
 }
 
 func (m *Mobile) composerProject() (id, name string, ok bool) {

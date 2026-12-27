@@ -219,28 +219,28 @@ func (m *Mobile) refreshModelCatalog(server *clientcore.ServerCore) {
 	m.refreshModels()
 }
 
-// refreshProviders fetches the active server's redacted provider list once
-// per server.
+// refreshProviders refetches the provider list through a single-flight gate
+// on ConfigStamp+CredentialsStamp (both monotonic counters, so their sum
+// advances whenever either changes). Silent and never touches editor drafts.
 func (m *Mobile) refreshProviders(server *clientcore.ServerCore) {
 	serverID := server.ID()
+	stamp := server.ConfigStamp() + server.CredentialsStamp()
 	m.mu.Lock()
-	if m.providersTried == nil {
-		m.providersTried = map[string]bool{}
-	}
-	m.providersTried[serverID] = true
-	if m.providersFetchedRevision == nil {
-		m.providersFetchedRevision = map[string]string{}
-	}
-	m.providersFetchedRevision[serverID] = server.ConfigRevision()
+	tok, start := clientcore.BeginFetchGate(&m.providersTried, serverID, stamp)
 	m.mu.Unlock()
+	if !start {
+		return
+	}
 	go func() {
 		list, err := server.Connection().Providers(context.Background())
 		m.onMain(func() {
 			m.mu.Lock()
 			defer m.mu.Unlock()
+			if !clientcore.DoneFetchGate(&m.providersTried, serverID, tok) {
+				return
+			}
 			if err != nil {
 				m.providersErr = err.Error()
-				delete(m.providersTried, serverID)
 				return
 			}
 			m.providersErr = ""
@@ -263,6 +263,29 @@ func (m *Mobile) refreshProviders(server *clientcore.ServerCore) {
 	}()
 }
 
+// refreshMobileProviderDetailIfStale reloads an open provider's document and
+// models after an external config edit. Only called with no field focused;
+// loadProviderDocument still checks the draft is clean before applying.
+func (m *Mobile) refreshMobileProviderDetailIfStale(server *clientcore.ServerCore, id string) {
+	m.mu.Lock()
+	doc := m.providerDoc
+	docStamp := m.providerDocFetchedStamp
+	modelsStamp := m.providerModelsFetchedStamp
+	modelsLoaded := m.providerModels != nil
+	revision := server.ConfigStamp()
+	focused := m.settingsFocus != ""
+	m.mu.Unlock()
+	if focused || id == "" {
+		return
+	}
+	if doc != nil && doc.id == id && docStamp != revision {
+		m.loadProviderDocument(server, id)
+	}
+	if modelsLoaded && modelsStamp != revision {
+		m.loadProviderModels(server, id)
+	}
+}
+
 // providersSettingsPage is the Providers category's page: the provider list,
 // or the selected provider's detail in its place.
 func (m *Mobile) providersListView(c *ui.Context) {
@@ -279,18 +302,9 @@ func (m *Mobile) providersListView(c *ui.Context) {
 		})
 		return
 	}
-	m.mu.Lock()
-	tried := m.providersTried[server.ID()]
-	fetched := m.providersFetchedRevision[server.ID()]
-	m.mu.Unlock()
-	if !tried {
-		m.refreshProviders(server)
-	} else if revision := server.ConfigRevision(); revision != "" && fetched != revision && m.settingsFocus == "" {
-		// An external config change — another client's provider edit —
-		// refetches the open page; the editor's own saves refetch through
-		// their action paths, and a focused field keeps its draft.
-		m.refreshProviders(server)
-	}
+	// List refetches are stamp-gated inside refreshProviders and never touch
+	// the form or sheet drafts.
+	m.refreshProviders(server)
 	m.providerListPage(c, server)
 }
 
@@ -310,6 +324,7 @@ func (m *Mobile) providerDetailRoutePage(c *ui.Context, server *clientcore.Serve
 		if doc != nil && models == nil && !modelsLoading {
 			m.loadProviderModels(server, id)
 		}
+		m.refreshMobileProviderDetailIfStale(server, id)
 	}
 	m.providerDetailPage(c, server, false)
 }
@@ -454,6 +469,7 @@ func (m *Mobile) loadProviderDocument(server *clientcore.ServerCore, id string) 
 	}
 	m.providerDocLoading = true
 	m.providerDocLoadingID = id
+	m.providerDocFetchedStamp = server.ConfigStamp()
 	m.providerDocErr = ""
 	m.mu.Unlock()
 	go func() {
@@ -479,6 +495,11 @@ func (m *Mobile) loadProviderDocument(server *clientcore.ServerCore, id string) 
 				authType: doc.Provider.Auth.Type,
 				envNames: strings.Join(doc.Provider.Auth.Env, ", "),
 				enabled:  !doc.Provider.Disabled,
+			}
+			if m.providerDoc != nil && m.providerDoc.id == id && m.providerDoc.form != nil {
+				if m.settingsFocus != "" || *m.providerDoc.form != m.providerDoc.original {
+					return // never overwrite an unsaved draft typed mid-read
+				}
 			}
 			m.providerDoc = &mobileProviderDocState{
 				id:       doc.ID,
@@ -1222,10 +1243,7 @@ func (m *Mobile) submitProviderDraft(server *clientcore.ServerCore) {
 					m.providersNote = ""
 					m.providersErr = providerErrorText(credentialErr.Error())
 				}
-				if m.providersTried == nil {
-					m.providersTried = map[string]bool{}
-				}
-				delete(m.providersTried, server.ID())
+				clientcore.ResetFetchGate(&m.providersTried, server.ID())
 				m.mu.Unlock()
 				m.queueSettingsNav("replace", providerDetailRoutePath(doc.ID))
 				m.refreshModelCatalog(server)
@@ -1383,10 +1401,7 @@ func (m *Mobile) saveProviderDocument(server *clientcore.ServerCore, doc *mobile
 			m.providerDoc.revision = written.Revision
 			m.providerDoc.source = "configured"
 			m.providerDoc.original = saved
-			if m.providersTried == nil {
-				m.providersTried = map[string]bool{}
-			}
-			delete(m.providersTried, server.ID())
+			clientcore.ResetFetchGate(&m.providersTried, server.ID())
 			m.mu.Unlock()
 			if queued {
 				m.saveProviderDocument(server, doc)
@@ -1447,10 +1462,7 @@ func (m *Mobile) deleteProvider(server *clientcore.ServerCore, id, baseRevision 
 			m.providerModelsRevision = ""
 			m.providersNote = ""
 			m.providerFeedback = nil
-			if m.providersTried == nil {
-				m.providersTried = map[string]bool{}
-			}
-			delete(m.providersTried, server.ID())
+			clientcore.ResetFetchGate(&m.providersTried, server.ID())
 			m.mu.Unlock()
 			if strings.HasPrefix(m.settingsRouterPath(), providerDetailPrefix) {
 				m.queueSettingsNav("back", settingsCategoryPath("providers"))

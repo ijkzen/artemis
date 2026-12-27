@@ -86,7 +86,6 @@ func (m *Mobile) skillsListView(c *ui.Context) {
 		m.skillScope = "user"
 	}
 	m.mu.Lock()
-	tried := m.skillTried[workspace]
 	list := m.skillList[workspace]
 	diagnostics := m.skillDiagnostics
 	skillsErr := m.skillErr
@@ -118,7 +117,7 @@ func (m *Mobile) skillsListView(c *ui.Context) {
 			if clientui.QuietIcon(c, "skills-refresh", refreshLabel, refreshLabel, icons.RefreshCw,
 				clientui.QuietIconOptions{Density: clientui.DensityComfortable}).Clicked() {
 				m.mu.Lock()
-				delete(m.skillTried, workspace)
+				clientcore.ResetFetchGate(&m.skillTried, workspace)
 				m.mu.Unlock()
 			}
 			if clientui.QuietIcon(c, "skills-new", newLabel, newLabel, icons.Plus,
@@ -185,9 +184,7 @@ func (m *Mobile) skillsListView(c *ui.Context) {
 			})
 		})
 	})
-	if !tried {
-		m.refreshSkillDefinitions(server, workspace)
-	}
+	m.refreshSkillDefinitions(server, workspace)
 }
 
 // settingsNotePage is a page whose server data cannot load: the muted note
@@ -562,18 +559,21 @@ func (m *Mobile) skillFormView(c *ui.Context) {
 // fetch leaves, and an error takes it off so a later build retries.
 func (m *Mobile) refreshSkillDefinitions(server *clientcore.ServerCore, workspace string) {
 	m.mu.Lock()
-	if m.skillTried == nil {
-		m.skillTried = map[string]bool{}
-	}
-	m.skillTried[workspace] = true
+	tok, start := clientcore.BeginFetchGate(&m.skillTried, workspace, server.ConfigStamp())
 	m.mu.Unlock()
+	if !start {
+		return
+	}
 	go func() {
 		list, err := server.Connection().SkillDefinitions(context.Background(), workspace)
 		m.onMain(func() {
 			m.mu.Lock()
+			if !clientcore.DoneFetchGate(&m.skillTried, workspace, tok) {
+				m.mu.Unlock()
+				return
+			}
 			if err != nil {
 				m.skillErr = err.Error()
-				delete(m.skillTried, workspace)
 				m.mu.Unlock()
 				return
 			}
@@ -638,7 +638,7 @@ func (m *Mobile) setSkillEnabled(workspace string, skill mobileSkillView, enable
 			if err != nil {
 				m.skillErr = err.Error()
 			}
-			delete(m.skillTried, workspace)
+			clientcore.ResetFetchGate(&m.skillTried, workspace)
 			m.mu.Unlock()
 			if err == nil {
 				m.invalidateSlashCatalog(workspace)
@@ -674,7 +674,7 @@ func (m *Mobile) submitSkillForm(server *clientcore.ServerCore, workspace string
 				m.mu.Unlock()
 				return
 			}
-			delete(m.skillTried, workspace)
+			clientcore.ResetFetchGate(&m.skillTried, workspace)
 			m.mu.Unlock()
 			m.leaveSettingsFormPath(skillFormRoutePath)
 			m.invalidateSlashCatalog(workspace)
@@ -708,7 +708,7 @@ func (m *Mobile) submitSkillDelete(server *clientcore.ServerCore, workspace, id 
 			m.skillDeleteID = ""
 			m.skillDetailOpen = false
 			m.skillDetailID = ""
-			delete(m.skillTried, workspace)
+			clientcore.ResetFetchGate(&m.skillTried, workspace)
 			m.mu.Unlock()
 			m.invalidateSlashCatalog(workspace)
 		})

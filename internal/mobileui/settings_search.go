@@ -6,6 +6,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/ijkzen/artemis/internal/clientcore"
 	"github.com/ijkzen/artemis/internal/clientui"
 	"github.com/ijkzen/artemis/internal/clientui/icons"
 )
@@ -66,19 +67,20 @@ func (m *Mobile) refetchMobileSettingsCategory(category string) {
 	defer m.mu.Unlock()
 	switch category {
 	case "servers":
-		m.devicesTried = nil
+		clientcore.ResetFetchGates(&m.devicesTried)
 	case "providers":
-		m.providersTried = nil
+		clientcore.ResetFetchGates(&m.providersTried)
 	case "agents":
-		m.agentTried = nil
+		clientcore.ResetFetchGates(&m.agentTried)
 	case "commands":
-		m.commandTried = nil
+		clientcore.ResetFetchGates(&m.commandTried)
 	case "skills":
-		m.skillTried = nil
+		clientcore.ResetFetchGates(&m.skillTried)
 	case "mcp":
-		m.mcpTried = nil
+		clientcore.ResetFetchGates(&m.mcpTried)
 	case "workspaces":
 		m.workspaceOverview = nil
+		m.workspaceOverviewGate = m.workspaceOverviewGate.Reset()
 	}
 }
 

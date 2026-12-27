@@ -70,26 +70,30 @@ func (d *Desktop) deviceClientLine(r deviceRow) string {
 	return line
 }
 
-// refreshDevices fetches the active server's paired devices once per
-// server: the tried mark goes on before the fetch leaves, so a repaint
-// during the fetch does not start a second one, and a failed fetch takes
-// the mark back off.
+// refreshDevices fetches the active server's paired devices through a
+// single-flight gate on server.DevicesStamp: it fetches on first build and
+// whenever the devices.changed feed event (or a reconnect/restart) advances
+// the stamp. Reads run silently in the background, so an open page swaps its
+// rows in place without a loading flash, and never overlaps two fetches.
 func (d *Desktop) refreshDevices(server *clientcore.ServerCore) {
 	serverID := server.ID()
+	stamp := server.DevicesStamp()
 	d.mu.Lock()
-	if d.devicesTried == nil {
-		d.devicesTried = map[string]bool{}
-	}
-	d.devicesTried[serverID] = true
+	tok, start := clientcore.BeginFetchGate(&d.devicesTried, serverID, stamp)
 	d.mu.Unlock()
+	if !start {
+		return
+	}
 	go func() {
 		list, err := server.Connection().Devices(context.Background())
 		d.onMain(func() {
 			d.mu.Lock()
 			defer d.mu.Unlock()
+			if !clientcore.DoneFetchGate(&d.devicesTried, serverID, tok) {
+				return
+			}
 			if err != nil {
 				d.devicesErr = err.Error()
-				delete(d.devicesTried, serverID)
 				return
 			}
 			d.devicesErr = ""
@@ -235,7 +239,6 @@ func (d *Desktop) serversSettings(c *ui.Context) {
 		d.mu.Lock()
 		devices := d.serverDevices[server.ID()]
 		devicesErr := d.devicesErr
-		tried := d.devicesTried[server.ID()]
 		d.mu.Unlock()
 
 		clientui.SettingsCard(c, func() {
@@ -337,9 +340,8 @@ func (d *Desktop) serversSettings(c *ui.Context) {
 				})
 			}
 		})
-		if !tried {
-			d.refreshDevices(server)
-		}
+		// Fresh check runs inside the gate (no-op when fresh or in flight).
+		d.refreshDevices(server)
 	}
 
 	// A failed add keeps its error until the modal reopens or succeeds.
@@ -950,7 +952,7 @@ func (d *Desktop) submitRename() {
 					if server, err := d.core.Server(serverID); err == nil {
 						d.mu.Lock()
 						delete(d.serverDevices, server.ID())
-						delete(d.devicesTried, server.ID())
+						clientcore.ResetFetchGate(&d.devicesTried, server.ID())
 						d.mu.Unlock()
 						d.refreshDevices(server)
 					}
@@ -1148,7 +1150,7 @@ func (d *Desktop) revokeDevice(server *clientcore.ServerCore, device string) {
 			}
 			d.devicesErr = ""
 			delete(d.serverDevices, serverID)
-			delete(d.devicesTried, serverID)
+			clientcore.ResetFetchGate(&d.devicesTried, serverID)
 			d.mu.Unlock()
 			if server, err := d.core.Server(serverID); err == nil {
 				d.refreshDevices(server)

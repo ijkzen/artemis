@@ -118,24 +118,29 @@ func (r serverDeviceRow) platformLine() string {
 	return clientui.DevicePlatformLine(r.os, r.osVersion, r.hostname)
 }
 
-// refreshDevices fetches the active server's paired devices once per
-// server, with the desktop's tried-mark discipline.
+// refreshDevices fetches the active server's paired devices through a
+// single-flight gate on server.DevicesStamp (mirrors the desktop page):
+// initial build fetches, then every devices.changed feed event or feed
+// reconnect silently refetches and swaps rows in place.
 func (m *Mobile) refreshDevices(server *clientcore.ServerCore) {
 	serverID := server.ID()
+	stamp := server.DevicesStamp()
 	m.mu.Lock()
-	if m.devicesTried == nil {
-		m.devicesTried = map[string]bool{}
-	}
-	m.devicesTried[serverID] = true
+	tok, start := clientcore.BeginFetchGate(&m.devicesTried, serverID, stamp)
 	m.mu.Unlock()
+	if !start {
+		return
+	}
 	go func() {
 		list, err := server.Connection().Devices(context.Background())
 		m.onMain(func() {
 			m.mu.Lock()
 			defer m.mu.Unlock()
+			if !clientcore.DoneFetchGate(&m.devicesTried, serverID, tok) {
+				return
+			}
 			if err != nil {
 				m.devicesErr = err.Error()
-				delete(m.devicesTried, serverID)
 				return
 			}
 			m.devicesErr = ""
@@ -351,7 +356,7 @@ func (m *Mobile) submitRename() {
 					if server, serverErr := m.core.Server(serverID); serverErr == nil {
 						m.mu.Lock()
 						delete(m.serverDevices, server.ID())
-						delete(m.devicesTried, server.ID())
+						clientcore.ResetFetchGate(&m.devicesTried, server.ID())
 						m.mu.Unlock()
 						m.refreshDevices(server)
 					}
@@ -423,7 +428,7 @@ func (m *Mobile) revokeDevice(server *clientcore.ServerCore, device string) {
 			}
 			m.devicesErr = ""
 			delete(m.serverDevices, serverID)
-			delete(m.devicesTried, serverID)
+			clientcore.ResetFetchGate(&m.devicesTried, serverID)
 			m.mu.Unlock()
 			if server, err := m.core.Server(serverID); err == nil {
 				m.refreshDevices(server)

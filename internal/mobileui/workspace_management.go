@@ -598,7 +598,10 @@ func (m *Mobile) mobileWorkspaceOverviewView(c *ui.Context) {
 		m.workspaceMode = "register"
 		return
 	}
-	if m.workspaceOverview == nil && !m.workspaceBusy {
+	m.mu.Lock()
+	overviewFetching := m.workspaceOverviewGate.InFlight
+	m.mu.Unlock()
+	if !m.workspaceBusy {
 		m.refreshMobileWorkspaceOverview()
 	}
 	scale := clientui.TextScale(c)
@@ -608,7 +611,7 @@ func (m *Mobile) mobileWorkspaceOverviewView(c *ui.Context) {
 				"sessions": overview.Sessions, "active": overview.ActiveExecutions,
 				"jobs": overview.Jobs, "ptys": overview.Ptys, "worktrees": overview.Worktrees,
 			})).FontSize(13 * scale).TextColor(t.TextMuted)
-		} else if m.workspaceBusy {
+		} else if m.workspaceBusy || overviewFetching {
 			ui.Text(c, msg(c, "settings.workspaces.loading", nil)).FontSize(13 * scale).
 				TextColor(t.TextMuted).Role(ui.RoleStatus)
 		}
@@ -788,14 +791,29 @@ func (m *Mobile) refreshMobileWorkspaceOverview() {
 	if !ok {
 		return
 	}
+	m.mu.Lock()
 	workspaceID := m.workspaceTarget
-	m.workspaceBusy = true
+	gate, tok, start := m.workspaceOverviewGate.Begin(server.WorkspaceStamp())
+	if !start {
+		m.mu.Unlock()
+		return
+	}
+	m.workspaceOverviewGate = gate
+	m.mu.Unlock()
 	go func() {
 		overview, err := server.Connection().WorkspaceOverview(context.Background(), workspaceID)
 		m.onMain(func() {
-			m.workspaceBusy = false
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			g, apply := m.workspaceOverviewGate.Done(tok)
+			m.workspaceOverviewGate = g
+			if !apply || m.workspaceTarget != workspaceID {
+				return
+			}
 			if err != nil {
-				m.workspaceErr = msgNow("settings.workspaces.overviewFailed", map[string]any{"error": mobileWorkspaceErrorText(err)})
+				if m.workspaceOverview == nil {
+					m.workspaceErr = msgNow("settings.workspaces.overviewFailed", map[string]any{"error": mobileWorkspaceErrorText(err)})
+				}
 			} else {
 				m.workspaceErr = ""
 				m.workspaceOverview = overview

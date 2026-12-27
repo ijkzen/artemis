@@ -155,8 +155,6 @@ func (d *Desktop) mcpSettings(c *ui.Context) {
 	d.mu.Lock()
 	list := d.mcpList
 	err := d.mcpErr
-	tried := d.mcpTried[workspace]
-	fetched := d.mcpFetchedStamp[workspace]
 	d.mu.Unlock()
 	if err != "" {
 		settingsError(c, err)
@@ -187,13 +185,9 @@ func (d *Desktop) mcpSettings(c *ui.Context) {
 			d.mcpGroup(c, server, workspace, filtered)
 		}
 	})
-	if !tried {
-		d.refreshMCP(server, workspace)
-	} else if fetched != server.MCPStamp() {
-		// A feed-driven MCP change — a background reconnect, another
-		// client's edit — refetches the open page.
-		d.refreshMCP(server, workspace)
-	}
+	// Stamp-gated inside refreshMCP: fetches once per MCP stamp, silently in
+	// the background, without overlapping in-flight reads.
+	d.refreshMCP(server, workspace)
 }
 
 // filterMCPRows keeps the rows the query matches, by the fields the
@@ -237,7 +231,7 @@ func (d *Desktop) mcpGroup(c *ui.Context, server *clientcore.ServerCore, workspa
 		})
 		if refresh.Clicked() {
 			d.mu.Lock()
-			delete(d.mcpTried, workspace)
+			clientcore.ResetFetchGate(&d.mcpTried, workspace)
 			d.mu.Unlock()
 			d.mcpRefreshing = true
 		}
@@ -1169,28 +1163,28 @@ func (d *Desktop) mcpDeleteDialog(c *ui.Context) {
 }
 
 // refreshMCP fetches the workspace's MCP servers once per workspace, the
-// tried-map discipline the data pages share: the mark goes on before the
-// fetch leaves, and an error takes it off so a later build retries.
+// single-flight gate on server.MCPStamp: the stamp is captured before the
+// fetch leaves and InFlight holds until Done, so a burst of MCP events never
+// overlaps reads or rolls a newer list back; an error settles until the next
+// stamp change or manual refresh instead of retrying every frame.
 func (d *Desktop) refreshMCP(server *clientcore.ServerCore, workspace string) {
 	d.mu.Lock()
-	if d.mcpTried == nil {
-		d.mcpTried = map[string]bool{}
-	}
-	d.mcpTried[workspace] = true
-	if d.mcpFetchedStamp == nil {
-		d.mcpFetchedStamp = map[string]int64{}
-	}
-	d.mcpFetchedStamp[workspace] = server.MCPStamp()
+	tok, start := clientcore.BeginFetchGate(&d.mcpTried, workspace, server.MCPStamp())
 	d.mu.Unlock()
+	if !start {
+		return
+	}
 	go func() {
 		list, err := server.Connection().MCPServers(context.Background(), workspace)
 		d.onMain(func() {
-			d.mcpRefreshing = false
 			d.mu.Lock()
 			defer d.mu.Unlock()
+			if !clientcore.DoneFetchGate(&d.mcpTried, workspace, tok) {
+				return
+			}
+			d.mcpRefreshing = false
 			if err != nil {
 				d.mcpErr = err.Error()
-				delete(d.mcpTried, workspace)
 				return
 			}
 			d.mcpErr = ""
@@ -1252,7 +1246,7 @@ func (d *Desktop) toggleMCPServer(server *clientcore.ServerCore, workspace strin
 				return
 			}
 			d.mcpErr = ""
-			delete(d.mcpTried, workspace)
+			clientcore.ResetFetchGate(&d.mcpTried, workspace)
 			d.mu.Unlock()
 		})
 	}()
@@ -1303,7 +1297,7 @@ func (d *Desktop) submitMCPForm(server *clientcore.ServerCore, workspace string)
 			}
 			d.mcpFormOpen = false
 			d.mu.Lock()
-			delete(d.mcpTried, workspace)
+			clientcore.ResetFetchGate(&d.mcpTried, workspace)
 			d.mu.Unlock()
 		})
 	}()
@@ -1331,7 +1325,7 @@ func (d *Desktop) submitMCPDelete(server *clientcore.ServerCore, workspace, name
 			d.mu.Lock()
 			d.mcpDeleteOpen = false
 			d.mcpDeleteName = ""
-			delete(d.mcpTried, workspace)
+			clientcore.ResetFetchGate(&d.mcpTried, workspace)
 			d.mu.Unlock()
 			d.mcpFormOpen = false
 			d.mcpFormEdit = ""

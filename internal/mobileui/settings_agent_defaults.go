@@ -29,12 +29,13 @@ func (m *Mobile) agentDefaultsCard(c *ui.Context) {
 	err := m.configDefaultErr
 	note := m.configDefaultNote
 	shown, fetching := m.composerConfig[serverID].revision, m.configValuesFetching
+	fetchedStamp := m.configValuesFetchedStamp
 	m.mu.Unlock()
-	// An external config change — another client's edit — refetches the
-	// open card: the feed's revision moves past the one the shown values
-	// were read at. This client's own patches refetch through their action
-	// path.
-	if revision := server.ConfigRevision(); revision != "" && revision != shown && !fetching {
+	// An external config change refetches the open card on a live revision
+	// change and after a feed reconnect whose ConfigStamp moved (missed
+	// transient config.updated events during a gap are covered).
+	revision := server.ConfigRevision()
+	if !fetching && ((revision != "" && revision != shown) || fetchedStamp != server.ConfigStamp()) {
 		m.refreshConfigValues()
 	}
 	defaults := m.composerDefaults()

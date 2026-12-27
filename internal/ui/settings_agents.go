@@ -209,7 +209,6 @@ func (d *Desktop) agentsSettings(c *ui.Context) {
 		return
 	}
 	d.mu.Lock()
-	tried := d.agentTried[workspace]
 	list := d.agentList[workspace]
 	err := d.agentErr
 	d.mu.Unlock()
@@ -229,7 +228,7 @@ func (d *Desktop) agentsSettings(c *ui.Context) {
 		refresh.Children(func() { ui.Icon(c, icons.RefreshCw).FontSize(14).TextColor(t.TextMuted) })
 		if refresh.Clicked() {
 			d.mu.Lock()
-			delete(d.agentTried, workspace)
+			clientcore.ResetFetchGate(&d.agentTried, workspace)
 			d.mu.Unlock()
 		}
 		clientui.SearchField(c, clientui.SearchFieldOptions{
@@ -257,9 +256,7 @@ func (d *Desktop) agentsSettings(c *ui.Context) {
 			ui.Text(c, msg(c, "settings.agents.noMatches", nil)).FontSize(12).TextColor(t.TextMuted)
 		})
 	}
-	if !tried {
-		d.refreshAgents(server, workspace)
-	}
+	d.refreshAgents(server, workspace)
 }
 
 // agentDefaultsCard is the page's defaults card, above the usage groups:
@@ -278,12 +275,13 @@ func (d *Desktop) agentDefaultsCard(c *ui.Context) {
 	err := d.configDefaultErr
 	note := d.configDefaultNote
 	shown, fetching := d.configDefaultsRevision, d.configDefaultsFetching
+	fetchedStamp := d.configDefaultsFetchedStamp
 	d.mu.Unlock()
-	// An external config change — another client's edit — refetches the
-	// open card: the feed's revision moves past the one the shown values
-	// were read at. This client's own patches refetch through their action
-	// path.
-	if revision := server.ConfigRevision(); revision != "" && revision != shown && !fetching {
+	// An external config change — another client's edit — refetches the open
+	// card, both on a live revision change and after a feed reconnect whose
+	// ConfigStamp moved (missed transient config.updated events are covered).
+	revision := server.ConfigRevision()
+	if !fetching && ((revision != "" && revision != shown) || fetchedStamp != server.ConfigStamp()) {
 		d.refreshConfigValues()
 	}
 	ui.Text(c, msg(c, "settings.agents.defaultsTitle", nil)).Bold().FontSize(12).TextColor(t.TextMuted)
@@ -970,18 +968,21 @@ func (d *Desktop) agentDeleteDialog(c *ui.Context) {
 // and an error takes it off so a later build retries.
 func (d *Desktop) refreshAgents(server *clientcore.ServerCore, workspace string) {
 	d.mu.Lock()
-	if d.agentTried == nil {
-		d.agentTried = map[string]bool{}
-	}
-	d.agentTried[workspace] = true
+	tok, start := clientcore.BeginFetchGate(&d.agentTried, workspace, server.ConfigStamp())
 	d.mu.Unlock()
+	if !start {
+		return
+	}
 	go func() {
 		list, err := server.Connection().AgentDefinitions(context.Background(), workspace)
 		d.onMain(func() {
 			d.mu.Lock()
+			if !clientcore.DoneFetchGate(&d.agentTried, workspace, tok) {
+				d.mu.Unlock()
+				return
+			}
 			if err != nil {
 				d.agentErr = err.Error()
-				delete(d.agentTried, workspace)
 				d.mu.Unlock()
 				return
 			}
@@ -1053,7 +1054,7 @@ func (d *Desktop) setAgentEnabled(workspace string, agent agentView, enabled boo
 			if err != nil {
 				d.agentErr = err.Error()
 			}
-			delete(d.agentTried, workspace)
+			clientcore.ResetFetchGate(&d.agentTried, workspace)
 			d.mu.Unlock()
 		})
 	}()
@@ -1083,7 +1084,7 @@ func (d *Desktop) setAgentOverride(workspace string, agent agentView, model, tho
 			if err != nil {
 				d.agentErr = err.Error()
 			}
-			delete(d.agentTried, workspace)
+			clientcore.ResetFetchGate(&d.agentTried, workspace)
 			d.mu.Unlock()
 		})
 	}()
@@ -1129,7 +1130,7 @@ func (d *Desktop) submitAgentForm(server *clientcore.ServerCore, workspace, edit
 				return
 			}
 			d.agentFormOpen = false
-			delete(d.agentTried, workspace)
+			clientcore.ResetFetchGate(&d.agentTried, workspace)
 			d.mu.Unlock()
 		})
 	}()
@@ -1161,7 +1162,7 @@ func (d *Desktop) submitAgentDelete(server *clientcore.ServerCore, workspace, id
 			d.agentDeleteID = ""
 			d.agentFormOpen = false
 			d.agentFormEdit = ""
-			delete(d.agentTried, workspace)
+			clientcore.ResetFetchGate(&d.agentTried, workspace)
 			d.mu.Unlock()
 		})
 	}()

@@ -304,6 +304,21 @@ func TestDecodeEventDataConversationEvents(t *testing.T) {
 			data:      `{"server":"docs"}`,
 			want:      &protocol.MCPResourcesChangedData{Server: "docs"},
 		},
+		{
+			eventType: protocol.EventDevicesChanged,
+			data:      `{"deviceID":"dev_1"}`,
+			want:      &protocol.DevicesChangedData{DeviceID: "dev_1"},
+		},
+		{
+			eventType: protocol.EventCredentialsChanged,
+			data:      `{"scope":"providers","id":"openai"}`,
+			want:      &protocol.CredentialsChangedData{Scope: "providers", ID: "openai"},
+		},
+		{
+			eventType: protocol.EventAutomationsChanged,
+			data:      `{}`,
+			want:      &protocol.AutomationsChangedData{},
+		},
 	}
 	for _, tc := range tests {
 		got, err := protocol.DecodeEventData(tc.eventType, protocol.EventVersion1, []byte(tc.data))

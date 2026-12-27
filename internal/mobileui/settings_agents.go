@@ -206,7 +206,6 @@ func (m *Mobile) agentsListView(c *ui.Context) {
 		return
 	}
 	m.mu.Lock()
-	tried := m.agentTried[workspace]
 	list := m.agentList[workspace]
 	agentsErr := m.agentErr
 	m.mu.Unlock()
@@ -217,7 +216,7 @@ func (m *Mobile) agentsListView(c *ui.Context) {
 			if clientui.QuietIcon(c, "agents-refresh", refreshLabel, refreshLabel, icons.RefreshCw,
 				clientui.QuietIconOptions{Density: clientui.DensityComfortable}).Clicked() {
 				m.mu.Lock()
-				delete(m.agentTried, workspace)
+				clientcore.ResetFetchGate(&m.agentTried, workspace)
 				m.mu.Unlock()
 			}
 			if clientui.QuietIcon(c, "agents-new", newLabel, newLabel, icons.Plus,
@@ -258,9 +257,7 @@ func (m *Mobile) agentsListView(c *ui.Context) {
 			})
 		})
 	})
-	if !tried {
-		m.refreshAgents(server, workspace)
-	}
+	m.refreshAgents(server, workspace)
 }
 
 // agentGroupCard renders one usage group's titled card with its usage hint.
@@ -854,18 +851,21 @@ func (m *Mobile) agentDeleteDialog(c *ui.Context) {
 // fetch leaves, and an error takes it off so a later build retries.
 func (m *Mobile) refreshAgents(server *clientcore.ServerCore, workspace string) {
 	m.mu.Lock()
-	if m.agentTried == nil {
-		m.agentTried = map[string]bool{}
-	}
-	m.agentTried[workspace] = true
+	tok, start := clientcore.BeginFetchGate(&m.agentTried, workspace, server.ConfigStamp())
 	m.mu.Unlock()
+	if !start {
+		return
+	}
 	go func() {
 		list, err := server.Connection().AgentDefinitions(context.Background(), workspace)
 		m.onMain(func() {
 			m.mu.Lock()
+			if !clientcore.DoneFetchGate(&m.agentTried, workspace, tok) {
+				m.mu.Unlock()
+				return
+			}
 			if err != nil {
 				m.agentErr = err.Error()
-				delete(m.agentTried, workspace)
 				m.mu.Unlock()
 				return
 			}
@@ -937,7 +937,7 @@ func (m *Mobile) setAgentEnabled(workspace string, agent mobileAgentView, enable
 			if err != nil {
 				m.agentErr = err.Error()
 			}
-			delete(m.agentTried, workspace)
+			clientcore.ResetFetchGate(&m.agentTried, workspace)
 			m.mu.Unlock()
 		})
 	}()
@@ -967,7 +967,7 @@ func (m *Mobile) setAgentOverride(workspace string, agent mobileAgentView, model
 			if err != nil {
 				m.agentErr = err.Error()
 			}
-			delete(m.agentTried, workspace)
+			clientcore.ResetFetchGate(&m.agentTried, workspace)
 			m.mu.Unlock()
 		})
 	}()
@@ -1012,7 +1012,7 @@ func (m *Mobile) submitAgentForm(server *clientcore.ServerCore, workspace, editi
 				m.mu.Unlock()
 				return
 			}
-			delete(m.agentTried, workspace)
+			clientcore.ResetFetchGate(&m.agentTried, workspace)
 			m.mu.Unlock()
 			m.leaveSettingsFormPath(agentFormRoutePath)
 		})
@@ -1044,7 +1044,7 @@ func (m *Mobile) submitAgentDelete(server *clientcore.ServerCore, workspace, id 
 			m.agentDeleteOpen = false
 			m.agentDeleteID = ""
 			m.agentFormEdit = ""
-			delete(m.agentTried, workspace)
+			clientcore.ResetFetchGate(&m.agentTried, workspace)
 			m.mu.Unlock()
 			m.leaveSettingsFormPath(agentFormRoutePath)
 		})

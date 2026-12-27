@@ -29,6 +29,8 @@ type AutomationsController struct {
 	loaded       bool
 	loadErr      string
 	refreshing   bool
+	listGate     clientcore.FetchGate
+	runsStamp    int64
 	operation    string
 	busy         map[string]bool
 	runs         map[string]automationRunsState
@@ -179,6 +181,8 @@ func (a *AutomationsController) SetServer(server *clientcore.ServerCore) {
 	a.modelsTried = false
 	a.modelsErr = ""
 	a.runs = map[string]automationRunsState{}
+	a.listGate = a.listGate.Reset()
+	a.runsStamp = 0
 	a.view = "list"
 	a.tab = "settings"
 	a.historyToken++
@@ -203,25 +207,74 @@ func (a *AutomationsController) Open(server *clientcore.ServerCore) {
 	a.Refresh()
 }
 
-// Refresh reloads the task list.
+// Refresh reloads the task list on demand (manual refresh or own action),
+// still single-flighted through listGate.
 func (a *AutomationsController) Refresh() {
 	a.mu.Lock()
 	server := a.server
-	if server == nil || a.refreshing {
+	if server == nil {
 		a.mu.Unlock()
 		return
 	}
+	gate, tok, start := a.listGate.BeginForce(server.AutomationsStamp())
+	if !start {
+		a.mu.Unlock()
+		return
+	}
+	a.listGate = gate
 	a.refreshing = true
 	a.loading = !a.loaded
 	a.loadErr = ""
 	a.mu.Unlock()
+	a.launchListFetch(server, tok)
+}
+
+// EnsureFresh checks server.AutomationsStamp during render. It silently
+// reloads the task list (and open run history) when the feed reported
+// automations.changed or a feed reconnect, without touching the edit form
+// or clearing the rows already on screen.
+func (a *AutomationsController) EnsureFresh() {
+	a.mu.Lock()
+	server := a.server
+	if server == nil {
+		a.mu.Unlock()
+		return
+	}
+	stamp := server.AutomationsStamp()
+	gate, tok, start := a.listGate.Begin(stamp)
+	if start {
+		a.listGate = gate
+		a.refreshing = true
+		a.loading = !a.loaded
+		a.loadErr = ""
+	}
+	view, tab, editing, runsStamp := a.view, a.tab, a.form.EditingID, a.runsStamp
+	a.mu.Unlock()
+	if start {
+		a.launchListFetch(server, tok)
+	}
+	if view == "edit" && tab == "history" && editing != "" && runsStamp != stamp {
+		a.loadRuns(editing)
+	}
+}
+
+func (a *AutomationsController) launchListFetch(server *clientcore.ServerCore, tok clientcore.FetchToken) {
 	a.signal()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		list, err := server.ListAutomations(ctx)
 		a.mu.Lock()
+		g, apply := a.listGate.Done(tok)
+		a.listGate = g
+		if !apply {
+			a.refreshing = a.listGate.InFlight
+			a.mu.Unlock()
+			return
+		}
 		if a.server != server {
+			a.refreshing = false
+			a.loading = false
 			a.mu.Unlock()
 			return
 		}
@@ -993,6 +1046,7 @@ func (a *AutomationsController) loadRuns(id string) {
 	}
 	entry.loading = true
 	a.runs[id] = entry
+	a.runsStamp = server.AutomationsStamp()
 	a.mu.Unlock()
 	a.signal()
 	go func() {

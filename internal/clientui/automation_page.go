@@ -13,6 +13,7 @@ import (
 // its shell. The shell places it in the main content area and calls
 // AutomationsDialogs at the root of its view for modals.
 func AutomationsPage(c *ui.Context, ctrl *AutomationsController, o AutomationsPageOptions) ui.Element {
+	ctrl.EnsureFresh()
 	ctrl.applyPendingBaseline()
 	snap := ctrl.snapshot()
 	width := automationPageWidth(c, o)

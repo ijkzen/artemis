@@ -114,28 +114,29 @@ type providerConfirm struct {
 	id string
 }
 
-// refreshProviders fetches the active server's redacted provider list once
-// per server.
+// refreshProviders refetches the provider list through a single-flight gate
+// on ConfigStamp+CredentialsStamp (both monotonic counters, so their sum
+// advances whenever either domain changes). It runs silently in the
+// background without clearing the shown list or touching editor drafts.
 func (d *Desktop) refreshProviders(server *clientcore.ServerCore) {
 	serverID := server.ID()
+	stamp := server.ConfigStamp() + server.CredentialsStamp()
 	d.mu.Lock()
-	if d.providersTried == nil {
-		d.providersTried = map[string]bool{}
-	}
-	d.providersTried[serverID] = true
-	if d.providersFetchedRevision == nil {
-		d.providersFetchedRevision = map[string]string{}
-	}
-	d.providersFetchedRevision[serverID] = server.ConfigRevision()
+	tok, start := clientcore.BeginFetchGate(&d.providersTried, serverID, stamp)
 	d.mu.Unlock()
+	if !start {
+		return
+	}
 	go func() {
 		list, err := server.Connection().Providers(context.Background())
 		d.onMain(func() {
 			d.mu.Lock()
 			defer d.mu.Unlock()
+			if !clientcore.DoneFetchGate(&d.providersTried, serverID, tok) {
+				return
+			}
 			if err != nil {
 				d.providersErr = err.Error()
-				delete(d.providersTried, serverID)
 				return
 			}
 			d.providersErr = ""
@@ -158,6 +159,30 @@ func (d *Desktop) refreshProviders(server *clientcore.ServerCore) {
 	}()
 }
 
+// refreshProviderDetailIfStale reloads the open provider's document and
+// models when an external config edit bumped ConfigStamp. The caller only
+// calls it with no inline field focused; loadProviderDocument re-checks the
+// draft is still clean before applying so an unsaved keystroke is never lost.
+func (d *Desktop) refreshProviderDetailIfStale(server *clientcore.ServerCore) {
+	d.mu.Lock()
+	open := d.openProvider
+	doc := d.providerDoc
+	docStamp := d.providerDocFetchedStamp
+	modelsStamp := d.providerModelsFetchedStamp
+	modelsLoaded := d.providerModels != nil
+	revision := server.ConfigStamp()
+	d.mu.Unlock()
+	if open == "" {
+		return
+	}
+	if doc != nil && doc.id == open && docStamp != revision {
+		d.loadProviderDocument(server, open)
+	}
+	if modelsLoaded && modelsStamp != revision {
+		d.loadProviderModels(server, open)
+	}
+}
+
 // providersPage is the settings page's split view.
 func (d *Desktop) providersPage(c *ui.Context) {
 	server, _, ok := d.activeServer()
@@ -166,8 +191,6 @@ func (d *Desktop) providersPage(c *ui.Context) {
 		return
 	}
 	d.mu.Lock()
-	tried := d.providersTried[server.ID()]
-	fetched := d.providersFetchedRevision[server.ID()]
 	open := d.openProvider
 	creating := d.providerCreating
 	doc := d.providerDoc
@@ -176,13 +199,12 @@ func (d *Desktop) providersPage(c *ui.Context) {
 	models := d.providerModels
 	d.mu.Unlock()
 
-	if !tried {
-		d.refreshProviders(server)
-	} else if revision := server.ConfigRevision(); revision != "" && fetched != revision && d.settingsFocus == "" {
-		// An external config change — another client's provider edit —
-		// refetches the open page; the editor's own saves refetch through
-		// their action paths, and a focused field keeps its draft.
-		d.refreshProviders(server)
+	// List refetches are stamp-gated inside refreshProviders and never touch
+	// the form; the open detail refreshes only when no field is focused, and
+	// its loader still refuses to overwrite a dirty draft.
+	d.refreshProviders(server)
+	if d.settingsFocus == "" && !creating {
+		d.refreshProviderDetailIfStale(server)
 	}
 	if open == "" && !creating {
 		if first, ok := d.firstSelectableProvider(); ok {
@@ -389,6 +411,7 @@ func (d *Desktop) loadProviderDocument(server *clientcore.ServerCore, id string)
 	}
 	d.providerDocLoading = true
 	d.providerDocLoadingID = id
+	d.providerDocFetchedStamp = server.ConfigStamp()
 	d.providerDocErr = ""
 	d.mu.Unlock()
 	go func() {
@@ -414,6 +437,11 @@ func (d *Desktop) loadProviderDocument(server *clientcore.ServerCore, id string)
 				authType: doc.Provider.Auth.Type,
 				envNames: strings.Join(doc.Provider.Auth.Env, ", "),
 				enabled:  !doc.Provider.Disabled,
+			}
+			if d.providerDoc != nil && d.providerDoc.id == id && d.providerDoc.form != nil {
+				if d.settingsFocus != "" || *d.providerDoc.form != d.providerDoc.original {
+					return // a draft started or gained focus mid-read: never clobber it
+				}
 			}
 			d.providerDoc = &providerDocState{
 				id:       doc.ID,
@@ -1194,10 +1222,7 @@ func (d *Desktop) submitProviderDraft(server *clientcore.ServerCore) {
 					d.providersNote = ""
 					d.providersErr = providerErrorText(credentialErr.Error())
 				}
-				if d.providersTried == nil {
-					d.providersTried = map[string]bool{}
-				}
-				delete(d.providersTried, server.ID())
+				clientcore.ResetFetchGate(&d.providersTried, server.ID())
 				d.mu.Unlock()
 				d.refreshModelCatalog(server)
 			})
@@ -1354,10 +1379,7 @@ func (d *Desktop) saveProviderDocument(server *clientcore.ServerCore, doc *provi
 			d.providerDoc.revision = written.Revision
 			d.providerDoc.source = "configured"
 			d.providerDoc.original = saved
-			if d.providersTried == nil {
-				d.providersTried = map[string]bool{}
-			}
-			delete(d.providersTried, server.ID())
+			clientcore.ResetFetchGate(&d.providersTried, server.ID())
 			d.mu.Unlock()
 			if queued {
 				d.saveProviderDocument(server, doc)
@@ -1419,10 +1441,7 @@ func (d *Desktop) deleteProvider(server *clientcore.ServerCore, id, baseRevision
 			d.providerModelsRevision = ""
 			d.providersNote = ""
 			d.providerFeedback = nil
-			if d.providersTried == nil {
-				d.providersTried = map[string]bool{}
-			}
-			delete(d.providersTried, server.ID())
+			clientcore.ResetFetchGate(&d.providersTried, server.ID())
 			d.mu.Unlock()
 			d.refreshModelCatalog(server)
 		})

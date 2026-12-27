@@ -320,8 +320,12 @@ Events are read three ways, one per job:
 
 `Events(ctx)` is the global feed: a volatile notice that something happened,
 scoped to its workspace and session. It starts live, never replays, and is
-never the ledger. After a disconnect, rebuild from `SessionSync` and
-`SessionLog`, or use `WatchSession`.
+never the ledger. Server-scoped transient invalidations ride the same feed
+with no session attached (`config.updated`, `mcp.*`, `devices.changed`,
+`credentials.changed`, `automations.changed`); because they are not replayed
+across a disconnect, a client keeping open settings views live should refetch
+its open views on reconnect. After a disconnect, rebuild from `SessionSync`
+and `SessionLog`, or use `WatchSession`.
 
 Streams are `iter.Seq2[protocol.EventEnvelope, error]` iterators that end
 with the error that stopped them: an `*sdk.APIError` when the server refuses

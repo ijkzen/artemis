@@ -126,7 +126,6 @@ func (d *Desktop) skillsSettings(c *ui.Context) {
 		d.skillScope = "user"
 	}
 	d.mu.Lock()
-	tried := d.skillTried[workspace]
 	list := d.skillList[workspace]
 	diagnostics := d.skillDiagnostics
 	err := d.skillErr
@@ -221,9 +220,7 @@ func (d *Desktop) skillsSettings(c *ui.Context) {
 			}
 		})
 	}
-	if !tried {
-		d.refreshSkillDefinitions(server, workspace)
-	}
+	d.refreshSkillDefinitions(server, workspace)
 }
 
 // skillWorkspaceName names the workspace the page reads, the label the
@@ -356,7 +353,7 @@ func (d *Desktop) skillsRefreshButton(c *ui.Context) {
 		if server, _, ok := d.activeServer(); ok {
 			if workspace, has := d.settingsWorkspaceString(server); has {
 				d.mu.Lock()
-				delete(d.skillTried, workspace)
+				clientcore.ResetFetchGate(&d.skillTried, workspace)
 				d.mu.Unlock()
 			}
 		}
@@ -710,18 +707,21 @@ func (d *Desktop) skillFormPage(c *ui.Context) {
 // and an error takes it off so a later build retries.
 func (d *Desktop) refreshSkillDefinitions(server *clientcore.ServerCore, workspace string) {
 	d.mu.Lock()
-	if d.skillTried == nil {
-		d.skillTried = map[string]bool{}
-	}
-	d.skillTried[workspace] = true
+	tok, start := clientcore.BeginFetchGate(&d.skillTried, workspace, server.ConfigStamp())
 	d.mu.Unlock()
+	if !start {
+		return
+	}
 	go func() {
 		list, err := server.Connection().SkillDefinitions(context.Background(), workspace)
 		d.onMain(func() {
 			d.mu.Lock()
+			if !clientcore.DoneFetchGate(&d.skillTried, workspace, tok) {
+				d.mu.Unlock()
+				return
+			}
 			if err != nil {
 				d.skillErr = err.Error()
-				delete(d.skillTried, workspace)
 				d.mu.Unlock()
 				return
 			}
@@ -786,7 +786,7 @@ func (d *Desktop) setSkillEnabled(workspace string, skill skillView, enabled boo
 			if err != nil {
 				d.skillErr = err.Error()
 			}
-			delete(d.skillTried, workspace)
+			clientcore.ResetFetchGate(&d.skillTried, workspace)
 			d.mu.Unlock()
 			if err == nil {
 				d.invalidateSlashCatalog(workspace)
@@ -823,7 +823,7 @@ func (d *Desktop) submitSkillForm(server *clientcore.ServerCore, workspace strin
 				return
 			}
 			d.skillFormOpen = false
-			delete(d.skillTried, workspace)
+			clientcore.ResetFetchGate(&d.skillTried, workspace)
 			d.mu.Unlock()
 			if err == nil {
 				d.invalidateSlashCatalog(workspace)
@@ -858,7 +858,7 @@ func (d *Desktop) submitSkillDelete(server *clientcore.ServerCore, workspace, id
 			d.skillDeleteID = ""
 			d.skillDetailOpen = false
 			d.skillDetailID = ""
-			delete(d.skillTried, workspace)
+			clientcore.ResetFetchGate(&d.skillTried, workspace)
 			d.mu.Unlock()
 			if err == nil {
 				d.invalidateSlashCatalog(workspace)

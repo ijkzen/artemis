@@ -55,6 +55,18 @@ type ServerCore struct {
 	// mcpStamp advances on every MCP status, tool-change, and resource-change
 	// feed event. An open MCP page compares the stamp it fetched at.
 	mcpStamp int64
+	// Monotonic settings invalidation stamps (ADR-0026). Each advances on its
+	// domain's transient feed events and on a restored global feed or server
+	// restart, because transient events are not replayed after a gap. Open
+	// settings pages compare their fetch-time stamp and refetch once.
+	configStamp      int64
+	devicesStamp     int64
+	credentialsStamp int64
+	automationsStamp int64
+	// workspaceStamp advances on coarse workspace/session/execution/job
+	// lifecycle changes that move the workspace overview counters, never on
+	// per-token streaming deltas.
+	workspaceStamp int64
 	// restartedAt is the server.restarted event's time, zero until one
 	// arrives. The shells key a one-shot notice and their volatile-flag
 	// cleanup off its change.
@@ -282,6 +294,47 @@ func (s *ServerCore) MCPStamp() int64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.mcpStamp
+}
+
+// ConfigStamp advances on every config.updated event and on feed
+// reconnect/server restart. Unlike ConfigRevision it needs no non-empty hash
+// baseline and never misses an invalidation that happened during a gap.
+func (s *ServerCore) ConfigStamp() int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.configStamp
+}
+
+// DevicesStamp advances on devices.changed and on feed reconnect/restart.
+func (s *ServerCore) DevicesStamp() int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.devicesStamp
+}
+
+// CredentialsStamp advances on credentials.changed and on feed
+// reconnect/restart. Providers pages combine it with ConfigStamp via
+// ProvidersStamp.
+func (s *ServerCore) CredentialsStamp() int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.credentialsStamp
+}
+
+// AutomationsStamp advances on automations.changed and on feed
+// reconnect/restart.
+func (s *ServerCore) AutomationsStamp() int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.automationsStamp
+}
+
+// WorkspaceStamp advances on coarse workspace, session, execution, and job
+// lifecycle events and on feed reconnect/restart.
+func (s *ServerCore) WorkspaceStamp() int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.workspaceStamp
 }
 
 // RestartedAt is the server.restarted event's time, zero until one arrives.

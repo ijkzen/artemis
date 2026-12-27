@@ -198,6 +198,19 @@ const (
 	// EventMCPResourcesChanged reports that one MCP server's resource list
 	// changed. It is transient.
 	EventMCPResourcesChanged = "mcp.resources_changed"
+
+	// EventDevicesChanged reports that the paired-device list changed: a
+	// claim (direct or relay), rename, self-reported metadata update, revoke,
+	// or delete. It is transient: clients re-read GET /devices.
+	EventDevicesChanged = "devices.changed"
+	// EventCredentialsChanged reports that a credential entry was stored or
+	// deleted. It is transient and never carries a secret value: clients
+	// re-read the affected listing.
+	EventCredentialsChanged = "credentials.changed"
+	// EventAutomationsChanged reports that scheduled tasks or their run
+	// history changed. It is transient: clients re-read the task list (and
+	// open run history).
+	EventAutomationsChanged = "automations.changed"
 )
 
 // EventVersion1 is the first shape version of every event type in protocol
@@ -914,6 +927,26 @@ type JobUpdatedData struct {
 	EndedAt   int64  `json:"endedAt,omitempty"`
 }
 
+// DevicesChangedData is the payload of the transient devices.changed event.
+// DeviceID is the device that changed when known, for diagnostics only;
+// clients always refetch the whole list so ordering and fields stay coherent.
+type DevicesChangedData struct {
+	DeviceID string `json:"deviceID,omitempty"`
+}
+
+// CredentialsChangedData is the payload of the transient
+// credentials.changed event. It names only the key scope and ID, never a
+// credential value.
+type CredentialsChangedData struct {
+	Scope string `json:"scope,omitempty"`
+	ID    string `json:"id,omitempty"`
+}
+
+// AutomationsChangedData is the payload of the transient
+// automations.changed event. Clients re-read the task list and any open run
+// history rather than merging per-row deltas.
+type AutomationsChangedData struct{}
+
 // SessionUnreadChangedData is the payload of the transient
 // session.unread.changed event. Zero means the session was read; any other
 // value is the marker that made it unread. The envelope carries the session
@@ -981,6 +1014,9 @@ func (*ConfigUpdatedData) eventData()            {}
 func (*WorkspaceCreatedData) eventData()         {}
 func (*WorkspaceUpdatedData) eventData()         {}
 func (*WorkspaceDeletedData) eventData()         {}
+func (*DevicesChangedData) eventData()           {}
+func (*CredentialsChangedData) eventData()       {}
+func (*AutomationsChangedData) eventData()       {}
 
 var (
 	// ErrUnknownEventType reports an event type this decoder does not know.
@@ -1053,6 +1089,9 @@ var latestVersions = map[string]int64{
 	EventWorkspaceCreated:         EventVersion1,
 	EventWorkspaceUpdated:         EventVersion1,
 	EventWorkspaceDeleted:         EventVersion1,
+	EventDevicesChanged:           EventVersion1,
+	EventCredentialsChanged:       EventVersion1,
+	EventAutomationsChanged:       EventVersion1,
 }
 
 // UnknownEventVersion reports whether eventType is known but version is not.
@@ -1191,6 +1230,12 @@ func DecodeEventData(eventType string, version int64, data []byte) (EventData, e
 		target = &WorkspaceUpdatedData{}
 	case EventWorkspaceDeleted:
 		target = &WorkspaceDeletedData{}
+	case EventDevicesChanged:
+		target = &DevicesChangedData{}
+	case EventCredentialsChanged:
+		target = &CredentialsChangedData{}
+	case EventAutomationsChanged:
+		target = &AutomationsChangedData{}
 	default:
 		return nil, fmt.Errorf("%w: %s", ErrUnknownEventType, eventType)
 	}
