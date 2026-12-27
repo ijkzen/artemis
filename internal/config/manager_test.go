@@ -138,6 +138,19 @@ func TestReloadWithoutChangesPublishesNothing(t *testing.T) {
 	manager.WatchWorkspace(f.root)
 	manager.Resolve(f.root)
 	manager.Global()
+	// Resolve/Global seeded m.spaces and m.global synchronously. Before they
+	// did, an early reconcile refresh could have published a previous==nil
+	// initial event for unchanged content; drain those so only post-seed
+	// publications are checked. Once seeded with the current on-disk revision,
+	// both Reload and further reconcile refreshes compare equal revisions and
+	// never publish for unchanged content.
+	for drained := false; !drained; {
+		select {
+		case <-events:
+		default:
+			drained = true
+		}
+	}
 	// The no-edit paths: an explicit reload and the reconcile tick.
 	manager.Reload("")
 	manager.Reload(f.root)
