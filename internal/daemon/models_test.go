@@ -89,8 +89,7 @@ func modelTestServer(t *testing.T) (*httptest.Server, *state.Store) {
 			}
 		}
 	}`)
-	manager := config.New(config.Options{Home: base, ConfigHome: configHome})
-	t.Cleanup(manager.Close)
+	manager := newTestConfigManager(t, config.Options{Home: base, ConfigHome: configHome})
 	store, err := state.Open(context.Background(), t.TempDir())
 	if err != nil {
 		t.Fatalf("state.Open: %v", err)

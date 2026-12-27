@@ -33,6 +33,7 @@ func TestPurgeOrphanProviderCredentials(t *testing.T) {
 		t.Fatalf("write config: %v", err)
 	}
 	configs := config.New(config.Options{Home: base, ConfigHome: configHome})
+	configs.Close()
 	t.Cleanup(configs.Close)
 
 	workspaces, err := state.Open(context.Background(), t.TempDir())

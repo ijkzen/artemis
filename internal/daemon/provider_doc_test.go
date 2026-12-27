@@ -44,8 +44,7 @@ func newProviderDocHarness(t *testing.T, document string) *providerDocHarness {
 	if document != "" {
 		writeConfig(t, configPath, document)
 	}
-	manager := config.New(config.Options{Home: base, ConfigHome: configHome})
-	t.Cleanup(manager.Close)
+	manager := newTestConfigManager(t, config.Options{Home: base, ConfigHome: configHome})
 
 	store, err := state.Open(context.Background(), t.TempDir())
 	if err != nil {

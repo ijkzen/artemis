@@ -100,8 +100,7 @@ func TestMCPCredentialsAreWriteOnlyAndMergeUnderExplicitValues(t *testing.T) {
 
 	var logs strings.Builder
 	logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	manager := config.New(config.Options{Home: home, ConfigHome: configHome, Logger: logger})
-	t.Cleanup(manager.Close)
+	manager := newTestConfigManager(t, config.Options{Home: home, ConfigHome: configHome, Logger: logger})
 	workspace, err := store.RegisterWorkspace(context.Background(), root)
 	if err != nil {
 		t.Fatalf("RegisterWorkspace: %v", err)

@@ -33,13 +33,12 @@ func commandsTestServer(t *testing.T) (*httptest.Server, *config.Manager, string
 		t.Fatalf("mkdir home: %v", err)
 	}
 
-	manager := config.New(config.Options{
+	manager := newTestConfigManager(t, config.Options{
 		Home:         home,
 		ConfigHome:   configHome,
 		ScanInterval: 20 * time.Millisecond,
 		Debounce:     40 * time.Millisecond,
 	})
-	t.Cleanup(manager.Close)
 
 	store, err := state.Open(context.Background(), t.TempDir())
 	if err != nil {

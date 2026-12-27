@@ -33,13 +33,12 @@ func newAgentEnv(t *testing.T) *agentEnv {
 	t.Cleanup(func() { _ = store.Close() })
 	// The definitions resolver reads the workspace's .artemis sources like
 	// the server's own turn contexts do.
-	configManager := config.New(config.Options{
+	configManager := newTestConfigManager(t, config.Options{
 		Home:         filepath.Join(t.TempDir(), "home"),
 		ConfigHome:   filepath.Join(t.TempDir(), "config"),
 		ScanInterval: 20 * time.Millisecond,
 		Debounce:     40 * time.Millisecond,
 	})
-	t.Cleanup(configManager.Close)
 	workspace, err := store.RegisterWorkspace(ctx, t.TempDir())
 	if err != nil {
 		t.Fatalf("RegisterWorkspace: %v", err)

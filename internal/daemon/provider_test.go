@@ -40,8 +40,7 @@ func TestListProvidersRedactsCredentialsAndReportsAvailability(t *testing.T) {
 			"missing": {"protocol": "anthropic-messages", "baseURL": "https://api.anthropic.test/v1"}
 		}
 	}`)
-	manager := config.New(config.Options{Home: base, ConfigHome: configHome})
-	t.Cleanup(manager.Close)
+	manager := newTestConfigManager(t, config.Options{Home: base, ConfigHome: configHome})
 
 	store, err := state.Open(context.Background(), t.TempDir())
 	if err != nil {

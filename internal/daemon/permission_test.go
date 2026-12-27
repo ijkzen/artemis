@@ -45,7 +45,23 @@ func ask(t *testing.T, gate *permission.Gate, workspace *state.Workspace, sessio
 	if req.ToolCallID == "" {
 		req.ToolCallID = protocol.NewID(protocol.PrefixToolCall)
 	}
-	go func() { _ = gate.Authorize(context.Background(), req) }()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = gate.Authorize(ctx, req)
+	}()
+	// permissionFixture registers store.Close before ask runs, so this LIFO
+	// cleanup runs first: cancel the wait and join the goroutine before the
+	// store closes, even when the test ends with the request still pending.
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Error("permission Authorize did not exit after context cancellation")
+		}
+	})
 
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {

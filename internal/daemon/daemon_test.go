@@ -17,12 +17,25 @@ import (
 	"time"
 
 	"github.com/ijkzen/artemis/internal/apierr"
+	"github.com/ijkzen/artemis/internal/config"
 	"github.com/ijkzen/artemis/internal/daemon"
 	"github.com/ijkzen/artemis/internal/state"
 	"github.com/ijkzen/artemis/protocol"
 )
 
 func startTestServer(t *testing.T, opts daemon.Options) *daemon.Server {
+	t.Helper()
+	// Tests that exercise reload or prompt pinning call the reload API or
+	// resolve on demand; none of them except the explicit config-watch test
+	// needs a live fsnotify watcher. Avoiding one keeps parallel runs from
+	// wedging on Windows fsnotify directory-handle contention.
+	opts.DisableConfigWatch = true
+	return startTestServerWithConfigWatch(t, opts)
+}
+
+// startTestServerWithConfigWatch starts a test server that keeps its live
+// filesystem config watcher running.
+func startTestServerWithConfigWatch(t *testing.T, opts daemon.Options) *daemon.Server {
 	t.Helper()
 	if opts.Logger == nil {
 		opts.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -31,6 +44,11 @@ func startTestServer(t *testing.T, opts daemon.Options) *daemon.Server {
 		// The gate must not read the developer's Artemis config: a changed
 		// global model or provider would change these fake-provider tests.
 		opts.ConfigHome = t.TempDir()
+	}
+	if opts.Home == "" {
+		// Keep compatibility directories and the user home out of tests; on
+		// Windows an empty Home would otherwise watch the runner profile dir.
+		opts.Home = t.TempDir()
 	}
 	srv, err := daemon.Start(context.Background(), opts)
 	if err != nil {
@@ -42,6 +60,17 @@ func startTestServer(t *testing.T, opts daemon.Options) *daemon.Server {
 		_ = srv.Shutdown(ctx)
 	})
 	return srv
+}
+
+// newTestConfigManager builds a config.Manager for handler fixtures that
+// resolve config on demand, with its fsnotify watcher already closed. Fresh
+// resolution still re-reads source files on every Resolve/Reload call.
+func newTestConfigManager(t *testing.T, opts config.Options) *config.Manager {
+	t.Helper()
+	manager := config.New(opts)
+	manager.Close()
+	t.Cleanup(manager.Close)
+	return manager
 }
 
 // testClient trusts any certificate. It exists only because the test knows the

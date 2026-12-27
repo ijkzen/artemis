@@ -33,13 +33,12 @@ func agentsTestServer(t *testing.T) (*httptest.Server, *config.Manager, string, 
 		t.Fatalf("mkdir home: %v", err)
 	}
 
-	manager := config.New(config.Options{
+	manager := newTestConfigManager(t, config.Options{
 		Home:         home,
 		ConfigHome:   configHome,
 		ScanInterval: 20 * time.Millisecond,
 		Debounce:     40 * time.Millisecond,
 	})
-	t.Cleanup(manager.Close)
 
 	store, err := state.Open(context.Background(), t.TempDir())
 	if err != nil {
@@ -515,8 +514,7 @@ func TestAgentEndpointsWithoutTheAgentsDirectory(t *testing.T) {
 	if err := os.MkdirAll(configHome, 0o755); err != nil {
 		t.Fatalf("mkdir config: %v", err)
 	}
-	manager := config.New(config.Options{Home: filepath.Join(base, "home"), ConfigHome: configHome})
-	t.Cleanup(manager.Close)
+	manager := newTestConfigManager(t, config.Options{Home: filepath.Join(base, "home"), ConfigHome: configHome})
 	store, err := state.Open(context.Background(), t.TempDir())
 	if err != nil {
 		t.Fatalf("state.Open: %v", err)

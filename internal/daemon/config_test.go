@@ -39,13 +39,12 @@ func configTestServer(t *testing.T) (*httptest.Server, *daemon.Handler, *config.
 		t.Fatalf("mkdir config: %v", err)
 	}
 
-	manager := config.New(config.Options{
+	manager := newTestConfigManager(t, config.Options{
 		Home:         home,
 		ConfigHome:   configHome,
 		ScanInterval: 20 * time.Millisecond,
 		Debounce:     40 * time.Millisecond,
 	})
-	t.Cleanup(manager.Close)
 
 	store, err := state.Open(context.Background(), t.TempDir())
 	if err != nil {
@@ -409,7 +408,7 @@ func TestConfigEditPublishesConfigUpdatedEvent(t *testing.T) {
 	if err := os.WriteFile(configPath, []byte(`{"model": "local/one"}`), 0o600); err != nil {
 		t.Fatalf("write config: %v", err)
 	}
-	srv := startTestServer(t, daemon.Options{
+	srv := startTestServerWithConfigWatch(t, daemon.Options{
 		StateDir:   t.TempDir(),
 		Listen:     "127.0.0.1:0",
 		Home:       home,

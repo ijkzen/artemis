@@ -178,8 +178,14 @@ func TestFailedExecutionKeepsTheRowFailed(t *testing.T) {
 	fake := newFakeServer()
 	fake.setSummaries([]protocol.Session{rootSummary()})
 	// The focus switch below re-syncs the session, so the fake serves the
-	// sync read the real connection would make.
-	fake.setSync(protocol.ID(testSession), emptySync(protocol.ID(testSession)))
+	// sync read the real connection would make. Sequence 1 failed before
+	// focus, so the snapshot sits at watermark 1 and failed — the ledger
+	// stream attached after it expects sequence 2 next, never a gap back
+	// from watermark 0.
+	sync := emptySync(protocol.ID(testSession))
+	sync.Watermark = 1
+	sync.Session.Status = protocol.SessionStatusFailed
+	fake.setSync(protocol.ID(testSession), sync)
 	_, server := newCore(t, fake, nil)
 	mustFocusAndConnect(t, server)
 
@@ -221,7 +227,7 @@ func TestFailedExecutionKeepsTheRowFailed(t *testing.T) {
 	deadline = time.Now().Add(2 * time.Second)
 	for {
 		projection, ok := server.Session(testSession)
-		if ok && projection.Session.Status == protocol.SessionStatusFailed {
+		if ok && projection.Session.Status == protocol.SessionStatusFailed && projection.Watermark >= 2 {
 			break
 		}
 		if time.Now().After(deadline) {

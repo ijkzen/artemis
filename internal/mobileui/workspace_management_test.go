@@ -174,7 +174,18 @@ func TestMobileAddProjectErrorsStayInlineAndRetry(t *testing.T) {
 	if err := h.tt.Click("Try again"); err != nil {
 		t.Fatalf("retry the folder load: %v", err)
 	}
-	waitMobileWorkspace(t, h.tt, func() bool { return !h.tt.HasText("the folder is unreadable") }, "the browse error to clear")
+	// Retrying clears workspaceBrowseError synchronously, before the reload
+	// answers: waiting on the error text alone races the recovered listing's
+	// arrival and its assignment to workspaceRootDraft.
+	waitMobileWorkspace(t, h.tt, func() bool {
+		h.m.viewMu.Lock()
+		defer h.m.viewMu.Unlock()
+		return !h.m.workspaceBrowseBusy && h.m.workspaceRootDraft == "/home/server/recovered"
+	}, "the recovered listing to load")
+	h.tt.Frame()
+	if h.tt.HasText("the folder is unreadable") {
+		t.Errorf("the recovered listing kept the browse error: %q", h.tt.Texts())
+	}
 	if got := h.m.workspaceRootDraft; got != "/home/server/recovered" {
 		t.Fatalf("the recovered listing chose %q", got)
 	}

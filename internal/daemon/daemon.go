@@ -107,6 +107,13 @@ type Options struct {
 	// ConfigHome is the user-wide Artemis configuration directory. Empty uses
 	// os.UserConfigDir()/artemis.
 	ConfigHome string
+	// DisableConfigWatch stops the config manager's filesystem watcher right
+	// after creation. Configuration resolution still reads source files from
+	// disk on demand and through reload endpoints; only background push
+	// notifications for out-of-band file edits stop. Production servers leave
+	// this false; test servers that drive reloads explicitly can set it to
+	// avoid fsnotify contention and handle churn under parallel runs.
+	DisableConfigWatch bool
 	// Listen is a TCP listen address. Empty starts no listener: the server is
 	// driven through Handler, which is how the SDK embeds it.
 	Listen string
@@ -346,6 +353,11 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 			configManager.Close()
 		}
 	}()
+	if opts.DisableConfigWatch {
+		// Close joins the watch loop and closes its fsnotify watcher while
+		// leaving the resolved configuration and on-demand resolution intact.
+		configManager.Close()
+	}
 	// Existing workspaces are watched before the listener serves, so an edit
 	// that happens during startup already increments the revision a turn
 	// pins.

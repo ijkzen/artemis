@@ -178,17 +178,32 @@ func decodeAttachment(t *testing.T, resp *http.Response) *protocol.Attachment {
 
 func waitSettled(t *testing.T, env *attachmentEnv, sessionID protocol.ID) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	// Windows race-detector CI runs many servers concurrently; give the loop a
+	// generous budget and bound each HTTP sync so one stalled request cannot
+	// consume the whole deadline invisibly.
+	deadline := time.Now().Add(60 * time.Second)
+	var lastErr error
+	lastStatus := protocol.ExecutionStatus("")
 	for time.Now().Before(deadline) {
-		sync, err := env.api.GetSessionSync(context.Background(), protocol.GetSessionSyncParams{ID: sessionID})
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		sync, err := env.api.GetSessionSync(ctx, protocol.GetSessionSyncParams{ID: sessionID})
+		cancel()
+		lastErr = err
 		if err == nil {
-			if execution, ok := sync.Execution.Get(); ok && execution.Status != protocol.ExecutionStatusRunning {
-				return
+			execution, ok := sync.Execution.Get()
+			if !ok {
+				lastStatus = ""
+			} else {
+				lastStatus = execution.Status
+				if execution.Status != protocol.ExecutionStatusRunning {
+					return
+				}
 			}
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatal("session did not settle")
+	t.Fatalf("session did not settle (last status %q, last sync error %v)\nlogs:\n%s",
+		lastStatus, lastErr, env.logs.String())
 }
 
 func TestUploadDownloadAndDelete(t *testing.T) {

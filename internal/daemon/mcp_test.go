@@ -61,8 +61,7 @@ func newMCPFixture(t *testing.T, globals string, project string) *mcpFixture {
 	write(filepath.Join(configHome, "artemis.json"), globals)
 	write(filepath.Join(root, "artemis.json"), project)
 
-	manager := config.New(config.Options{Home: home, ConfigHome: configHome})
-	t.Cleanup(manager.Close)
+	manager := newTestConfigManager(t, config.Options{Home: home, ConfigHome: configHome})
 	store, err := state.Open(context.Background(), t.TempDir())
 	if err != nil {
 		t.Fatalf("state.Open: %v", err)
@@ -655,8 +654,7 @@ func TestMCPServerStatusEventIsPublished(t *testing.T) {
 	}`), 0o600); err != nil {
 		t.Fatalf("write project config: %v", err)
 	}
-	manager := config.New(config.Options{Home: home, ConfigHome: configHome})
-	t.Cleanup(manager.Close)
+	manager := newTestConfigManager(t, config.Options{Home: home, ConfigHome: configHome})
 	store, err := state.Open(context.Background(), t.TempDir())
 	if err != nil {
 		t.Fatalf("state.Open: %v", err)

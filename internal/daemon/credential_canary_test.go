@@ -45,9 +45,11 @@ func TestCredentialsNeverEnterStateEventsExportsLogsOrChildEnvironments(t *testi
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	srv, err := daemon.Start(ctx, daemon.Options{
-		ConfigHome: t.TempDir(),
-		StateDir:   stateDir,
-		Logger:     logger,
+		ConfigHome:         t.TempDir(),
+		Home:               t.TempDir(),
+		StateDir:           stateDir,
+		DisableConfigWatch: true,
+		Logger:             logger,
 	})
 	if err != nil {
 		t.Fatalf("daemon.Start: %v", err)
