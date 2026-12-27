@@ -89,6 +89,10 @@ Default five roles: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-
 
 Single-context: `GLOSSARY.md` + `docs/adr/` at the repo root. See `docs/agents/domain.md`.
 
+### Releases
+
+发布、续传或排障 GitHub 正式/预发布包时使用 `.agents/skills/release-artemis/SKILL.md`（含门禁、并行会话隔离 worktree、keystore/签名核对、线上匿名核验脚本 `.agents/skills/release-artemis/scripts/verify-published.sh`）。
+
 ### UI/UX
 
 Any client UI change must follow the repository's only design guidance source, `DESIGN.md`: read it before editing `internal/clientui`, `internal/ui`, or `internal/mobileui`, and reuse the shared widgets in `internal/clientui` instead of duplicating them per shell. When replicating a reference interface, invoke the `ui-fidelity` skill and run its five-step loop with exit criteria; `docs/ui-fidelity.md` carries the failure modes 1–12 — note its screenshot-review steps predate the static gate and are advisory, not the gate.
