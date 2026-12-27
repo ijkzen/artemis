@@ -7,7 +7,7 @@ Server–Client 模式的代码 Agent：常驻 Server（agent-runtime、工作�
 - One Go module (Go 1.27.x, `GOTOOLCHAIN=auto`), built with `CGO_ENABLED=0` for macOS, Linux, and Windows.
 - Binaries: `cmd/artemisd` (server), `cmd/artemis` (desktop client), `cmd/artemis-relay` (relay).
 - The server exposes an HTTP/SSE API over a durable event log; both client shells sit on shared client state.
-- `make check` is the local gate: snapshot digest, generated-code drift, gofmt, lint, the copy/layout guards, build, and every test under `-race`. The test gate shards every suite whose fresh run exceeds ~15s (ui, mobileui, daemon, state, `sdk/server`, agent — counts in the Makefile's `TEST_SHARDED`) and leaves the Go test cache on, so an unchanged package is skipped; `make test` (and CI) run the same tests fresh with `-shuffle=on -count=1`. CI additionally runs the license allowlist and vulnerability scan.
+- `make check` is the local gate: snapshot digest, generated-code drift, gofmt, lint, the copy/layout guards, build, and every test under `-race`. The test gate shards every suite whose fresh run exceeds ~15s (ui, mobileui, daemon, state, `sdk/server`, agent — counts in the Makefile's `TEST_SHARDED`) and leaves the Go test cache on, so an unchanged package is skipped; `make test` and `make test-fresh` run the tests fresh with `-shuffle=on -count=1` (`test-fresh` keeps sharding). CI tiers runs by trigger: ordinary branch pushes and PRs run only a fast single-Ubuntu gate (lint/vet/fmt/gen/i18n/designlint/licenses/vulncheck + cross-build + non-`-race` tests); tag pushes (`v*`) and manual `workflow_dispatch` runs with `full=true` run the full three-OS `-race -shuffle=on -count=1` matrix. `make check-ci` runs those static gates plus cross-OS vet/test compilation (`make check-cross`) and `make test-fresh` locally before pushing.
 - The Makefile exports `GODEBUG=goindex=0`: on go1.27.x the module index intermittently serves stale file identities, so the test cache can report a dirty package as `(cached)` (upstream golang/go#83477). Bare `go test` outside make does not get this and can lie; if a green run looks too fast, suspect it or run `GODEBUG=goindex=0 go test -count=1 ./<pkg>`.
 
 ## Code map
@@ -29,7 +29,10 @@ Server–Client 模式的代码 Agent：常驻 Server（agent-runtime、工作�
 
 ```sh
 make check        # local gate (also builds); parallel, sharded, cache-aware
-make test         # fresh full suite: i18n guard + go test -race -shuffle=on -count=1
+make check-ci     # pre-push gate: static gates + check-cross + test-fresh
+make check-cross  # cross vet + compile test binaries for darwin/linux/windows
+make test-fresh   # sharded fresh go test -race -shuffle=on -count=1
+make test         # fresh full suite: i18n guard + unsharded go test -race -shuffle=on -count=1
 make test-fast    # the gate check runs: same tests, sharded + test cache
 make test-i18n    # UI text catalog guard + MyGo catalog checker
 make test-e2e     # macOS real-window desktop and mobile e2e via MyGo Automation (manual, macOS desktop session; E2E_PARALLEL caps concurrency)

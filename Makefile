@@ -154,8 +154,10 @@ test: test-i18n
 # test-fast runs the same packages and tests as test, with the same race
 # detector, but splits the suites that are wall-clock bound into shard
 # processes and leaves the Go test cache on (no -count, no -shuffle), so an
-# unchanged package returns from the cache. It is the gate check uses; CI
-# and `make test` keep the fresh, shuffled, whole-suite command.
+# unchanged package returns from the cache. It is the gate check uses. CI tag
+# pushes and manual full runs keep the unsharded fresh command; `make test-fresh`
+# runs that same fresh, shuffled command locally through the shards. Ordinary
+# branch pushes and PRs use the fast non-race Ubuntu gate in ci.yml.
 # TEST_SHARDED lists every suite whose isolated fresh run exceeds ~15s
 # (measured under -race), with a shard count that divides it to ~15s or
 # less; the remaining packages are small enough for one `go test` process,
@@ -166,14 +168,36 @@ TEST_SHARDED ?= ./internal/ui:8 ./internal/mobileui:6 ./internal/daemon:4 ./inte
 # default.
 TEST_TIMEOUT ?= 180s
 # The shell suite's local gate runs under the race detector; pass
-# TEST_FLAGS= to drop it for a still-faster run (make test and CI keep
-# -race -shuffle=on).
+# TEST_FLAGS= to drop it for a still-faster run (make test, test-fresh and
+# full CI keep -race -shuffle=on).
 TEST_FLAGS ?= -race
 
 test-fast:
 	$(announce)
 	@GO=$(GO) TEST_FLAGS="$(TEST_FLAGS)" TEST_SHARDED="$(TEST_SHARDED)" \
 		TEST_TIMEOUT="$(TEST_TIMEOUT)" PACKAGES="$(PACKAGES)" sh scripts/test-fast.sh
+
+# test-fresh runs the full suite fresh with -race -shuffle=on -count=1 (CI's
+# full-gate flags) through the shards so wall time stays in minutes locally.
+test-fresh:
+	$(announce)
+	@GO=$(GO) TEST_FLAGS="-race -shuffle=on -count=1" TEST_TIMEOUT="600s" \
+		TEST_SHARDED="$(TEST_SHARDED)" PACKAGES="$(PACKAGES)" sh scripts/test-fast.sh
+
+# check-cross cross-vets and cross-compiles all test binaries for macOS arm64,
+# Linux amd64, and Windows amd64 (scripts/check-cross.sh) in seconds-to-minutes.
+check-cross:
+	$(announce)
+	@GO=$(GO) sh scripts/check-cross.sh
+
+# check-ci is the local pre-push gate for catching CI-only failures before
+# pushing: every static gate from check, cross-platform vet and test-binary
+# compilation for all three CI targets, then fresh shuffled -race tests.
+check-ci:
+	$(announce)
+	@$(MAKE) --no-print-directory lint test-i18n snapshot-check gen-check fmt-check designlint build
+	@$(MAKE) --no-print-directory check-cross
+	@$(MAKE) --no-print-directory test-fresh
 
 # designlint is the static design-spec check (internal/designlint): spacing
 # literals on the 4/8 scale, no raw colors outside the token files, font

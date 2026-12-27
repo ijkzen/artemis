@@ -1,16 +1,27 @@
 name: CI
 
+# Ordinary pushes to main (and pull requests) run the fast single-Ubuntu gate
+# to save runner minutes and avoid cancelling long jobs. Tag pushes (v*) and
+# manual workflow_dispatch runs with full=true run the full 3-OS race matrix.
 on:
   push:
     branches:
       - main
+    tags:
+      - "v*"
   pull_request:
+  workflow_dispatch:
+    inputs:
+      full:
+        description: "Run the full 3-OS race matrix (same checks as a tag push)"
+        type: boolean
+        default: true
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && 'manual' || 'push' }}
   cancel-in-progress: true
 
 jobs:
@@ -33,6 +44,8 @@ jobs:
         run: make vet
       - name: Verify UI text catalogs
         run: make test-i18n
+      - name: Verify design spec
+        run: make designlint
       - name: Verify linked-module license allowlist
         run: make licenses
       - name: Verify known vulnerabilities
@@ -43,8 +56,10 @@ jobs:
           version: v2.15.0
           args: ./cmd/... ./internal/... ./protocol/... ./sdk/... ./examples/...
 
+  # Full gate: tag pushes (refs/tags/v*) and manual full runs.
   test:
     name: Test (${{ matrix.os }})
+    if: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) || (github.event_name == 'workflow_dispatch' && inputs.full) }}
     strategy:
       fail-fast: false
       matrix:
@@ -53,6 +68,7 @@ jobs:
           - macos-latest
           - windows-latest
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -74,6 +90,33 @@ jobs:
           echo "$stage" >> "$GITHUB_PATH"
       - name: Test with the race detector
         run: go test -race -shuffle=on -count=1 -timeout 30m ./cmd/... ./internal/... ./protocol/... ./sdk/... ./examples/...
+
+  # Fast gate: ordinary branch pushes, pull requests, and manual fast runs.
+  test-fast:
+    name: Test (ubuntu-latest, fast)
+    if: ${{ !((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) || (github.event_name == 'workflow_dispatch' && inputs.full)) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.5"
+          cache: true
+      - name: Stage pinned ripgrep for search tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/ripgrep"
+          python3 scripts/ripgrep_dev.py \
+            --platform "$(go env GOOS)-$(go env GOARCH)" \
+            --out-dir "$stage"
+          version="$(python3 -c 'import json; print(json.load(open("internal/searchbin/dev-pins.json"))["version"])')"
+          ln -sf "$stage/rg-$version" "$stage/rg"
+          test -x "$stage/rg"
+          echo "$stage" >> "$GITHUB_PATH"
+      - name: Test (non-race, Ubuntu)
+        run: go test -count=1 -timeout 20m -p 4 ./cmd/... ./internal/... ./protocol/... ./sdk/... ./examples/...
 
   build:
     name: Cross-build binaries
