@@ -223,7 +223,6 @@ func tokenizeSSHWords(s string) []string {
 	var out []string
 	var b strings.Builder
 	inQ := false
-	esc := false
 	started := false
 	flush := func() {
 		if started {
@@ -234,14 +233,21 @@ func tokenizeSSHWords(s string) []string {
 	}
 	for i := 0; i < len(s); i++ {
 		c := s[i]
-		if esc {
-			b.WriteByte(c)
-			esc = false
-			started = true
-			continue
-		}
 		if c == '\\' {
-			esc = true
+			if i+1 < len(s) {
+				next := s[i+1]
+				// Backslash escapes quote and backslash anywhere, plus
+				// whitespace and '#' outside quotes. Before any other byte
+				// (e.g. Windows path separators in C:\Users\...\.ssh) it is
+				// a literal backslash rather than an escape character.
+				if next == '"' || next == '\\' || (!inQ && (next == ' ' || next == '\t' || next == '#')) {
+					b.WriteByte(next)
+					i++
+					started = true
+					continue
+				}
+			}
+			b.WriteByte('\\')
 			started = true
 			continue
 		}
@@ -259,9 +265,6 @@ func tokenizeSSHWords(s string) []string {
 		}
 		b.WriteByte(c)
 		started = true
-	}
-	if esc {
-		b.WriteByte('\\')
 	}
 	flush()
 	return out

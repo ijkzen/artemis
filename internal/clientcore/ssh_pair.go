@@ -163,6 +163,25 @@ type sshClaimResult struct {
 	RelayTicket string
 }
 
+// sshPairDeviceNameLimit matches the server's pairing.DefaultNameLimit (64
+// runes). It stays a local constant so the client keeps its dependency surface
+// free of server-side pairing packages.
+const sshPairDeviceNameLimit = 64
+
+// sshClaimDeviceName derives the default claim name from the local hostname.
+// Hostnames can exceed the server's 64-rune device-name cap (for example CI or
+// long mDNS names), so only this auto-derived default is rune-trimmed.
+func sshClaimDeviceName(info clientkit.DeviceInfo) string {
+	name := strings.TrimSpace(info.Hostname)
+	if strings.EqualFold(name, "localhost") {
+		return ""
+	}
+	if runes := []rune(name); len(runes) > sshPairDeviceNameLimit {
+		name = strings.TrimSpace(string(runes[:sshPairDeviceNameLimit]))
+	}
+	return name
+}
+
 func (t *SSHTask) claimPairContext(ctx context.Context, payload clientkit.PairingPayload) (*sshClaimResult, error) {
 	pin, err := protocol.ParseFingerprint(payload.Fingerprint)
 	if err != nil {
@@ -188,10 +207,7 @@ func (t *SSHTask) claimPairContext(ctx context.Context, payload clientkit.Pairin
 	}()
 
 	info := clientkit.LocalDeviceInfo(t.opts.ClientKind)
-	name := strings.TrimSpace(info.Hostname)
-	if strings.EqualFold(name, "localhost") {
-		name = ""
-	}
+	name := sshClaimDeviceName(info)
 	reqBody := &protocol.ClaimPairingRequest{Code: payload.Code}
 	if name != "" {
 		reqBody.Name = protocol.NewOptString(name)

@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -41,6 +42,7 @@ type loopbackSSHServer struct {
 	listener     net.Listener
 	hostKey      ssh.Signer
 	password     string
+	shell        string
 	pubKey       ssh.PublicKey
 	directTCPIP  atomic.Int32
 	authAttempts atomic.Int32
@@ -64,7 +66,10 @@ func startLoopbackSSHServer(t *testing.T, password string) *loopbackSSHServer {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &loopbackSSHServer{addr: ln.Addr().String(), listener: ln, hostKey: signer, password: password}
+	s := &loopbackSSHServer{
+		addr: ln.Addr().String(), listener: ln, hostKey: signer, password: password,
+		shell: loopbackShell(t),
+	}
 	t.Cleanup(s.Close)
 	go s.acceptLoop()
 	return s
@@ -141,7 +146,7 @@ func (s *loopbackSSHServer) serveConn(nc net.Conn) {
 			if err != nil {
 				continue
 			}
-			go handleExecSession(ch, reqs)
+			go handleExecSession(s.shell, ch, reqs)
 		case "direct-tcpip":
 			s.directTCPIP.Add(1)
 			var d struct {
@@ -182,11 +187,28 @@ func pipeBoth(ch ssh.Channel, target net.Conn) {
 	_ = ch.Close()
 }
 
-func handleExecSession(ch ssh.Channel, reqs <-chan *ssh.Request) {
+// loopbackShell resolves a POSIX shell executable on every host OS. On
+// Windows, exec.Command("/bin/sh") fails with StartFile not found ("/bin/sh"
+// resolves to <drive>:\bin\sh outside MSYS path translation); Git's sh.exe is
+// on PATH on GitHub Windows runners and resolves inner /bin/sh and coreutils.
+func loopbackShell(t *testing.T) string {
+	t.Helper()
+	if runtime.GOOS != "windows" {
+		return "/bin/sh"
+	}
+	for _, candidate := range []string{"sh.exe", "sh", "bash.exe", "bash"} {
+		if path, err := exec.LookPath(candidate); err == nil {
+			return path
+		}
+	}
+	t.Fatal("loopback SSH server on Windows needs Git's sh.exe on PATH")
+	return ""
+}
+
+func handleExecSession(shell string, ch ssh.Channel, reqs <-chan *ssh.Request) {
 	defer func() { _ = ch.Close() }()
-	started := false
 	for req := range reqs {
-		if req.Type != "exec" || started {
+		if req.Type != "exec" {
 			if req.WantReply {
 				_ = req.Reply(false, nil)
 			}
@@ -194,43 +216,52 @@ func handleExecSession(ch ssh.Channel, reqs <-chan *ssh.Request) {
 		}
 		var payload struct{ Command string }
 		if err := ssh.Unmarshal(req.Payload, &payload); err != nil {
-			_ = req.Reply(false, nil)
+			if req.WantReply {
+				_ = req.Reply(false, nil)
+			}
 			continue
 		}
-		started = true
 		if req.WantReply {
 			_ = req.Reply(true, nil)
 		}
-		go func(command string) {
-			cmd := exec.Command("/bin/sh", "-c", command)
-			stdin, err := cmd.StdinPipe()
-			if err != nil {
-				_, _ = ch.Write([]byte("stdin error"))
-				sendExit(ch, 1)
-				return
-			}
-			cmd.Stdout = ch
-			cmd.Stderr = ch.Stderr()
-			if err := cmd.Start(); err != nil {
-				sendExit(ch, 1)
-				return
-			}
-			copyDone := make(chan struct{})
-			go func() { _, _ = io.Copy(stdin, ch); _ = stdin.Close(); close(copyDone) }()
-			err = cmd.Wait()
-			<-copyDone
-			code := 0
-			if err != nil {
-				code = 1
-				var ee *exec.ExitError
-				if errors.As(err, &ee) {
-					code = ee.ExitCode()
-				}
-			}
-			sendExit(ch, code)
-			_ = ch.Close()
-		}(payload.Command)
+		// Run one command per exec channel and close it on every exit path.
+		// x/crypto/ssh's client Session.Wait ranges its request channel until
+		// the channel closes (not merely until exit-status arrives), so any
+		// early return without ch.Close deadlocks the client until its ctx ends.
+		runLoopbackCommand(shell, ch, payload.Command)
+		return
 	}
+}
+
+func runLoopbackCommand(shell string, ch ssh.Channel, command string) {
+	code := 0
+	cmd := exec.Command(shell, "-c", command)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		_, _ = ch.Write([]byte("stdin error"))
+		sendExit(ch, 1)
+		return
+	}
+	cmd.Stdout = ch
+	cmd.Stderr = ch.Stderr()
+	if err := cmd.Start(); err != nil {
+		_, _ = ch.Stderr().Write([]byte(err.Error() + "\n"))
+		sendExit(ch, 1)
+		return
+	}
+	go func() { _, _ = io.Copy(stdin, ch); _ = stdin.Close() }()
+	err = cmd.Wait()
+	// Unblock stdin writer side without waiting on a client that never sends
+	// stdin EOF; closing the SSH channel below also ends the copy goroutine.
+	_ = stdin.Close()
+	if err != nil {
+		code = 1
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			code = ee.ExitCode()
+		}
+	}
+	sendExit(ch, code)
 }
 
 func sendExit(ch ssh.Channel, code int) {
@@ -337,7 +368,7 @@ func TestSSHHostKeyVerificationPrecedesPasswordAndDarwinGate(t *testing.T) {
 		t.Fatalf("password auth after trust count = %d, want 1", srv.authAttempts.Load())
 	}
 	info, err := os.Stat(khPath)
-	if err != nil || info.Mode().Perm() != 0o600 {
+	if err != nil || (runtime.GOOS != "windows" && info.Mode().Perm() != 0o600) {
 		t.Fatalf("known_hosts file permissions = %v err=%v, want 0600", info, err)
 	}
 	if _, _, ok, _ := kh.Get(srv.addr); !ok {

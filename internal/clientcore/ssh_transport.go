@@ -598,7 +598,10 @@ func (t *SSHTask) runScriptCommand(ctx context.Context, client *ssh.Client, comm
 	case <-copiesDone:
 	case <-time.After(2 * time.Second):
 	}
-	<-stdinDone
+	select {
+	case <-stdinDone:
+	case <-time.After(2 * time.Second):
+	}
 
 	facts, stage, code, detail := parser.result()
 	detail = redactSSHText(detail, t.secretSnapshot())

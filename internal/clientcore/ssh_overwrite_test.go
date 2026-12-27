@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -189,6 +190,7 @@ func TestSSHOverwriteReplaceDownloadsUploadsVerifiesAndPairs(t *testing.T) {
 
 	var applyCalls, stageCalls atomic.Int32
 	var sawInstallFlag atomic.Bool
+	var remoteStageDir, nativeStageDir string
 	runner := func(_ context.Context, _ *ssh.Client, args ...string) (map[string]string, error) {
 		switch args[0] {
 		case "probe":
@@ -198,11 +200,21 @@ func TestSSHOverwriteReplaceDownloadsUploadsVerifiesAndPairs(t *testing.T) {
 			}, nil
 		case "stage-dir":
 			stageCalls.Add(1)
-			dir := filepath.Join(t.TempDir(), ".local", "lib", "artemis-stage", "run.test1")
-			if err := os.MkdirAll(dir, 0o700); err != nil {
+			native := filepath.Join(t.TempDir(), ".local", "lib", "artemis-stage", "run.test1")
+			if err := os.MkdirAll(native, 0o700); err != nil {
 				return nil, err
 			}
-			return map[string]string{"stage_dir": dir}, nil
+			// Remote stage paths must satisfy POSIX Linux layout validation; on
+			// Windows the loopback MSYS shell reaches C:\... through /c/... while
+			// the Go-side fake apply reads the native directory directly.
+			remote := native
+			if runtime.GOOS == "windows" {
+				vol := filepath.VolumeName(native)
+				rest := strings.TrimLeft(strings.TrimPrefix(native, vol), `\/`)
+				remote = "/" + strings.ToLower(vol[:1]) + "/" + filepath.ToSlash(rest)
+			}
+			nativeStageDir, remoteStageDir = native, remote
+			return map[string]string{"stage_dir": remote}, nil
 		case "cleanup-stage":
 			return map[string]string{}, nil
 		case "apply":
@@ -211,7 +223,10 @@ func TestSSHOverwriteReplaceDownloadsUploadsVerifiesAndPairs(t *testing.T) {
 				return nil, errors.New("expected do_install=1 on overwrite")
 			}
 			sawInstallFlag.Store(true)
-			uploaded := filepath.Join(args[2], "artemisd")
+			if args[2] != remoteStageDir {
+				return nil, fmt.Errorf("apply stage dir = %q, want %q", args[2], remoteStageDir)
+			}
+			uploaded := filepath.Join(nativeStageDir, "artemisd")
 			raw, err := os.ReadFile(uploaded)
 			if err != nil {
 				return nil, fmt.Errorf("uploaded binary missing: %w", err)

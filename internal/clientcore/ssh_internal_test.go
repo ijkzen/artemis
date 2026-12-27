@@ -136,3 +136,37 @@ func TestPairRetryDecisionPreservesPinAndSingleUseCodeInvariants(t *testing.T) {
 		}
 	}
 }
+
+func TestSSHClaimDeviceNameBoundsAutoDerivedHostname(t *testing.T) {
+	t.Parallel()
+	// Protects the invariant that the auto-derived default device name never
+	// exceeds the server's 64-rune pairing limit even for long or multi-byte
+	// hostnames, which would otherwise fail pairing with pairing_name_too_long.
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{name: "plain hostname", in: "studio.local", want: "studio.local"},
+		{name: "localhost omitted", in: " localhost ", want: ""},
+		{name: "long ascii trimmed to 64 runes", in: strings.Repeat("a", 90), want: strings.Repeat("a", 64)},
+		{name: "multibyte hostname counted in runes not bytes", in: strings.Repeat("宿", 80), want: strings.Repeat("宿", 64)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := sshClaimDeviceName(clientkit.DeviceInfo{Hostname: tc.in})
+			if got != tc.want {
+				t.Fatalf("sshClaimDeviceName(%q) = %q (len %d), want %q (len %d)", tc.in, got, len([]rune(got)), tc.want, len([]rune(tc.want)))
+			}
+			if !utf8.ValidString(got) || len([]rune(got)) > sshPairDeviceNameLimit {
+				t.Fatalf("device name invalid UTF-8 or over limit: %q runes=%d", got, len([]rune(got)))
+			}
+		})
+	}
+	// A cut landing after a space must still leave a trimmed name.
+	padded := strings.Repeat("x", 63) + " more hostname text"
+	if got := sshClaimDeviceName(clientkit.DeviceInfo{Hostname: padded}); strings.TrimSpace(got) != got || len([]rune(got)) > 63 {
+		t.Fatalf("boundary space not trimmed: %q", got)
+	}
+}

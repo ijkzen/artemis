@@ -400,7 +400,7 @@ func TestEnrollCapacityCountsOnlyDynamic(t *testing.T) {
 func TestEnrollPersistFailureLeavesMemoryUntouched(t *testing.T) {
 	t.Parallel()
 	fixture := newEnrollFixture(t, 0)
-	_, server := startEnrollService(t, fixture.cfg, fixture.logs, true)
+	service, server := startEnrollService(t, fixture.cfg, fixture.logs, true)
 	existingID := dynamicRelayID(1)
 	reply := doEnroll(t, server.URL, testEnrollKey, enrollBody(existingID, "existing", "existing-token"), nil)
 	decodeEnrollSuccess(t, reply, existingID, true)
@@ -409,11 +409,23 @@ func TestEnrollPersistFailureLeavesMemoryUntouched(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	dir := filepath.Dir(fixture.storePath)
-	if err := os.Chmod(dir, 0o555); err != nil {
+	// Point StoreFile at a path whose parent component is a regular file so
+	// persistEnrollmentStore fails in os.MkdirAll with ENOTDIR on every OS,
+	// including Windows where chmod write bits don't block elevated writes.
+	// enrollMu serializes the StoreFile read in serveEnroll.
+	blockerPath := filepath.Join(filepath.Dir(fixture.storePath), "blocker-file")
+	if err := os.WriteFile(blockerPath, []byte("not a directory"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	service.enrollMu.Lock()
+	origStoreFile := fixture.cfg.Enrollment.StoreFile
+	fixture.cfg.Enrollment.StoreFile = filepath.Join(blockerPath, "enrolled.json")
+	service.enrollMu.Unlock()
+	t.Cleanup(func() {
+		service.enrollMu.Lock()
+		fixture.cfg.Enrollment.StoreFile = origStoreFile
+		service.enrollMu.Unlock()
+	})
 
 	newID := dynamicRelayID(2)
 	failed := doEnroll(t, server.URL, testEnrollKey, enrollBody(newID, "new", "new-token"), nil)

@@ -133,3 +133,52 @@ Host *
 		t.Fatalf("ProxyCommand validation error = %v, want proxy_command_unsupported", err)
 	}
 }
+
+// TestLoadSSHConfigHostsPreservesWindowsIdentityPath proves unquoted and quoted
+// Windows IdentityFile paths keep their backslash separators instead of having
+// them consumed as shell-style escape characters by the tokenizer.
+func TestLoadSSHConfigHostsPreservesWindowsIdentityPath(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := "Host winplain\n  IdentityFile C:\\Users\\deploy\\.ssh\\id_ed25519\n" +
+		"Host winquoted\n  IdentityFile \"C:\\Users\\deploy\\my keys\\id deploy\"\n" +
+		"Host unixspace\n  IdentityFile ~/.ssh/my\\ key\n"
+	configPath := filepath.Join(sshDir, "config")
+	if err := os.WriteFile(configPath, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	entries, err := clientcore.LoadSSHConfigHosts(configPath, home)
+	if err != nil {
+		t.Fatalf("LoadSSHConfigHosts: %v", err)
+	}
+	by := map[string]clientcore.SSHConfigEntry{}
+	for _, e := range entries {
+		by[e.Alias] = e
+	}
+	wantPlain := `C:\Users\deploy\.ssh\id_ed25519`
+	if filepath.IsAbs(wantPlain) {
+		wantPlain = filepath.Clean(wantPlain)
+	} else {
+		wantPlain = filepath.Clean(filepath.Join(home, wantPlain))
+	}
+	if got := by["winplain"].IdentityFile; got != wantPlain {
+		t.Fatalf("unquoted Windows IdentityFile = %q, want %q", got, wantPlain)
+	}
+	wantQuoted := `C:\Users\deploy\my keys\id deploy`
+	if filepath.IsAbs(wantQuoted) {
+		wantQuoted = filepath.Clean(wantQuoted)
+	} else {
+		wantQuoted = filepath.Clean(filepath.Join(home, wantQuoted))
+	}
+	if got := by["winquoted"].IdentityFile; got != wantQuoted {
+		t.Fatalf("quoted Windows IdentityFile = %q, want %q", got, wantQuoted)
+	}
+	if got, want := by["unixspace"].IdentityFile, filepath.Join(home, ".ssh", "my key"); got != want {
+		t.Fatalf("escaped-space IdentityFile = %q, want %q", got, want)
+	}
+}

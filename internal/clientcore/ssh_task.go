@@ -731,8 +731,12 @@ func (t *SSHTask) bestEffortCleanupStage(client *ssh.Client, stageDir string) {
 }
 
 func (t *SSHTask) readDiscoveryIfPresent(ctx context.Context, client *ssh.Client, stateDir string) (sshServerDiscovery, error) {
+	// Bound each cat attempt so a stuck exec channel cannot consume an entire
+	// readiness or pairing budget on its own.
+	readCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
 	var d sshServerDiscovery
-	err := t.readRemoteJSON(ctx, client, stateDir+"/server.json", &d)
+	err := t.readRemoteJSON(readCtx, client, stateDir+"/server.json", &d)
 	return d, err
 }
 
@@ -800,7 +804,10 @@ func (t *SSHTask) awaitServerReady(ctx context.Context, client *ssh.Client, stat
 		case <-ctxReady.Done():
 			// Best-effort bounded tail from the server's rotating log.
 			detail := ""
-			if logTail, lerr := t.runRemoteCommand(context.Background(), client, "tail -c 8192 "+shellQuote(stateDir+"/logs/artemisd.log")+" 2>/dev/null"); lerr == nil {
+			tailCtx, cancelTail := context.WithTimeout(ctx, 5*time.Second)
+			logTail, lerr := t.runRemoteCommand(tailCtx, client, "tail -c 8192 "+shellQuote(stateDir+"/logs/artemisd.log")+" 2>/dev/null")
+			cancelTail()
+			if lerr == nil {
 				detail = redactSSHText(logTail, t.secretSnapshot())
 			}
 			if lastErr != nil {
