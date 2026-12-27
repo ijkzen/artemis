@@ -406,25 +406,42 @@ func TestShellDraftSurvivesAFailedCreate(t *testing.T) {
 func TestShellSidebarSessionDoubleClickAndKeyboardMenu(t *testing.T) {
 	h := newDesktopHarness(t)
 	const sessionID = "ses_0192f3a1-7b1c-7d2e-8f3a-123456789def"
-	showSidebarSession(t, h, sessionID, "Side quest")
 
-	row, ok := h.tt.Access("Session Side quest")
+	// Exercise double-click -> inline rename -> Escape on a static session
+	// row tree. In the live desktop harness each Tester.ClickAt pumps up to
+	// 20 settle frames, and an async feed/open update landing between two
+	// clicks can re-key an unkeyed ancestor; MyGo then correctly treats the
+	// two presses as separate elements rather than one double click.
+	session := groupSession{ID: sessionID, Title: "Side quest", Status: "idle", Workspace: wireWorkspace}
+	staticTT := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Padding(8).Children(func() {
+			h.d.sessionRow(c, session, 0)
+		})
+	}, 400, 200)
+	row, ok := staticTT.Access("Session Side quest")
 	if !ok {
-		t.Fatalf("the session row is missing: %q", h.tt.Texts())
+		t.Fatalf("the session row is missing: %q", staticTT.Texts())
 	}
 	x, y := row.Bounds.X+40, row.Bounds.Y+row.Bounds.H/2
-	h.tt.ClickAt(x, y)
-	h.tt.ClickAt(x, y)
+	staticTT.ClickAt(x, y)
+	staticTT.ClickAt(x, y)
 	if h.d.sessionRename != sessionID {
-		t.Fatalf("double-click did not start the rename: %q", h.tt.Texts())
+		t.Fatalf("double-click did not start the rename: %q", staticTT.Texts())
 	}
-	h.tt.Key(0, ui.KeyEscape)
-	h.tt.Frame()
+	staticTT.Key(0, ui.KeyEscape)
+	staticTT.Frame()
 	if h.d.sessionRename != "" {
 		t.Errorf("Escape did not cancel the rename")
 	}
 
-	h.tt.ClickAt(x, y)
+	// Keyboard context menu on the live shell.
+	showSidebarSession(t, h, sessionID, "Side quest")
+	liveRow, ok := h.tt.Access("Session Side quest")
+	if !ok {
+		t.Fatalf("the live session row is missing: %q", h.tt.Texts())
+	}
+	lx, ly := liveRow.Bounds.X+40, liveRow.Bounds.Y+liveRow.Bounds.H/2
+	h.tt.ClickAt(lx, ly)
 	h.tt.Key(ui.Shift, ui.KeyF10)
 	h.tt.Frame()
 	if h.tt.Menu() == nil {

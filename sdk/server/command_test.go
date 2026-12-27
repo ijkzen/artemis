@@ -71,6 +71,17 @@ func writeDefinition(t *testing.T, root, kind, name, body string) {
 	}
 }
 
+// reloadDefinitions makes definition files just written to disk visible to
+// prompt admission deterministically, rather than waiting on async config
+// refresh to notice the new catalog entries (prompt expansion reads the
+// config's discovered definition list).
+func reloadDefinitions(t *testing.T, ctx context.Context, client *sdk.Client, workspaceID protocol.ID) {
+	t.Helper()
+	if _, err := client.ReloadConfig(ctx, workspaceID); err != nil {
+		t.Fatalf("reload config after writing definitions: %v", err)
+	}
+}
+
 // lastUserText returns the tail user message of a provider request.
 // waitForTurns waits until the provider has served count requests and the
 // session is idle again.
@@ -108,6 +119,7 @@ func TestSlashCommandExpandsEveryArgumentFormAtTheTail(t *testing.T) {
 		"---\ndescription: Fix a bug\n---\nFix $1 and $2 for $ARGUMENTS\n")
 	writeDefinition(t, workspace.Root, "commands", "note.md",
 		"---\ndescription: Take a note\n---\nTake a note.\n")
+	reloadDefinitions(t, ctx, client, workspace.ID)
 
 	prompt, err := client.Prompt(ctx, session.ID, sdk.PromptRequest{Text: `/fix one "two words"`})
 	if err != nil {
@@ -181,6 +193,7 @@ func TestSlashCommandShellBlockRunsThroughTheGate(t *testing.T) {
 	workspace, session := workspaceAndSession(t, client)
 	writeDefinition(t, workspace.Root, "commands", "state.md",
 		"---\ndescription: Show state\n---\nState: !`printf clean`\n")
+	reloadDefinitions(t, ctx, client, workspace.ID)
 
 	prompt, err := client.Prompt(ctx, session.ID, sdk.PromptRequest{Text: "/state"})
 	if err != nil {
@@ -208,6 +221,7 @@ func TestADeniedCommandShellBlockAdmitsNothing(t *testing.T) {
 	workspace, session := workspaceAndSession(t, client)
 	writeDefinition(t, workspace.Root, "commands", "state.md",
 		"---\ndescription: Show state\n---\nState: !`printf clean`\n")
+	reloadDefinitions(t, ctx, client, workspace.ID)
 
 	if _, err := client.Prompt(ctx, session.ID, sdk.PromptRequest{Text: "/state"}); err == nil {
 		t.Fatal("Prompt succeeded, want the denied shell block to fail")
@@ -268,6 +282,7 @@ func TestACommandShellBlockAskIsListableAndApprovable(t *testing.T) {
 	workspace, session := workspaceAndSession(t, client)
 	writeDefinition(t, workspace.Root, "commands", "state.md",
 		"---\ndescription: Show state\n---\nState: !`printf clean`\n")
+	reloadDefinitions(t, ctx, client, workspace.ID)
 
 	done := promptInBackground(ctx, client, session.ID, "/state")
 	request := waitPendingPermission(t, client, session.ID)
@@ -308,6 +323,7 @@ func TestARejectedCommandShellBlockRejectsThePrompt(t *testing.T) {
 	workspace, session := workspaceAndSession(t, client)
 	writeDefinition(t, workspace.Root, "commands", "state.md",
 		"---\ndescription: Show state\n---\nState: !`printf clean`\n")
+	reloadDefinitions(t, ctx, client, workspace.ID)
 
 	done := promptInBackground(ctx, client, session.ID, "/state")
 	request := waitPendingPermission(t, client, session.ID)
@@ -358,6 +374,7 @@ func TestSlashCommandPinsItsAgentAndModelForOneTurn(t *testing.T) {
 		"---\ndescription: Reviews a diff\nmodel: local/review\n---\nREVIEW PROMPT\n")
 	writeDefinition(t, workspace.Root, "commands", "review.md",
 		"---\ndescription: Review a change\nagent: reviewer\nmodel: local/command\n---\nReview $ARGUMENTS\n")
+	reloadDefinitions(t, ctx, client, workspace.ID)
 
 	if _, err := client.Prompt(ctx, session.ID, sdk.PromptRequest{Text: "/review this"}); err != nil {
 		t.Fatalf("Prompt: %v", err)
