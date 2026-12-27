@@ -124,8 +124,8 @@ func TestBuildAndVerifyReleaseDirCatchesTamperingAndKeyMismatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	files := map[string]string{
-		update.TargetLinuxAMD64: "artemisd-1.2.0-linux-amd64",
-		update.TargetAndroid:    "artemis-1.2.0-android-universal.apk",
+		update.TargetLinuxAMD64:   "artemisd-1.2.0-linux-amd64",
+		update.TargetAndroidARM64: "artemis-1.2.0-android-arm64-v8a.apk",
 	}
 	for _, f := range files {
 		if err := os.WriteFile(filepath.Join(distDir, f), []byte("payload for "+f), 0o755); err != nil {
@@ -152,7 +152,7 @@ func TestBuildAndVerifyReleaseDirCatchesTamperingAndKeyMismatch(t *testing.T) {
 	}
 
 	// Tampering with an artifact byte must fail size/hash/signature checks.
-	target := filepath.Join(distDir, files[update.TargetAndroid])
+	target := filepath.Join(distDir, files[update.TargetAndroidARM64])
 	if err := os.WriteFile(target, []byte("payload for tampered apk bytes"), 0o755); err != nil {
 		t.Fatal(err)
 	}

@@ -53,16 +53,23 @@ func TestSignedReleaseDirectoryServesAllClientsOverHTTP(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	apkFile := "artemis-1.2.3-android-universal.apk"
-	apkBytes := []byte("apk payload signed by ed25519")
-	if err := os.WriteFile(filepath.Join(dist, apkFile), apkBytes, 0o644); err != nil {
-		t.Fatal(err)
+	apkTargets := map[string]string{
+		update.TargetAndroidARM64:  "artemis-1.2.3-android-arm64-v8a.apk",
+		update.TargetAndroidARM:    "artemis-1.2.3-android-armeabi-v7a.apk",
+		update.TargetAndroidX86_64: "artemis-1.2.3-android-x86_64.apk",
+	}
+	for _, apkFile := range apkTargets {
+		if err := os.WriteFile(filepath.Join(dist, apkFile), []byte("apk payload for "+apkFile), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 	targets := map[string]string{
-		"darwin-arm64":      darwinFile,
-		"linux-amd64":       rawTargets["linux-amd64"],
-		"linux-arm64":       rawTargets["linux-arm64"],
-		"android-universal": apkFile,
+		"darwin-arm64": darwinFile,
+		"linux-amd64":  rawTargets["linux-amd64"],
+		"linux-arm64":  rawTargets["linux-arm64"],
+	}
+	for target, file := range apkTargets {
+		targets[target] = file
 	}
 	if _, err := release.BuildManifest(release.ManifestOptions{
 		Dir: dist, Version: "1.2.3", Tag: "v1.2.3", PrivKeyPath: privPath, Targets: targets,
@@ -91,7 +98,9 @@ func TestSignedReleaseDirectoryServesAllClientsOverHTTP(t *testing.T) {
 	}
 
 	cases := []struct{ target, kind string }{
-		{update.TargetAndroid, update.KindAndroidAPK},
+		{update.TargetAndroidARM64, update.KindAndroidAPK},
+		{update.TargetAndroidARM, update.KindAndroidAPK},
+		{update.TargetAndroidX86_64, update.KindAndroidAPK},
 		{"linux-amd64", update.KindLinuxServer},
 		{"linux-arm64", update.KindLinuxServer},
 		{"darwin-arm64", update.KindMacOSApp},

@@ -7,13 +7,14 @@
 # Modes:
 #   scripts/release.sh --local     # build + self-verify into dist/release/<tag>/
 #   scripts/release.sh --publish   # upload an already built dist/release/<tag>/
-#   scripts/release.sh --apk-only  # only build a release-signed Android APK
+#   scripts/release.sh --apk-only  # only build release-signed Android APKs (one per ABI)
 #
 # Environment:
 #   TAG                       required release tag vX.Y.Z (or vX.Y.Z-pre)
 #   ALLOW_DIRTY=1             allow local --local build from non-tag / dirty HEAD
 #   MACOS_ARCHES="arm64"      macOS architectures to build (default: host GOARCH)
 #   CODESIGN_IDENTITY="-"     ad-hoc default, or a persistent codesign cert name
+#   UPX_BIN                   path to upx binary (default: upx from PATH; packs Linux servers with --lzma)
 #   ARTEMIS_RELEASE_KEY_DIR   Ed25519 key directory (default ~/.config/artemis-release)
 set -euo pipefail
 
@@ -138,7 +139,7 @@ apksigner_bin() {
 }
 
 build_android_apk() {
-	local dest_apk="$1"
+	local dest_apk="$1" goarch="$2" abi="$3"
 	ensure_android_keystore
 	# Source password env file (KEY=value hex lines).
 	set -a
@@ -162,20 +163,36 @@ d["android"] = android
 open(path, "w", encoding="utf-8").write(json.dumps(d, ensure_ascii=False, indent=2) + "\n")
 PY
 
+	# APS2 packed relocations (supported since Android API 23; minSdk here is
+	# 26) shrink .rela.dyn from ~2.3 MiB to ~0.4 MiB and the installed .so.
 	export MYGO_LDFLAGS="-X github.com/ijkzen/artemis/internal/version.Version=$VERSION -X github.com/ijkzen/artemis/internal/update.publicKeyB64=$PUB"
-	local mygo_out="$WORK/android-out"
-	go tool mygo build -platform android -version "$VERSION" -o "$mygo_out" .
+	# A fresh -o dir per ABI matters: MyGo names the APK <slug>-<version>.apk
+	# regardless of arch, and a shared output dir would collide.
+	local mygo_out="$WORK/android-$abi"
+	CGO_LDFLAGS="-Wl,--pack-dyn-relocs=android" go tool mygo build -platform "android/$goarch" -version "$VERSION" -o "$mygo_out" .
 
-	mv -f "$MYGO_BACKUP" "$ROOT/mygo.json"
+	cp -p "$MYGO_BACKUP" "$ROOT/mygo.json"
+	cmp -s "$MYGO_BACKUP" "$ROOT/mygo.json" || { echo "release.sh: mygo.json was not restored identically" >&2; exit 1; }
+	rm -f "$MYGO_BACKUP"
 	MYGO_BACKUP=""
-	git diff --exit-code -- mygo.json >/dev/null || { echo "release.sh: mygo.json was not restored identically" >&2; exit 1; }
 
 	local apk
-	apk="$(find "$mygo_out" -type f -name '*.apk' | head -n 1)"
+	apk="$(find "$mygo_out/android" -maxdepth 1 -type f -name '*.apk' | head -n 1)"
 	if [ -z "$apk" ] || [ ! -f "$apk" ]; then
-		echo "release.sh: mygo build did not produce an APK under $mygo_out" >&2
+		echo "release.sh: mygo build for android/$goarch did not produce an APK under $mygo_out/android" >&2
 		exit 1
 	fi
+	# Hard gate: never publish an APK labelled for one ABI that carries others.
+	python3 - "$apk" "$abi" <<'PY'
+import sys, zipfile
+apk, want_abi = sys.argv[1], sys.argv[2]
+with zipfile.ZipFile(apk) as z:
+    names = set(z.namelist())
+    abis = sorted({n.split("/")[1] for n in names if n.startswith("lib/") and n.count("/") >= 2 and n.endswith(".so")})
+    want_so = f"lib/{want_abi}/libmygoapp.so"
+    if abis != [want_abi] or want_so not in names:
+        sys.exit(f"release.sh: {apk} has native ABIs {abis}, want only [{want_abi}] with {want_so}")
+PY
 	mkdir -p "$(dirname "$dest_apk")"
 	cp "$apk" "$dest_apk"
 	chmod 0644 "$dest_apk"
@@ -214,13 +231,19 @@ If you download the tarball with a browser instead, macOS attaches a quarantine 
 
 ## 独立 Linux Server
 
-Release 提供 \`artemisd-${VERSION}-linux-amd64\` 和 \`artemisd-${VERSION}-linux-arm64\` 裸二进制。
+Release 提供 \`artemisd-${VERSION}-linux-amd64\` 和 \`artemisd-${VERSION}-linux-arm64\` 可执行文件（UPX \`--lzma\` 压缩，运行时内存自解压，路径与自更新语义不变）。
 独立 Linux Server 默认在后台检查并自动下载新版本，在**没有任何会话运行（且没有手动压缩在跑）**时自动暂停准入、优雅停服、原子替换二进制并原地重启（旧二进制保留为 \`artemisd.previous\`）。设 \`ARTEMIS_DISABLE_AUTO_UPDATE=1\` 可关闭；也可手动执行 \`artemisd update [--check]\` 更新磁盘上的二进制。
 
 ## Android（安卓客户端）
 
-资产：\`artemis-${VERSION}-android-universal.apk\`。使用固定的本地 release keystore 签名，启用 \`REQUEST_INSTALL_PACKAGES\`。
-应用内会自动后台下载 APK，下载完成并校验后提示你安装；安装仍需在 Android 系统弹窗里手动确认。首次使用若设备“安装未知应用”权限未开，会跳转系统设置页引导开启。
+Release 按 CPU 架构（ABI）拆分为 3 个独立 APK（不再提供 universal 大包）：
+- \`artemis-${VERSION}-android-arm64-v8a.apk\`（target \`android-arm64-v8a\`）：**几乎所有近年的安卓真机选这个**（64 位 ARM）。
+- \`artemis-${VERSION}-android-armeabi-v7a.apk\`（target \`android-armeabi-v7a\`）：老旧 32 位 ARM 设备。
+- \`artemis-${VERSION}-android-x86_64.apk\`（target \`android-x86_64\`）：x86_64 模拟器 / Intel 设备。
+
+三个包均使用固定的本地 release keystore 签名，启用 \`REQUEST_INSTALL_PACKAGES\`。
+应用内自动更新会按当前设备的 ABI 自动选择对应 APK（找不到匹配 ABI 时拒绝下载，绝不跨架构安装），下载完成并校验后提示你安装；安装仍需在 Android 系统弹窗里手动确认。首次使用若设备“安装未知应用”权限未开，会跳转系统设置页引导开启。
+从 universal 包的旧版本（如 \`v0.1.0\`）升级到按 ABI 拆分的版本：旧版自动更新只认 \`android-universal\`，不会自动切换到分包；请手动下载 \`android-arm64-v8a\` 包覆盖安装一次（同一 release keystore 签名且新版本号更高时原地升级，无需卸载、不丢配对信息）。
 若你之前安装的是 debug 签名的包，首次换用本 release keystore 签名的版本需要**先卸载旧包**（Android 签名一致性限制；卸载会清除本地配对信息，请重新配对）。
 EOF
 }
@@ -228,8 +251,14 @@ EOF
 # --- Modes -----------------------------------------------------------------
 if [ "$MODE" = "--apk-only" ]; then
 	OUT_APK_DIR="$ROOT/dist/android-release"
-	build_android_apk "$OUT_APK_DIR/artemis-$VERSION-android-universal.apk"
-	echo "Built release APK: $OUT_APK_DIR/artemis-$VERSION-android-universal.apk"
+	for pair in arm64:arm64-v8a arm:armeabi-v7a amd64:x86_64; do
+		goarch="${pair%%:*}"
+		abi="${pair#*:}"
+		apk_name="artemis-$VERSION-android-$abi.apk"
+		echo "== building Android release APK ($abi, GOARCH=$goarch) =="
+		build_android_apk "$OUT_APK_DIR/$apk_name" "$goarch" "$abi"
+		echo "Built release APK: $OUT_APK_DIR/$apk_name"
+	done
 	exit 0
 fi
 
@@ -238,9 +267,20 @@ if [ "$MODE" = "--local" ]; then
 	mkdir -p "$OUT_DIR"
 	write_notes
 
-	# 1. Linux server binaries (raw executables). Use indexed arrays only so
-	# stock macOS /bin/bash (3.2) can run the script.
+	# 1. Linux server binaries (raw executables, UPX-packed with --lzma).
+	# Verified: on Linux UPX keeps /proc/self/exe and os.Executable() on the
+	# original file path, so hardlink .previous + rename + syscall.Exec self-update
+	# continues to work unchanged. Use indexed arrays only so stock macOS
+	# /bin/bash (3.2) can run the script.
 	map_args=()
+	UPX_BIN="${UPX_BIN:-}"
+	if [ -z "$UPX_BIN" ]; then UPX_BIN="$(command -v upx || true)"; fi
+	if [ "${SKIP_UPX:-0}" != "1" ]; then
+		if [ -z "$UPX_BIN" ] || ! command -v "$UPX_BIN" >/dev/null 2>&1; then
+			echo "release.sh: upx not found; install upx (e.g. brew install upx) or set UPX_BIN=/path/to/upx (SKIP_UPX=1 packs uncompressed)" >&2
+			exit 1
+		fi
+	fi
 	for arch in amd64 arm64; do
 		name="artemisd-$VERSION-linux-$arch"
 		echo "== building linux/$arch server =="
@@ -248,6 +288,14 @@ if [ "$MODE" = "--local" ]; then
 			-ldflags "-s -w -X github.com/ijkzen/artemis/internal/version.Version=$VERSION -X github.com/ijkzen/artemis/internal/update.publicKeyB64=$PUB" \
 			-o "$OUT_DIR/$name" ./cmd/artemisd
 		chmod 0755 "$OUT_DIR/$name"
+		if [ "${SKIP_UPX:-0}" != "1" ]; then
+			raw_size="$(wc -c < "$OUT_DIR/$name" | tr -d ' ')"
+			"$UPX_BIN" -q --lzma "$OUT_DIR/$name"
+			"$UPX_BIN" -q -t "$OUT_DIR/$name"
+			chmod 0755 "$OUT_DIR/$name"
+			packed_size="$(wc -c < "$OUT_DIR/$name" | tr -d ' ')"
+			echo "   UPX --lzma: $raw_size -> $packed_size bytes"
+		fi
 		map_args+=(-map "linux-$arch=$name")
 	done
 
@@ -267,12 +315,16 @@ if [ "$MODE" = "--local" ]; then
 		echo "release.sh: macOS .app artifacts skipped on non-Darwin host" >&2
 	fi
 
-	# 3. Android release APK.
+	# 3. Android release APKs (one per ABI).
 	if [ "${SKIP_ANDROID:-0}" != "1" ]; then
-		echo "== building Android release APK =="
-		apk_name="artemis-$VERSION-android-universal.apk"
-		build_android_apk "$OUT_DIR/$apk_name"
-		map_args+=(-map "android-universal=$apk_name")
+		for pair in arm64:arm64-v8a arm:armeabi-v7a amd64:x86_64; do
+			goarch="${pair%%:*}"
+			abi="${pair#*:}"
+			apk_name="artemis-$VERSION-android-$abi.apk"
+			echo "== building Android release APK ($abi) =="
+			build_android_apk "$OUT_DIR/$apk_name" "$goarch" "$abi"
+			map_args+=(-map "android-$abi=$apk_name")
+		done
 	fi
 
 	# 4. curl install helper asset and signed manifest (manifest last).

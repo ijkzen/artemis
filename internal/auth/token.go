@@ -14,7 +14,6 @@ import (
 	"strings"
 
 	"github.com/ijkzen/artemis/internal/apierr"
-	"github.com/ijkzen/artemis/internal/state"
 )
 
 // LocalTokenFile is the file name of the local token inside the state
@@ -23,6 +22,10 @@ const LocalTokenFile = "local-token"
 
 // TokenBytes is the entropy of the local token.
 const TokenBytes = 32
+
+// localTokenFileMode matches state.FileMode (0600) without importing the
+// SQLite state package, which would pull a database engine into UI binaries.
+const localTokenFileMode os.FileMode = 0o600
 
 // ErrInvalidTokenFile reports a token file that is not 32 bytes of base64url.
 var ErrInvalidTokenFile = errors.New("auth: invalid local token file")
@@ -57,7 +60,7 @@ func LoadOrCreateLocalToken(dir string) (*LocalToken, error) {
 	if err != nil {
 		return nil, err
 	}
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, state.FileMode)
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, localTokenFileMode)
 	if err != nil {
 		if os.IsExist(err) {
 			// Another initialization raced us; read its value.
@@ -216,7 +219,14 @@ func validate(value string) error {
 }
 
 func secure(path string) error {
-	if err := state.SecureFile(path); err != nil {
+	info, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("auth: secure local token: %w", err)
+	}
+	if info.Mode().Perm()&0o077 == 0 {
+		return nil
+	}
+	if err := os.Chmod(path, localTokenFileMode); err != nil {
 		return fmt.Errorf("auth: secure local token: %w", err)
 	}
 	return nil

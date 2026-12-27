@@ -72,7 +72,7 @@ Enforced by `depguard` in `make lint`:
 - `make licenses` checks every linked module version against `scripts/license-allowlist.txt`; when adding or bumping a dependency, review its license and add the exact module version to that file.
 - Generated-code and snapshot gotchas:
   - Never edit `protocol/oas_*.go` by hand; hand-written files in `protocol/` are fine. Run `make gen` after schema changes.
-  - After refreshing `internal/catalog/models.dev.json.gz`, recompute `models.dev.json.gz.sha256`; `make snapshot-check` and every build verify it.
+  - After refreshing `internal/catalog/models.dev.json.gz`, run `python3 scripts/repack_models_dev.py` (or otherwise strip to parsed fields and recompute `models.dev.json.gz.sha256`); `make snapshot-check` and every build verify it.
 
 ## Agent skills
 

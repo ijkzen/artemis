@@ -2,8 +2,10 @@ package mobileui
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -16,16 +18,17 @@ import (
 )
 
 type fakeMobileBackend struct {
-	mu           sync.Mutex
-	manifest     *update.Manifest
-	checkErr     error
-	downloadErr  error
-	downloadHits atomic.Int32
-	canInstall   bool
-	canErr       error
-	settingsOpen int
-	installed    []string
-	installErr   error
+	mu              sync.Mutex
+	manifest        *update.Manifest
+	checkErr        error
+	downloadErr     error
+	downloadHits    atomic.Int32
+	requestedTarget []string
+	canInstall      bool
+	canErr          error
+	settingsOpen    int
+	installed       []string
+	installErr      error
 }
 
 func (b *fakeMobileBackend) Check(context.Context) (*update.Manifest, error) {
@@ -35,7 +38,15 @@ func (b *fakeMobileBackend) Check(context.Context) (*update.Manifest, error) {
 	return b.manifest, nil
 }
 
-func (b *fakeMobileBackend) Download(_ context.Context, m *update.Manifest, dir string, progress func(int64, int64)) (string, error) {
+func (b *fakeMobileBackend) Download(_ context.Context, m *update.Manifest, target, dir string, progress func(int64, int64)) (string, error) {
+	b.mu.Lock()
+	b.requestedTarget = append(b.requestedTarget, target)
+	b.mu.Unlock()
+	// Mirror update.Source.Download: an unknown target fails before fetching.
+	a := m.ArtifactFor(target, update.KindAndroidAPK)
+	if a == nil {
+		return "", fmt.Errorf("no artifact for target %s", target)
+	}
 	b.downloadHits.Add(1)
 	if b.downloadErr != nil {
 		return "", b.downloadErr
@@ -43,7 +54,7 @@ func (b *fakeMobileBackend) Download(_ context.Context, m *update.Manifest, dir 
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
-	path := filepath.Join(dir, "test-artemis.apk")
+	path := filepath.Join(dir, a.File)
 	payload := []byte("verified apk bytes")
 	if err := os.WriteFile(path, payload, 0o600); err != nil {
 		return "", err
@@ -69,13 +80,72 @@ func (b *fakeMobileBackend) Install(_ context.Context, path string) error {
 }
 
 func mobileTestManifest(version string) *update.Manifest {
-	sum := make([]byte, 32)
-	for i := range sum {
-		sum[i] = 1
+	artifacts := []update.Artifact{
+		{Target: update.TargetAndroidARM64, Kind: update.KindAndroidAPK, File: "artemis-arm64-v8a.apk", Size: 19},
+		{Target: update.TargetAndroidARM, Kind: update.KindAndroidAPK, File: "artemis-armeabi-v7a.apk", Size: 19},
+		{Target: update.TargetAndroidX86_64, Kind: update.KindAndroidAPK, File: "artemis-x86_64.apk", Size: 19},
 	}
 	return &update.Manifest{
 		Schema: 1, Version: version, Tag: "v" + version, Channel: "stable",
-		Artifacts: []update.Artifact{{Target: update.TargetAndroid, Kind: update.KindAndroidAPK, File: "artemis.apk", Size: 19}},
+		Artifacts: artifacts,
+	}
+}
+
+func TestMobileUpdaterSelectsDeviceABIAPKAndNeverCrossDownloads(t *testing.T) {
+	t.Parallel()
+	// Invariant: each Android device downloads only the APK matching its own
+	// runtime ABI (target + filename + pre-set size); if the manifest lacks
+	// this device's ABI target, the updater fails closed before downloading.
+	u0 := newMobileUpdater(&fakeMobileBackend{}, nil, nil, t.TempDir(), nil, nil)
+	if want := update.AndroidTargetForGOARCH(runtime.GOARCH); u0.target != want {
+		t.Fatalf("default target = %q, want runtime-derived %q", u0.target, want)
+	}
+	u0.Close()
+
+	cases := []struct {
+		goarch, wantTarget, wantFile string
+	}{
+		{"arm64", update.TargetAndroidARM64, "artemis-arm64-v8a.apk"},
+		{"arm", update.TargetAndroidARM, "artemis-armeabi-v7a.apk"},
+		{"amd64", update.TargetAndroidX86_64, "artemis-x86_64.apk"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.goarch, func(t *testing.T) {
+			t.Parallel()
+			backend := &fakeMobileBackend{manifest: mobileTestManifest("2.5.0")}
+			u := newMobileUpdater(backend, nil, nil, t.TempDir(), nil, nil)
+			defer u.Close()
+			u.currentVer = func() string { return "2.4.0" }
+			u.target = update.AndroidTargetForGOARCH(tc.goarch)
+			if err := u.checkNow(context.Background()); err != nil {
+				t.Fatalf("checkNow failed: %v", err)
+			}
+			snap := u.Snapshot()
+			if snap.State != mobileUpdateReady || filepath.Base(snap.APKPath) != tc.wantFile {
+				t.Fatalf("selected APK = %q state=%s, want %s", snap.APKPath, snap.State, tc.wantFile)
+			}
+			backend.mu.Lock()
+			gotTargets := append([]string(nil), backend.requestedTarget...)
+			backend.mu.Unlock()
+			if len(gotTargets) != 1 || gotTargets[0] != tc.wantTarget {
+				t.Fatalf("backend requested targets = %v, want [%s]", gotTargets, tc.wantTarget)
+			}
+		})
+	}
+
+	// Manifest only carries arm64-v8a, but device is x86_64: refuse, do not download.
+	onlyARM := mobileTestManifest("2.5.0")
+	onlyARM.Artifacts = onlyARM.Artifacts[:1]
+	backend := &fakeMobileBackend{manifest: onlyARM}
+	u := newMobileUpdater(backend, nil, nil, t.TempDir(), nil, nil)
+	defer u.Close()
+	u.currentVer = func() string { return "2.4.0" }
+	u.target = update.TargetAndroidX86_64
+	if err := u.checkNow(context.Background()); err == nil {
+		t.Fatal("missing device ABI target unexpectedly succeeded")
+	}
+	if backend.downloadHits.Load() != 0 || u.Snapshot().State != mobileUpdateError {
+		t.Fatalf("downloaded foreign ABI APK or wrong state: hits=%d state=%+v", backend.downloadHits.Load(), u.Snapshot())
 	}
 }
 

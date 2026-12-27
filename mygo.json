@@ -4,6 +4,7 @@
   "main": "./cmd/artemis-mobile",
   "out": "dist/android",
   "android": {
+    "extractNativeLibs": true,
     "adaptiveIcon": {
       "foreground": "resources/icon-android-foreground.png",
       "background": "#161819"

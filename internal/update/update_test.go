@@ -76,7 +76,7 @@ func TestManifestSignatureCoversEveryFieldAndIsDomainSeparated(t *testing.T) {
 	// Reorder slice -> canonical bytes identical.
 	rev := m
 	rev.Artifacts = append(rev.Artifacts, update.Artifact{
-		Target: update.TargetAndroid, Kind: update.KindAndroidAPK, File: "app.apk",
+		Target: update.TargetAndroidARM64, Kind: update.KindAndroidAPK, File: "app.apk",
 		Size: 4, SHA256: strings.Repeat("a", 64),
 		Signature: base64.StdEncoding.EncodeToString(make([]byte, ed25519.SignatureSize)),
 	})
@@ -122,14 +122,14 @@ func TestManifestValidateRejectsKindSubstitutionAndUnsafeNames(t *testing.T) {
 		sum := sha256.Sum256([]byte("x"))
 		return update.Manifest{
 			Schema: update.SchemaVersion, Version: "1.0.0", Tag: "v1.0.0", Channel: "stable",
-			Artifacts: []update.Artifact{update.NewArtifact(update.TargetAndroid, "app.apk", 1, sum[:], priv)},
+			Artifacts: []update.Artifact{update.NewArtifact(update.TargetAndroidARM64, "app.apk", 1, sum[:], priv)},
 		}
 	}
 	cases := map[string]func(*update.Manifest){
 		"kind mismatch":     func(m *update.Manifest) { m.Artifacts[0].Kind = update.KindLinuxServer },
 		"traversal file":    func(m *update.Manifest) { m.Artifacts[0].File = "../evil.apk" },
 		"slash file":        func(m *update.Manifest) { m.Artifacts[0].File = "sub/app.apk" },
-		"tag version drift": func(m *update.Manifest) { m.Artifacts[0].Target = update.TargetAndroid; m.Tag = "v2.0.0" },
+		"tag version drift": func(m *update.Manifest) { m.Artifacts[0].Target = update.TargetAndroidARM64; m.Tag = "v2.0.0" },
 		"zero size":         func(m *update.Manifest) { m.Artifacts[0].Size = 0 },
 		"uppercase sha":     func(m *update.Manifest) { m.Artifacts[0].SHA256 = strings.ToUpper(m.Artifacts[0].SHA256) },
 	}
@@ -147,6 +147,30 @@ func TestManifestValidateRejectsKindSubstitutionAndUnsafeNames(t *testing.T) {
 	dup.Artifacts = append(dup.Artifacts, dup.Artifacts[0])
 	if err := dup.Validate(); err == nil {
 		t.Fatal("duplicate targets accepted")
+	}
+}
+
+func TestAndroidPerABITargetsAndGOARCHMapping(t *testing.T) {
+	t.Parallel()
+	// Invariant: Android auto-update targets are split by ABI; only the three
+	// Android ABIs map from GOARCH to an android-apk target, and the legacy
+	// universal target is no longer accepted in signed manifests.
+	cases := map[string]string{
+		"arm64": update.TargetAndroidARM64,
+		"arm":   update.TargetAndroidARM,
+		"amd64": update.TargetAndroidX86_64,
+	}
+	for goarch, wantTarget := range cases {
+		got := update.AndroidTargetForGOARCH(goarch)
+		if got != wantTarget || update.TargetKind(got) != update.KindAndroidAPK {
+			t.Fatalf("GOARCH %q -> target %q (kind %q), want %q", goarch, got, update.TargetKind(got), wantTarget)
+		}
+	}
+	if got := update.AndroidTargetForGOARCH("386"); got != "" {
+		t.Fatalf("unsupported GOARCH 386 mapped to %q", got)
+	}
+	if got := update.TargetKind("android-universal"); got != "" {
+		t.Fatalf("legacy android-universal still accepted with kind %q", got)
 	}
 }
 
@@ -244,7 +268,7 @@ func TestDownloadRejectsHashMismatchAndBadArtifactSignature(t *testing.T) {
 		t.Parallel()
 		m := update.Manifest{
 			Schema: 1, Version: "1.0.1", Tag: "v1.0.1", Channel: "stable",
-			Artifacts: []update.Artifact{update.NewArtifact(update.TargetAndroid, "app.apk", int64(len(payload)), sum[:], priv)},
+			Artifacts: []update.Artifact{update.NewArtifact(update.TargetAndroidARM64, "app.apk", int64(len(payload)), sum[:], priv)},
 		}
 		data, sig, err := update.SignManifest(m, priv)
 		if err != nil {
@@ -267,7 +291,7 @@ func TestDownloadRejectsHashMismatchAndBadArtifactSignature(t *testing.T) {
 			t.Fatal(err)
 		}
 		dst := t.TempDir()
-		if _, err := src.Download(context.Background(), vm, update.TargetAndroid, update.KindAndroidAPK, dst, nil); err == nil {
+		if _, err := src.Download(context.Background(), vm, update.TargetAndroidARM64, update.KindAndroidAPK, dst, nil); err == nil {
 			t.Fatal("corrupt APK download succeeded")
 		}
 		entries, _ := os.ReadDir(dst)
@@ -280,7 +304,7 @@ func TestDownloadRejectsHashMismatchAndBadArtifactSignature(t *testing.T) {
 		t.Parallel()
 		// Build an artifact whose size and sha256 match, but whose signature
 		// was produced over a different digest; then sign the manifest over it.
-		badArt := update.NewArtifact(update.TargetAndroid, "app.apk", int64(len(payload)), sum[:], priv)
+		badArt := update.NewArtifact(update.TargetAndroidARM64, "app.apk", int64(len(payload)), sum[:], priv)
 		otherSum := sha256.Sum256([]byte("different"))
 		badArt.Signature = base64.StdEncoding.EncodeToString(ed25519.Sign(priv, otherSum[:]))
 		m := update.Manifest{Schema: 1, Version: "1.0.1", Tag: "v1.0.1", Channel: "stable", Artifacts: []update.Artifact{badArt}}
@@ -305,7 +329,7 @@ func TestDownloadRejectsHashMismatchAndBadArtifactSignature(t *testing.T) {
 			t.Fatal(err)
 		}
 		dst := t.TempDir()
-		if _, err := src.Download(context.Background(), vm, update.TargetAndroid, update.KindAndroidAPK, dst, nil); err == nil {
+		if _, err := src.Download(context.Background(), vm, update.TargetAndroidARM64, update.KindAndroidAPK, dst, nil); err == nil {
 			t.Fatal("bad artifact signature accepted despite valid manifest signature")
 		}
 		entries, _ := os.ReadDir(dst)

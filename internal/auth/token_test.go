@@ -51,6 +51,38 @@ func TestLoadOrCreateLocalToken(t *testing.T) {
 	}
 }
 
+func TestLoadOrCreateLocalTokenTightensLoosePermissions(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX permission bits")
+	}
+	// Invariant: reloading an existing token whose mode drifted to group/other
+	// readable tightens it back to 0600 without changing the token value (the
+	// local SecureFile-equivalent behaviour after dropping state import).
+	dir := t.TempDir()
+	token, err := auth.LoadOrCreateLocalToken(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(token.Path(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := auth.LoadOrCreateLocalToken(dir)
+	if err != nil {
+		t.Fatalf("reload loose token: %v", err)
+	}
+	if reloaded.Value() != token.Value() {
+		t.Error("token value changed during permission tightening")
+	}
+	info, err := os.Stat(token.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o600 {
+		t.Errorf("mode after reload = %o, want 600", got)
+	}
+}
+
 func TestCorruptLocalTokenFailsClosed(t *testing.T) {
 	t.Parallel()
 

@@ -46,12 +46,15 @@ const (
 	MaxArtifactSize = 1 << 30
 
 	// TargetMacOSARM64, TargetMacOSX64, TargetLinuxAMD64, TargetLinuxARM64,
-	// TargetAndroid are the canonical artifact target keys.
-	TargetMacOSARM64 = "darwin-arm64"
-	TargetMacOSX64   = "darwin-amd64"
-	TargetLinuxAMD64 = "linux-amd64"
-	TargetLinuxARM64 = "linux-arm64"
-	TargetAndroid    = "android-universal"
+	// TargetAndroidARM64, TargetAndroidARM, TargetAndroidX86_64 are the
+	// canonical artifact target keys.
+	TargetMacOSARM64    = "darwin-arm64"
+	TargetMacOSX64      = "darwin-amd64"
+	TargetLinuxAMD64    = "linux-amd64"
+	TargetLinuxARM64    = "linux-arm64"
+	TargetAndroidARM64  = "android-arm64-v8a"
+	TargetAndroidARM    = "android-armeabi-v7a"
+	TargetAndroidX86_64 = "android-x86_64"
 )
 
 // domainPrefix separates manifest signatures from archive digest signatures
@@ -107,8 +110,23 @@ func TargetKind(target string) string {
 		return KindMacOSApp
 	case TargetLinuxAMD64, TargetLinuxARM64:
 		return KindLinuxServer
-	case TargetAndroid:
+	case TargetAndroidARM64, TargetAndroidARM, TargetAndroidX86_64:
 		return KindAndroidAPK
+	default:
+		return ""
+	}
+}
+
+// AndroidTargetForGOARCH maps an Android process's runtime.GOARCH to its
+// per-ABI APK manifest target, or "" when the architecture is unsupported.
+func AndroidTargetForGOARCH(goarch string) string {
+	switch goarch {
+	case "arm64":
+		return TargetAndroidARM64
+	case "arm":
+		return TargetAndroidARM
+	case "amd64":
+		return TargetAndroidX86_64
 	default:
 		return ""
 	}

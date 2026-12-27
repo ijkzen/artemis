@@ -329,7 +329,7 @@ type ManifestOptions struct {
 	Date        string // RFC3339; defaults to now UTC
 	Notes       string
 	PrivKeyPath string
-	// Targets maps target keys (darwin-arm64, linux-amd64, android-universal…)
+	// Targets maps target keys (darwin-arm64, linux-amd64, android-arm64-v8a…)
 	// to artifact file names inside Dir.
 	Targets map[string]string
 }

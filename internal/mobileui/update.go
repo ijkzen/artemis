@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -51,7 +52,7 @@ type mobileUpdateSnapshot struct {
 // so tests run on desktop without MyGo's native plugin bridge.
 type mobileUpdateBackend interface {
 	Check(ctx context.Context) (*update.Manifest, error)
-	Download(ctx context.Context, m *update.Manifest, dir string, progress func(int64, int64)) (string, error)
+	Download(ctx context.Context, m *update.Manifest, target, dir string, progress func(int64, int64)) (string, error)
 	CanInstall(ctx context.Context) (bool, error)
 	OpenInstallSettings(ctx context.Context) error
 	Install(ctx context.Context, path string) error
@@ -62,8 +63,8 @@ type androidUpdateBackend struct{ src *update.Source }
 func (b *androidUpdateBackend) Check(ctx context.Context) (*update.Manifest, error) {
 	return b.src.Check(ctx)
 }
-func (b *androidUpdateBackend) Download(ctx context.Context, m *update.Manifest, dir string, progress func(int64, int64)) (string, error) {
-	return b.src.Download(ctx, m, update.TargetAndroid, update.KindAndroidAPK, dir, progress)
+func (b *androidUpdateBackend) Download(ctx context.Context, m *update.Manifest, target, dir string, progress func(int64, int64)) (string, error) {
+	return b.src.Download(ctx, m, target, update.KindAndroidAPK, dir, progress)
 }
 func (b *androidUpdateBackend) CanInstall(ctx context.Context) (bool, error) {
 	return apkinstall.CanRequestInstalls(ctx)
@@ -80,6 +81,7 @@ type mobileUpdater struct {
 	supportedFn func() bool
 	autoEnabled func() bool
 	currentVer  func() string
+	target      string
 	dir         string
 	onChange    func()
 	onReady     func(version string)
@@ -103,6 +105,7 @@ func newMobileUpdater(backend mobileUpdateBackend, supportedFn func() bool, auto
 		supportedFn: supportedFn,
 		autoEnabled: autoEnabled,
 		currentVer:  func() string { return version.Version },
+		target:      update.AndroidTargetForGOARCH(runtime.GOARCH),
 		dir:         dir,
 		onChange:    onChange,
 		onReady:     onReady,
@@ -215,9 +218,9 @@ func (u *mobileUpdater) checkNow(ctx context.Context) error {
 		return nil
 	}
 
-	target := m.ArtifactFor(update.TargetAndroid, update.KindAndroidAPK)
-	if target == nil {
-		err := errors.New("release manifest has no android APK artifact")
+	art := m.ArtifactFor(u.target, update.KindAndroidAPK)
+	if art == nil {
+		err := errors.New("release manifest has no android APK artifact for device target " + u.target)
 		u.setError(err, false)
 		return err
 	}
@@ -225,7 +228,7 @@ func (u *mobileUpdater) checkNow(ctx context.Context) error {
 	u.snap.State = mobileUpdateDownloading
 	u.snap.Version = m.Version
 	u.snap.Received = 0
-	u.snap.Total = target.Size
+	u.snap.Total = art.Size
 	u.snap.LastError = ""
 	u.snap.Incompatible = false
 	u.mu.Unlock()
@@ -242,7 +245,7 @@ func (u *mobileUpdater) checkNow(ctx context.Context) error {
 			u.notify()
 		}
 	}
-	path, err := u.backend.Download(ctx, m, u.dir, progress)
+	path, err := u.backend.Download(ctx, m, u.target, u.dir, progress)
 	if err != nil {
 		u.setError(err, false)
 		return err

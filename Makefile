@@ -46,7 +46,9 @@ BUILD_NUMBER ?= $(shell $(artemis_build_number))
 UPDATE_PUBLIC_KEY ?=
 CODESIGN_IDENTITY ?= -
 APP_UPDATE_LDFLAGS = $(if $(UPDATE_PUBLIC_KEY),-X github.com/egoist/mygo.production=1 -X github.com/egoist/mygo.packageVersion=$(VERSION) -X github.com/egoist/mygo.packageUpdateFeed=https://github.com/ijkzen/artemis/releases/latest/download/update-darwin-arm64.json -X github.com/egoist/mygo.packageUpdateKey=$(UPDATE_PUBLIC_KEY) -X github.com/ijkzen/artemis/internal/update.publicKeyB64=$(UPDATE_PUBLIC_KEY),)
-APP_LDFLAGS = $(BUILD_LDFLAGS) $(APP_UPDATE_LDFLAGS)
+# APP_LDFLAGS strips Mach-O symbol tables and DWARF (-s -w) from shipped
+# bundle binaries; Go's pclntab remains, so stack traces keep symbols/lines.
+APP_LDFLAGS = -s -w $(BUILD_LDFLAGS) $(APP_UPDATE_LDFLAGS)
 
 GO_FILES := $(shell find . -name '*.go' \
 	-not -path './prototype/*' \
@@ -192,8 +194,9 @@ mobile-apk:
 	$(announce)
 	MYGO_LDFLAGS="-X $(VERSION_PKG).Version=$(VERSION)" $(GO) tool mygo build -platform android -debug -version "$(VERSION)" .
 
-# mobile-apk-release builds a release APK signed with the local persistent
-# release keystore (generated once under gitignored .secrets/ on first run).
+# mobile-apk-release builds three per-ABI release APKs (arm64-v8a, armeabi-v7a,
+# x86_64) signed with the local persistent release keystore (generated once
+# under gitignored .secrets/ on first run).
 TAG ?=
 ALLOW_DIRTY ?= 0
 MACOS_ARCHES ?= $(shell $(GO) env GOARCH)
@@ -221,7 +224,8 @@ mobile-apk-release:
 # SHA-256 digest is committed next to it and every build verifies it, so a
 # snapshot edited without regenerating the pin fails. Regenerate the pin with
 # `cd internal/catalog && shasum -a 256 models.dev.json.gz > models.dev.json.gz.sha256`
-# after deliberately refreshing the snapshot.
+# after deliberately refreshing the snapshot (or run `python3 scripts/repack_models_dev.py <api.json>`,
+# which strips unparsed fields and rewrites the pin).
 snapshot-check:
 	$(announce)
 	@cd internal/catalog && { \
@@ -275,7 +279,7 @@ app: snapshot-check
 	@cp "$(APP_DIR)/artemis" "$(APP_DIR)/Artemis.app/Contents/MacOS/artemis"
 	@cp "$(APP_DIR)/artemisd" "$(APP_DIR)/Artemis.app/Contents/Resources/artemisd"
 	@sed -e 's|<string>0\.0\.0</string>|<string>$(VERSION_CORE)</string>|' -e '/<key>CFBundleVersion<\/key>/{n;s|<string>.*</string>|<string>$(BUILD_NUMBER)</string>|;}' scripts/darwin/Info.plist > "$(APP_DIR)/Artemis.app/Contents/Info.plist"
-	@cp resources/icon.icns "$(APP_DIR)/Artemis.app/Contents/Resources/Artemis.icns"
+	@cp resources/darwin/icon.icns "$(APP_DIR)/Artemis.app/Contents/Resources/Artemis.icns"
 	@python3 scripts/ripgrep_dev.py --platform "$(HOST_PLATFORM)" --out-dir "$(APP_DIR)"
 	@python3 scripts/ripgrep_dev.py --cache-only --platform "$(HOST_PLATFORM)" --out-dir "$(APP_DIR)/Artemis.app/Contents/Resources"
 	@if [ "$$(uname)" = "Darwin" ]; then \
