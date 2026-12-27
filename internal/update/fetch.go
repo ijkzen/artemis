@@ -42,10 +42,14 @@ type Source struct {
 }
 
 // NewHTTPClient builds an HTTP client with proxy support, bounded header wait,
-// and a redirect policy that refuses HTTPS-to-HTTP downgrades.
+// and a redirect policy that refuses HTTPS-to-HTTP downgrades. Proxy order is:
+// explicit *_PROXY environment variables first, then (on macOS) the system
+// proxy from SystemConfiguration, cached for 30s and honoring ExceptionsList.
+// NO_PROXY and loopback always bypass.
 func NewHTTPClient() *http.Client {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
-	tr.Proxy = http.ProxyFromEnvironment
+	resolver := newSystemProxyResolver(platformProxyLookup(), time.Now)
+	tr.Proxy = resolver.proxyFor
 	tr.TLSHandshakeTimeout = 15 * time.Second
 	return &http.Client{Transport: tr, CheckRedirect: checkRedirect}
 }
