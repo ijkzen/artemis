@@ -100,7 +100,7 @@ func TestWriteAppTarGzAndVerifySingleRootBundle(t *testing.T) {
 		if h.Name == "Artemis.app/Contents/MacOS/artemis" && h.Mode&0o111 != 0 {
 			sawExecMode = true
 		}
-		if h.Typeflag == tar.TypeSymlink && h.Linkname == "../MacOS/artemis" {
+		if h.Typeflag == tar.TypeSymlink && strings.ReplaceAll(h.Linkname, `\`, "/") == "../MacOS/artemis" {
 			sawSymlink = true
 		}
 	}

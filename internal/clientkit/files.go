@@ -119,7 +119,14 @@ func WorkspaceRelativePath(root, filePath string) string {
 	// rooted so POSIX-spelled and Windows-spelled roots normalize alike.
 	rooted := filepath.IsAbs(clean) || strings.HasPrefix(clean, string(filepath.Separator))
 	if root != "" && rooted {
-		if rel, err := filepath.Rel(root, clean); err == nil &&
+		target := clean
+		// A volume-less rooted path like \repo\src names the root of the
+		// current drive on Windows; pair it with root's drive letter so
+		// filepath.Rel can compare the two spellings.
+		if vol := filepath.VolumeName(root); vol != "" && filepath.VolumeName(clean) == "" {
+			target = vol + clean
+		}
+		if rel, err := filepath.Rel(root, target); err == nil &&
 			rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			clean = rel
 		}

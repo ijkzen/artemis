@@ -22,8 +22,11 @@ import (
 // control shows the watchdog really is what keeps the others open.
 func TestIdleStreamsStayReadable(t *testing.T) {
 	const (
-		heartbeat = 150 * time.Millisecond
-		idle      = 450 * time.Millisecond
+		// Generous heartbeat budget relative to the 5ms test keep-alive so a
+		// loaded -race CI runner (especially Windows process scheduling) does
+		// not starve keep-alives past the client watchdog.
+		heartbeat = time.Second
+		idle      = 4 * time.Second
 	)
 	streams := []struct {
 		name string

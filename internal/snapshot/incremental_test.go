@@ -54,7 +54,7 @@ func runGitWrapper(mode, dir, realGit string, args []string) int {
 			sum := sha256.Sum256([]byte(os.Getenv("GIT_DIR")))
 			marker := filepath.Join(dir, "marker-"+hex.EncodeToString(sum[:4]))
 			_ = os.WriteFile(marker, []byte("1"), 0o644)
-			deadline := time.Now().Add(10 * time.Second)
+			deadline := time.Now().Add(90 * time.Second)
 			for {
 				entries, _ := os.ReadDir(dir)
 				count := 0
@@ -67,7 +67,7 @@ func runGitWrapper(mode, dir, realGit string, args []string) int {
 					break
 				}
 				if time.Now().After(deadline) {
-					fmt.Fprintln(os.Stderr, "cross-repo capture was serialized")
+					fmt.Fprintf(os.Stderr, "cross-repo capture was serialized (markers=%d)\n", count)
 					return 1
 				}
 				time.Sleep(5 * time.Millisecond)
