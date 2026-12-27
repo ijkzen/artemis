@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -84,39 +85,76 @@ func (t *SSHTask) enrollOnRelay(ctx context.Context, relayURL, enrollKey, name s
 	if hc == nil {
 		hc = update.NewHTTPClient()
 	}
-	// One identity is reused for an ambiguous network-timeout retry; an
-	// explicit 409 conflict generates a fresh identity (bounded attempts).
-	for attempt := 0; attempt < 4; attempt++ {
-		id, tok, hash, genErr := mintRelayIdentity(name)
-		if genErr != nil {
-			return "", "", &SSHError{Kind: SSHErrInternal, err: genErr}
+	// One identity is reused for ambiguous transport failures and rate-limit
+	// (429) / transient 5xx retries; an explicit 409 conflict generates a
+	// fresh identity (bounded conflict attempts). Enrollment is idempotent
+	// for the same relayID + tokenHash pair on the relay.
+	ctxBudget, cancelBudget := context.WithTimeout(ctx, 20*time.Second)
+	defer cancelBudget()
+	conflicts := 0
+	id, tok, hash, genErr := mintRelayIdentity(name)
+	if genErr != nil {
+		return "", "", &SSHError{Kind: SSHErrInternal, err: genErr}
+	}
+	backoff := time.Second
+	for {
+		status, retryAfter, callErr := t.postRelayEnrollment(ctxBudget, hc, httpsBase, id, hash, name, enrollKey)
+		if callErr == nil && (status == http.StatusOK || status == http.StatusCreated) {
+			return id, tok, nil
 		}
-		// Retry once with the same identity when the transport outcome is
-		// ambiguous (timeout/dropped connection after processing).
-		for retry := 0; retry < 2; retry++ {
-			status, callErr := t.postRelayEnrollment(ctx, hc, httpsBase, id, hash, name, enrollKey)
-			if callErr == nil {
-				if status == http.StatusOK || status == http.StatusCreated {
-					return id, tok, nil
-				}
+		if ctx.Err() != nil {
+			return "", "", ctx.Err()
+		}
+		var conflict *errRelayEnrollConflict
+		if errors.As(callErr, &conflict) {
+			conflicts++
+			if conflicts >= 4 || ctxBudget.Err() != nil {
+				return "", "", &SSHError{Kind: SSHErrRelayEnrollConflict}
 			}
-			var conflict *errRelayEnrollConflict
-			if errors.As(callErr, &conflict) {
-				break // outer loop mints a fresh relay_id
+			if id, tok, hash, genErr = mintRelayIdentity(name); genErr != nil {
+				return "", "", &SSHError{Kind: SSHErrInternal, err: genErr}
 			}
-			if ctx.Err() != nil {
-				return "", "", ctx.Err()
-			}
-			// Only ambiguous transport failures are retried with the same ID.
-			if retry == 0 && callErr != nil && isAmbiguousEnrollError(callErr) {
-				continue
-			}
+			backoff = time.Second
+			continue
+		}
+		if ctxBudget.Err() != nil {
 			if callErr != nil {
 				return "", "", callErr
 			}
+			return "", "", ctxBudget.Err()
+		}
+		transient := (callErr != nil && isAmbiguousEnrollError(callErr)) ||
+			status == http.StatusTooManyRequests || status >= 500
+		if !transient {
+			if callErr != nil {
+				return "", "", callErr
+			}
+			return "", "", &SSHError{Kind: SSHErrRelayEnrollFailed}
+		}
+		wait := backoff
+		if retryAfter > 0 {
+			wait = retryAfter
+		}
+		if wait > 5*time.Second {
+			wait = 5 * time.Second
+		}
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return "", "", ctx.Err()
+		case <-ctxBudget.Done():
+			timer.Stop()
+			if callErr != nil {
+				return "", "", callErr
+			}
+			return "", "", ctxBudget.Err()
+		case <-timer.C:
+		}
+		if backoff < 3*time.Second {
+			backoff += 500 * time.Millisecond
 		}
 	}
-	return "", "", &SSHError{Kind: SSHErrRelayEnrollConflict}
 }
 
 func isAmbiguousEnrollError(err error) bool {
@@ -127,7 +165,7 @@ func isAmbiguousEnrollError(err error) bool {
 	return true
 }
 
-func (t *SSHTask) postRelayEnrollment(ctx context.Context, hc *http.Client, httpsBase, relayID, tokenHash, name, enrollKey string) (status int, err error) {
+func (t *SSHTask) postRelayEnrollment(ctx context.Context, hc *http.Client, httpsBase, relayID, tokenHash, name, enrollKey string) (status int, retryAfter time.Duration, err error) {
 	t.recordSecret(enrollKey)
 	body, _ := json.Marshal(sshEnrollHTTPRequest{RelayID: relayID, Name: name, TokenHash: tokenHash})
 	ctxReq, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -135,7 +173,7 @@ func (t *SSHTask) postRelayEnrollment(ctx context.Context, hc *http.Client, http
 	req, err := http.NewRequestWithContext(ctxReq, http.MethodPost,
 		strings.TrimRight(httpsBase, "/")+relayproto.PathEnroll, bytes.NewReader(body))
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
@@ -144,12 +182,15 @@ func (t *SSHTask) postRelayEnrollment(ctx context.Context, hc *http.Client, http
 
 	resp, err := hc.Do(req)
 	if err != nil {
-		return 0, &SSHError{Detail: redactSSHText(err.Error(), t.secretSnapshot()), err: err}
+		return 0, 0, &SSHError{Detail: redactSSHText(err.Error(), t.secretSnapshot()), err: err}
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if secs, perr := strconv.Atoi(resp.Header.Get("Retry-After")); perr == nil && secs > 0 {
+		retryAfter = time.Duration(secs) * time.Second
+	}
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		return resp.StatusCode, nil
+		return resp.StatusCode, 0, nil
 	}
 	var env relayproto.Error
 	_ = json.Unmarshal(raw, &env)
@@ -157,18 +198,18 @@ func (t *SSHTask) postRelayEnrollment(ctx context.Context, hc *http.Client, http
 	t.recordSecret(enrollKey)
 	switch {
 	case resp.StatusCode == http.StatusConflict || env.Code == relayproto.CodeEnrollConflict:
-		return resp.StatusCode, &errRelayEnrollConflict{}
+		return resp.StatusCode, retryAfter, &errRelayEnrollConflict{}
 	case resp.StatusCode == http.StatusForbidden && (env.Code == relayproto.CodeEnrollDisabled || env.Code == "relay_enrollment_disabled"):
-		return resp.StatusCode, &SSHError{Kind: SSHErrRelayEnrollDisabled, Detail: msg}
+		return resp.StatusCode, retryAfter, &SSHError{Kind: SSHErrRelayEnrollDisabled, Detail: msg}
 	case resp.StatusCode == http.StatusUnauthorized:
-		return resp.StatusCode, &SSHError{Kind: SSHErrRelayEnrollUnauthorized, Detail: msg}
+		return resp.StatusCode, retryAfter, &SSHError{Kind: SSHErrRelayEnrollUnauthorized, Detail: msg}
 	case resp.StatusCode == http.StatusForbidden && env.Code == "":
-		return resp.StatusCode, &SSHError{Kind: SSHErrRelayEnrollDisabled, Detail: msg}
+		return resp.StatusCode, retryAfter, &SSHError{Kind: SSHErrRelayEnrollDisabled, Detail: msg}
 	case resp.StatusCode == http.StatusBadRequest:
-		return resp.StatusCode, &SSHError{Kind: SSHErrRelayEnrollInvalid, Detail: msg}
+		return resp.StatusCode, retryAfter, &SSHError{Kind: SSHErrRelayEnrollInvalid, Detail: msg}
 	case resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable || resp.StatusCode >= 500:
-		return resp.StatusCode, &SSHError{Kind: SSHErrRelayEnrollFailed, Detail: fmt.Sprintf("%d %s %s", resp.StatusCode, env.Code, msg)}
+		return resp.StatusCode, retryAfter, &SSHError{Kind: SSHErrRelayEnrollFailed, Detail: fmt.Sprintf("%d %s %s", resp.StatusCode, env.Code, msg)}
 	default:
-		return resp.StatusCode, &SSHError{Kind: SSHErrRelayEnrollFailed, Detail: fmt.Sprintf("%d %s", resp.StatusCode, env.Code)}
+		return resp.StatusCode, retryAfter, &SSHError{Kind: SSHErrRelayEnrollFailed, Detail: fmt.Sprintf("%d %s", resp.StatusCode, env.Code)}
 	}
 }

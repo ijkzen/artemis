@@ -1,9 +1,13 @@
 package clientcore
 
 import (
+	"io"
+	"net/http"
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/ijkzen/artemis/internal/clientkit"
 )
 
 func TestRedactSSHTextRemovesSecretsANSIAndControlRuns(t *testing.T) {
@@ -89,5 +93,46 @@ func TestSSHSpecConvenienceFormsAndRelayInviteRoundTrip(t *testing.T) {
 	}
 	if _, _, err := ParseSSHRelayInput("artemis://pair?version=3", ""); err == nil {
 		t.Fatal("pair link accepted as relay invite")
+	}
+}
+
+// TestPairRetryDecisionPreservesPinAndSingleUseCodeInvariants protects two
+// security boundaries: certificate pin mismatches and definitive 4xx refusals
+// never retry, and a claim never retries an ambiguous failure that could have
+// already consumed the single-use code.
+func TestPairRetryDecisionPreservesPinAndSingleUseCodeInvariants(t *testing.T) {
+	t.Parallel()
+	pinErr := &clientkit.PinMismatchError{Expected: "sha256:a", Actual: "sha256:b"}
+	for _, claimOnly := range []bool{false, true} {
+		if ok, _ := pairRetryDecision(pinErr, claimOnly); ok {
+			t.Fatalf("pin mismatch must never retry (claimOnly=%v)", claimOnly)
+		}
+		for _, status := range []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusConflict, http.StatusNotFound} {
+			err := &clientkit.APIError{Status: status, Code: "pairing_code_invalid"}
+			if ok, _ := pairRetryDecision(err, claimOnly); ok {
+				t.Fatalf("status %d must never retry (claimOnly=%v)", status, claimOnly)
+			}
+		}
+	}
+
+	unavailable := &clientkit.APIError{Status: http.StatusServiceUnavailable, Code: "pairing_relay_unavailable"}
+	if ok, _ := pairRetryDecision(unavailable, true); !ok {
+		t.Fatal("claim must retry pairing_relay_unavailable (code provably unredeemed)")
+	}
+	tunnelDown := &clientkit.RelayError{Status: http.StatusServiceUnavailable, Code: "tunnel_down"}
+	if ok, _ := pairRetryDecision(tunnelDown, true); !ok {
+		t.Fatal("claim must retry stream-open refusal before request reached server")
+	}
+	// Ambiguous claim failures (HTTP 500 or dropped connection after send) must not retry.
+	for _, err := range []error{
+		&clientkit.APIError{Status: http.StatusInternalServerError, Code: "internal"},
+		io.EOF,
+	} {
+		if ok, _ := pairRetryDecision(err, true); ok {
+			t.Fatalf("ambiguous claim error %v must not retry", err)
+		}
+		if ok, _ := pairRetryDecision(err, false); !ok {
+			t.Fatalf("mint/probe transient error %v should retry", err)
+		}
 	}
 }

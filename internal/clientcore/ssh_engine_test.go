@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -256,7 +257,10 @@ func waitSnapshot(t *testing.T, task *clientcore.SSHTask, timeout time.Duration,
 // TestSSHHostKeyVerificationPrecedesPasswordAndDarwinGate proves on a real SSH
 // wire: (1) unknown host key blocks BEFORE password auth, denying it never
 // authenticates; (2) trusting writes host key 0600 and then runs the real
-// embedded script, which rejects this macOS host (Darwin) with no install.
+// embedded script, which rejects Darwin with unsupported_os and no install.
+// The loopback SSH server execs on the local machine, so the script's built-in
+// test hook pins uname to Darwin to keep the Darwin gate deterministic on
+// Linux/macOS CI runners alike (production never sets ARTEMIS_BOOTSTRAP_TEST_HOOKS).
 func TestSSHHostKeyVerificationPrecedesPasswordAndDarwinGate(t *testing.T) {
 	t.Parallel()
 	const sshPassword = "ssh-password-canary-987654"
@@ -269,24 +273,29 @@ func TestSSHHostKeyVerificationPrecedesPasswordAndDarwinGate(t *testing.T) {
 		t.Fatal(err)
 	}
 	spec := clientcore.SSHConnectSpec{Host: "127.0.0.1", Port: port, User: "tester", Password: sshPassword}
+	darwinEnv := []string{"ARTEMIS_BOOTSTRAP_TEST_HOOKS=1", "ARTEMIS_TEST_UNAME_S=Darwin"}
 
 	// Deny first-use host key: password callback must see zero attempts.
-	task1, err := clientcore.NewSSHTask(clientcore.SSHTaskOptions{KnownHosts: kh, ClientKind: clientkit.KindDesktop}, spec)
+	task1, err := clientcore.NewSSHTask(clientcore.SSHTaskOptions{KnownHosts: kh, ClientKind: clientkit.KindDesktop, BootstrapEnv: darwinEnv}, spec)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx1, cancel1 := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx1, cancel1 := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel1()
 	done1 := make(chan error, 1)
 	go func() { _, err := task1.Run(ctx1); done1 <- err }()
-	snap := waitSnapshot(t, task1, 5*time.Second, func(s clientcore.SSHSnapshot) bool { return s.WaitingFor == clientcore.SSHPromptHostKey })
+	snap := waitSnapshot(t, task1, 15*time.Second, func(s clientcore.SSHSnapshot) bool { return s.WaitingFor == clientcore.SSHPromptHostKey })
 	if got := srv.authAttempts.Load(); got != 0 {
 		t.Fatalf("password attempted before host key trust: %d", got)
 	}
 	if !task1.RespondHostKey(snap.PromptID, false) {
 		t.Fatal("deny response rejected")
 	}
-	err = <-done1
+	select {
+	case err = <-done1:
+	case <-time.After(15 * time.Second):
+		t.Fatalf("deny task did not finish after host key rejection")
+	}
 	var se *clientcore.SSHError
 	if !errors.As(err, &se) || se.Kind != clientcore.SSHErrHostKeyRejected {
 		t.Fatalf("deny result = %v, want host_key_rejected", err)
@@ -298,25 +307,31 @@ func TestSSHHostKeyVerificationPrecedesPasswordAndDarwinGate(t *testing.T) {
 		t.Fatal("denied host key was persisted")
 	}
 
-	// Trust second attempt: key persists and script refuses macOS (Darwin).
-	task2, err := clientcore.NewSSHTask(clientcore.SSHTaskOptions{KnownHosts: kh, ClientKind: clientkit.KindDesktop}, spec)
+	// Trust second attempt: key persists and script refuses Darwin before any write.
+	task2, err := clientcore.NewSSHTask(clientcore.SSHTaskOptions{KnownHosts: kh, ClientKind: clientkit.KindDesktop, BootstrapEnv: darwinEnv}, spec)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx2, cancel2 := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel2()
 	done2 := make(chan error, 1)
 	go func() { _, err := task2.Run(ctx2); done2 <- err }()
-	snap2 := waitSnapshot(t, task2, 5*time.Second, func(s clientcore.SSHSnapshot) bool { return s.WaitingFor == clientcore.SSHPromptHostKey })
+	snap2 := waitSnapshot(t, task2, 15*time.Second, func(s clientcore.SSHSnapshot) bool { return s.WaitingFor == clientcore.SSHPromptHostKey })
 	if got := srv.authAttempts.Load(); got != 0 {
 		t.Fatalf("password attempted before second trust: %d", got)
 	}
 	if !task2.RespondHostKey(snap2.PromptID, true) {
 		t.Fatal("trust response rejected")
 	}
-	err = <-done2
-	if !errors.As(err, &se) || se.Kind != clientcore.SSHErrUnsupportedOS {
-		t.Fatalf("task on Darwin result = %v (kind %v), want unsupported_os", err, se)
+	var run2Err error
+	select {
+	case run2Err = <-done2:
+	case <-time.After(25 * time.Second):
+		t.Fatalf("trust task did not finish after host key trust")
+	}
+	var se2 *clientcore.SSHError
+	if !errors.As(run2Err, &se2) || se2.Kind != clientcore.SSHErrUnsupportedOS {
+		t.Fatalf("task on Darwin result = %v (se=%+v), want unsupported_os", run2Err, se2)
 	}
 	if srv.authAttempts.Load() != 1 {
 		t.Fatalf("password auth after trust count = %d, want 1", srv.authAttempts.Load())
@@ -332,9 +347,12 @@ func TestSSHHostKeyVerificationPrecedesPasswordAndDarwinGate(t *testing.T) {
 	// Reconnect with a rotated server host key: hard refusal before auth.
 	srv.replaceHostKey()
 	beforeAuth := srv.authAttempts.Load()
-	task3, _ := clientcore.NewSSHTask(clientcore.SSHTaskOptions{KnownHosts: kh}, spec)
-	_, err = task3.Run(context.Background())
-	if !errors.As(err, &se) || se.Kind != clientcore.SSHErrHostKeyChanged {
+	task3, _ := clientcore.NewSSHTask(clientcore.SSHTaskOptions{KnownHosts: kh, BootstrapEnv: darwinEnv}, spec)
+	ctx3, cancel3 := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel3()
+	_, err = task3.Run(ctx3)
+	var se3 *clientcore.SSHError
+	if !errors.As(err, &se3) || se3.Kind != clientcore.SSHErrHostKeyChanged {
 		t.Fatalf("rotated host key result = %v, want host_key_changed", err)
 	}
 	if srv.authAttempts.Load() != beforeAuth {
@@ -420,7 +438,7 @@ func TestSSHTaskDirectPairAgainstRealDaemonThroughSSH(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	res, err := taskWithHook.Run(ctx)
 	if err != nil {
@@ -529,7 +547,7 @@ func TestSSHTaskFirewallFallbackEnrollsAndPairsThroughRealRelay(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
 	res, err := task.Run(ctx)
 	if err != nil {
@@ -635,5 +653,175 @@ func TestFreshInstallFailsClosedOnKeylessBuildBeforeNetwork(t *testing.T) {
 	}
 	if manifestRequests.Load() != 0 {
 		t.Fatalf("keyless build made %d manifest HTTP requests before failing", manifestRequests.Load())
+	}
+}
+
+type sshEnrollRoundTripper struct {
+	enrollCalls atomic.Int32
+	fake429     atomic.Bool
+	base        http.RoundTripper
+}
+
+func (r *sshEnrollRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL.Path == "/v1/enroll" {
+		n := r.enrollCalls.Add(1)
+		if r.fake429.Load() && n == 1 {
+			body := `{"type":"rate_limited","code":"rate_limited","message":"too many enrollment attempts; retry later","status":429}`
+			return &http.Response{
+				StatusCode: http.StatusTooManyRequests,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(body)),
+				Request:    req,
+			}, nil
+		}
+	}
+	return r.base.RoundTrip(req)
+}
+
+// TestSSHTaskRelayEnrollRetriesRateLimitWithoutLeakingIdentities proves a
+// transient 429 on enrollment retries once with the same task pass (no second
+// relay prompt and only one enrolled identity in the relay store), and that a
+// wrong enrollment key (401) is never retried or turned into a fresh identity.
+func TestSSHTaskRelayEnrollRetriesRateLimitWithoutLeakingIdentities(t *testing.T) {
+	t.Parallel()
+	relayDir := t.TempDir()
+	keyFile := filepath.Join(relayDir, "enrollment.key")
+	storeFile := filepath.Join(relayDir, "enrollments.json")
+	const enrollmentKey = "relay-enrollment-key-canary-0123456789abcdef"
+	if err := os.WriteFile(keyFile, []byte(enrollmentKey), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	relayWSURL := "ws://" + rln.Addr().String()
+	relaySvc, err := relay.New(relay.Options{Config: &relay.Config{
+		Listen: "127.0.0.1:0", PublicURL: relayWSURL, Limits: relay.DefaultLimits(),
+		Metrics: relay.MetricsConfig{}, Log: relay.LogConfig{Level: "error"},
+		Enrollment: &relay.EnrollmentConfig{TokenFile: keyFile, StoreFile: storeFile, MaxServers: 8},
+	}, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rhttp := &http.Server{Handler: relaySvc.Handler()}
+	go func() { _ = rhttp.Serve(rln) }()
+	relaySvc.SetReady(true)
+	t.Cleanup(func() {
+		_ = rhttp.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		relaySvc.Shutdown(ctx)
+	})
+
+	cl, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	closedPort := cl.Addr().(*net.TCPAddr).Port
+	_ = cl.Close()
+
+	const sshPassword = "ssh-pass-enroll-retry"
+	sshSrv := startLoopbackSSHServer(t, sshPassword)
+	_, portStr, _ := net.SplitHostPort(sshSrv.addr)
+	sshPort, _ := strconv.Atoi(portStr)
+	_, stateDir := startTestDaemon(t)
+	kh, _ := clientcore.OpenSSHKnownHosts(filepath.Join(t.TempDir(), "known.json"))
+
+	baseTr := http.DefaultTransport.(*http.Transport).Clone()
+	defer baseTr.CloseIdleConnections()
+	rt := &sshEnrollRoundTripper{base: baseTr}
+	rt.fake429.Store(true)
+	relayHTTP := &http.Client{Transport: rt}
+
+	var relayCalls atomic.Int32
+	task, err := clientcore.NewSSHTask(clientcore.SSHTaskOptions{
+		KnownHosts: kh, ClientKind: clientkit.KindDesktop, RelayHTTPClient: relayHTTP,
+		ScriptRunner:       sshServerScriptRunner(stateDir),
+		DirectProbeTimeout: 2 * time.Second,
+		Hooks: clientcore.SSHRunHooks{
+			HostKey: func(context.Context, clientcore.HostKeyPromptInfo) (bool, error) { return true, nil },
+			Overwrite: func(context.Context, clientcore.OverwritePromptInfo) (clientcore.OverwriteDecision, error) {
+				return clientcore.OverwriteKeep, nil
+			},
+			Relay: func(_ context.Context, info clientcore.SSHRelayPromptInfo) (clientcore.SSHRelayDecision, error) {
+				relayCalls.Add(1)
+				return clientcore.SSHRelayDecision{
+					Action: clientcore.SSHRelayUseRelay, RelayURL: relayWSURL, EnrollKey: enrollmentKey,
+				}, nil
+			},
+		},
+	}, clientcore.SSHConnectSpec{
+		Host: "127.0.0.1", Port: sshPort, User: "tester", Password: sshPassword,
+		ExternalHost: "127.0.0.1", ExternalPort: closedPort,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	res, err := task.Run(ctx)
+	if err != nil {
+		t.Fatalf("rate-limited enrollment task failed: %v (snapshot %+v)", err, task.Snapshot())
+	}
+	if relayCalls.Load() != 1 {
+		t.Fatalf("relay prompt calls = %d, want 1 (no outer re-prompt on transient 429)", relayCalls.Load())
+	}
+	if rt.enrollCalls.Load() != 2 {
+		t.Fatalf("enroll HTTP attempts = %d, want exactly 2 (one 429 + one success, same identity)", rt.enrollCalls.Load())
+	}
+	storeRaw := readFileString(t, storeFile)
+	var storeDoc struct {
+		Servers []map[string]any `json:"servers"`
+	}
+	if err := json.Unmarshal([]byte(storeRaw), &storeDoc); err != nil {
+		t.Fatalf("parse relay store: %v (%s)", err, storeRaw)
+	}
+	if len(storeDoc.Servers) != 1 || !strings.Contains(storeRaw, res.RelayID) {
+		t.Fatalf("relay store servers = %d, want exactly 1 containing %s: %s", len(storeDoc.Servers), res.RelayID, storeRaw)
+	}
+
+	// Wrong enrollment key returns 401 and must not be retried: the first relay
+	// failure re-prompts, and our hook declines on the second prompt. Use a
+	// fresh daemon with no relay stanza so quiet existing-relay pairing cannot
+	// satisfy the second task before reaching the relay prompt.
+	_, stateDir2 := startTestDaemon(t)
+	rt.enrollCalls.Store(0)
+	rt.fake429.Store(false)
+	var badKeyPrompts atomic.Int32
+	badTask, err := clientcore.NewSSHTask(clientcore.SSHTaskOptions{
+		KnownHosts: kh, ClientKind: clientkit.KindDesktop, RelayHTTPClient: relayHTTP,
+		ScriptRunner:       sshServerScriptRunner(stateDir2),
+		DirectProbeTimeout: 2 * time.Second,
+		Hooks: clientcore.SSHRunHooks{
+			HostKey: func(context.Context, clientcore.HostKeyPromptInfo) (bool, error) { return true, nil },
+			Overwrite: func(context.Context, clientcore.OverwritePromptInfo) (clientcore.OverwriteDecision, error) {
+				return clientcore.OverwriteKeep, nil
+			},
+			Relay: func(_ context.Context, info clientcore.SSHRelayPromptInfo) (clientcore.SSHRelayDecision, error) {
+				if badKeyPrompts.Add(1) == 1 {
+					return clientcore.SSHRelayDecision{Action: clientcore.SSHRelayUseRelay, RelayURL: relayWSURL, EnrollKey: "wrong-enrollment-key-000000"}, nil
+				}
+				return clientcore.SSHRelayDecision{Action: "abort-test"}, nil
+			},
+		},
+	}, clientcore.SSHConnectSpec{
+		Host: "127.0.0.1", Port: sshPort, User: "tester", Password: sshPassword,
+		ExternalHost: "127.0.0.1", ExternalPort: closedPort,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	badCtx, badCancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer badCancel()
+	_, badErr := badTask.Run(badCtx)
+	if !errors.Is(badErr, context.Canceled) {
+		t.Fatalf("bad enrollment key task error = %v, want canceled after second prompt declined", badErr)
+	}
+	if got := badKeyPrompts.Load(); got != 2 {
+		t.Fatalf("bad key relay prompts = %d, want 2", got)
+	}
+	if got := rt.enrollCalls.Load(); got != 1 {
+		t.Fatalf("enroll HTTP calls for wrong key = %d, want 1 (401 must never retry)", got)
 	}
 }

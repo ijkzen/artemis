@@ -36,6 +36,12 @@ type SSHTaskOptions struct {
 	// runs the embedded script over real SSH exec. The OS/arch gate lives in
 	// that default path and is never bypassed in production shells.
 	ScriptRunner func(ctx context.Context, client *ssh.Client, args ...string) (map[string]string, error)
+
+	// BootstrapEnv holds extra KEY=VALUE environment assignments placed in
+	// front of the embedded script invocation. It exists for tests (the
+	// script's ARTEMIS_BOOTSTRAP_TEST_HOOKS uname override); production shells
+	// leave it nil so the remote host's real OS gate always applies.
+	BootstrapEnv []string
 }
 
 type sshPromptAnswer struct {
@@ -569,6 +575,7 @@ func (t *SSHTask) run(ctx context.Context) (*SSHPairedServer, error) {
 	// invalid relay form returns to the relay prompt without re-running install.
 	var lastRelayKind SSHErrorKind
 	var lastRelayDetail string
+	enrolledRelays := map[string]sshEnrolledRelay{}
 	for {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -578,9 +585,11 @@ func (t *SSHTask) run(ctx context.Context) (*SSHPairedServer, error) {
 		_, directErr := t.probeDirect(ctx, directURL, pin)
 		if directErr == nil {
 			t.setStage(SSHStagePairing)
-			grant, mErr := t.mintPairing(ctx, loopbackHTTP, base, localToken, "direct")
+			grant, mErr := retryPairCall(ctx, 20*time.Second, 400*time.Millisecond, func(c context.Context) (*protocol.PairingGrant, error) {
+				return t.mintPairing(c, loopbackHTTP, base, localToken, "direct")
+			}, mintOrProbePairRetryable)
 			if mErr != nil {
-				return nil, classifyPairError(mErr, SSHErrPairFailed)
+				return nil, t.classifyPairError(mErr, SSHErrPairFailed)
 			}
 			serverName := payloadServerName(grant.PairLink.Or(""), relayName)
 			payload, pErr := roundTripDirectPayload(directURL, grant.Code, meta.Fingerprint, serverName)
@@ -588,9 +597,11 @@ func (t *SSHTask) run(ctx context.Context) (*SSHPairedServer, error) {
 				return nil, pErr
 			}
 			t.recordSecret(grant.Code, payload.Code)
-			claim, cErr := t.claimPairContext(ctx, payload)
+			claim, cErr := retryPairCall(ctx, 15*time.Second, 500*time.Millisecond, func(c context.Context) (*sshClaimResult, error) {
+				return t.claimPairContext(c, payload)
+			}, claimPairRetryable)
 			if cErr != nil {
-				return nil, classifyPairError(cErr, SSHErrPairFailed)
+				return nil, t.classifyPairError(cErr, SSHErrPairFailed)
 			}
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
@@ -653,7 +664,7 @@ func (t *SSHTask) run(ctx context.Context) (*SSHPairedServer, error) {
 				continue
 			}
 			t.recordSecret(enrollKey)
-			res, k, d, pairErr := t.configureAndPairRelay(ctx, loopbackHTTP, base, localToken, pin, normRelayURL, enrollKey, decision.Name, meta.Fingerprint)
+			res, k, d, pairErr := t.configureAndPairRelay(ctx, loopbackHTTP, base, localToken, pin, normRelayURL, enrollKey, decision.Name, meta.Fingerprint, enrolledRelays)
 			if pairErr != nil {
 				if errors.Is(pairErr, context.Canceled) || ctx.Err() != nil {
 					return nil, ctx.Err()
@@ -911,7 +922,7 @@ func specHostLabel(host string) string {
 	return host
 }
 
-func classifyPairError(err error, fallback SSHErrorKind) error {
+func (t *SSHTask) classifyPairError(err error, fallback SSHErrorKind) error {
 	if err == nil {
 		return nil
 	}
@@ -923,7 +934,14 @@ func classifyPairError(err error, fallback SSHErrorKind) error {
 	if errors.As(err, &se) {
 		return se
 	}
-	return &SSHError{Kind: fallback, Detail: "pairing", err: err}
+	detail := "pairing"
+	if cause := strings.TrimSpace(err.Error()); cause != "" {
+		if runes := []rune(cause); len(runes) > 160 {
+			cause = string(runes[:160])
+		}
+		detail = "pairing: " + redactSSHText(cause, t.secretSnapshot())
+	}
+	return &SSHError{Kind: fallback, Detail: detail, err: err}
 }
 
 func (t *SSHTask) tryExistingRelay(ctx context.Context, hc *http.Client, base, localToken, relayURL string) (*SSHPairedServer, bool, error) {
@@ -971,24 +989,43 @@ func relayPairedResult(payload clientkit.PairingPayload, claim *sshClaimResult) 
 	}
 }
 
-func (t *SSHTask) configureAndPairRelay(ctx context.Context, hc *http.Client, base, localToken string, pin [32]byte, relayURL, enrollKey, name, pinHex string) (*SSHPairedServer, SSHErrorKind, string, error) {
+type sshEnrolledRelay struct {
+	relayID   string
+	token     string
+	enrollKey string
+}
+
+func (t *SSHTask) configureAndPairRelay(ctx context.Context, hc *http.Client, base, localToken string, pin [32]byte, relayURL, enrollKey, name, pinHex string, enrolled map[string]sshEnrolledRelay) (*SSHPairedServer, SSHErrorKind, string, error) {
 	_ = pin
 	_ = pinHex
 	t.setStage(SSHStageConfiguringRelay)
 	t.clearRelayError()
-	relayID, token, err := t.enrollOnRelay(ctx, relayURL, enrollKey, name)
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, "", "", ctx.Err()
+	// Reuse an identity this task already enrolled for the same relay URL and
+	// key on later retry passes: re-enrolling fresh IDs per pass exhausts the
+	// relay's per-IP enrollment rate limit and server capacity.
+	normURL, _, _ := ValidateSSHRelayEnrollURL(relayURL)
+	var relayID, token string
+	cached, hasCached := enrolled[normURL]
+	if hasCached && cached.enrollKey == enrollKey {
+		relayID, token = cached.relayID, cached.token
+	} else {
+		var err error
+		relayID, token, err = t.enrollOnRelay(ctx, relayURL, enrollKey, name)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, "", "", ctx.Err()
+			}
+			var se *SSHError
+			if errors.As(err, &se) {
+				return nil, se.Kind, redactSSHText(se.Detail, append(t.secretSnapshot(), enrollKey)), err
+			}
+			return nil, SSHErrRelayEnrollFailed, "", err
 		}
-		var se *SSHError
-		if errors.As(err, &se) {
-			return nil, se.Kind, redactSSHText(se.Detail, append(t.secretSnapshot(), enrollKey)), err
+		if enrolled != nil {
+			enrolled[normURL] = sshEnrolledRelay{relayID: relayID, token: token, enrollKey: enrollKey}
 		}
-		return nil, SSHErrRelayEnrollFailed, "", err
 	}
 	t.recordSecret(token)
-	normURL, _, _ := ValidateSSHRelayEnrollURL(relayURL)
 	caps, err := t.patchLoopbackRelay(ctx, hc, base, localToken, map[string]any{
 		"url": normURL, "relayId": relayID, "token": token, "name": strings.TrimSpace(name), "pairLink": "auto",
 	})
@@ -1008,28 +1045,17 @@ func (t *SSHTask) configureAndPairRelay(ctx context.Context, hc *http.Client, ba
 		return nil, SSHErrRelayUnavailable, "", nil
 	}
 
-	// Mint relay pairing. Only a live control leg with a relay grant ack lets
-	// the server issue this code; retry a few times for the async first dial.
-	var grant *protocol.PairingGrant
-	for attempt := 0; attempt < 4; attempt++ {
+	// Only a live control leg with a relay grant ack lets the server issue a
+	// relay code; the leg dials asynchronously after the PATCH, and its first
+	// connection may reconnect before settling. Retry within a bounded budget.
+	grant, mErr := retryPairCall(ctx, 25*time.Second, 500*time.Millisecond, func(c context.Context) (*protocol.PairingGrant, error) {
+		return t.mintPairing(c, hc, base, localToken, "relay")
+	}, mintOrProbePairRetryable)
+	if mErr != nil {
 		if ctx.Err() != nil {
 			return nil, "", "", ctx.Err()
 		}
-		g, mErr := t.mintPairing(ctx, hc, base, localToken, "relay")
-		if mErr == nil {
-			grant = g
-			break
-		}
-		var apiErr *clientkit.APIError
-		retryable := errors.As(mErr, &apiErr) && (apiErr.Status == http.StatusServiceUnavailable || apiErr.Code == "pairing_relay_unavailable")
-		if attempt == 3 || !retryable {
-			return nil, SSHErrRelayUnavailable, redactSSHText(mErr.Error(), append(t.secretSnapshot(), token)), mErr
-		}
-		select {
-		case <-ctx.Done():
-			return nil, "", "", ctx.Err()
-		case <-time.After(600 * time.Millisecond):
-		}
+		return nil, SSHErrRelayUnavailable, redactSSHText(mErr.Error(), append(t.secretSnapshot(), token)), mErr
 	}
 	if grant == nil || grant.PairLink.Or("") == "" {
 		return nil, SSHErrRelayUnavailable, "", nil
@@ -1040,26 +1066,32 @@ func (t *SSHTask) configureAndPairRelay(ctx context.Context, hc *http.Client, ba
 	}
 	t.recordSecret(payload.Code)
 	t.setStage(SSHStagePairing)
-	if _, err := t.probePairContext(ctx, payload); err != nil {
+	// The data tunnel leg comes up after the control leg: retry stream-open
+	// refusals (e.g. tunnel_down) within a bounded budget before failing.
+	if _, pErr := retryPairCall(ctx, 20*time.Second, 600*time.Millisecond, func(c context.Context) (*protocol.Meta, error) {
+		return t.probePairContext(c, payload)
+	}, mintOrProbePairRetryable); pErr != nil {
 		if ctx.Err() != nil {
 			return nil, "", "", ctx.Err()
 		}
 		var pinErr *clientkit.PinMismatchError
-		if errors.As(err, &pinErr) {
-			return nil, SSHErrTLSError, "certificate_pin_mismatch", err
+		if errors.As(pErr, &pinErr) {
+			return nil, SSHErrTLSError, "certificate_pin_mismatch", pErr
 		}
-		return nil, SSHErrRelayProbeFailed, redactSSHText(err.Error(), t.secretSnapshot()), err
+		return nil, SSHErrRelayProbeFailed, redactSSHText(pErr.Error(), t.secretSnapshot()), pErr
 	}
-	claim, err := t.claimPairContext(ctx, payload)
-	if err != nil {
+	claim, cErr := retryPairCall(ctx, 15*time.Second, 700*time.Millisecond, func(c context.Context) (*sshClaimResult, error) {
+		return t.claimPairContext(c, payload)
+	}, claimPairRetryable)
+	if cErr != nil {
 		if ctx.Err() != nil {
 			return nil, "", "", ctx.Err()
 		}
 		var pinErr *clientkit.PinMismatchError
-		if errors.As(err, &pinErr) {
-			return nil, SSHErrTLSError, "certificate_pin_mismatch", err
+		if errors.As(cErr, &pinErr) {
+			return nil, SSHErrTLSError, "certificate_pin_mismatch", cErr
 		}
-		return nil, SSHErrPairFailed, redactSSHText(err.Error(), t.secretSnapshot()), err
+		return nil, SSHErrPairFailed, redactSSHText(cErr.Error(), t.secretSnapshot()), cErr
 	}
 	return relayPairedResult(payload, claim), "", "", nil
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -247,4 +248,111 @@ func (t *SSHTask) claimPairContext(ctx context.Context, payload clientkit.Pairin
 		return nil, errors.New("server returned no relay ticket")
 	}
 	return out, nil
+}
+
+// pairRetryDelay returns the backoff from Retry-After when present, else the
+// supplied fallback. Callers cap the returned wait.
+func pairRetryDelay(retryAfter, fallback time.Duration) time.Duration {
+	if retryAfter > 0 {
+		return retryAfter
+	}
+	return fallback
+}
+
+// pairRetryDecision classifies pairing errors for bounded retry. claimSafe
+// restricts claim retries to answers that provably left the single-use code
+// unredeemed; pin mismatches and definitive 4xx refusals never retry.
+func pairRetryDecision(err error, claimSafe bool) (bool, time.Duration) {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return false, 0
+	}
+	var pinErr *clientkit.PinMismatchError
+	if errors.As(err, &pinErr) {
+		return false, 0
+	}
+	var sshErr *SSHError
+	if errors.As(err, &sshErr) {
+		return false, 0
+	}
+	var apiErr *clientkit.APIError
+	if errors.As(err, &apiErr) {
+		if apiErr.Code == "pairing_relay_unavailable" {
+			return true, pairRetryDelay(apiErr.RetryAfter, 800*time.Millisecond)
+		}
+		if !claimSafe && (apiErr.Status == http.StatusTooManyRequests || apiErr.Status >= 500) {
+			return true, pairRetryDelay(apiErr.RetryAfter, 800*time.Millisecond)
+		}
+		return false, 0
+	}
+	var relErr *clientkit.RelayError
+	if errors.As(err, &relErr) {
+		// A RelayError is the relay refusing the stream WebSocket before inner
+		// HTTP reaches the server, so even a claim never consumed the code.
+		if relErr.Status == http.StatusTooManyRequests || relErr.Status >= 500 {
+			return true, pairRetryDelay(relErr.RetryAfter, 800*time.Millisecond)
+		}
+		return false, 0
+	}
+	if claimSafe {
+		var opErr *net.OpError
+		if errors.As(err, &opErr) && opErr.Op == "dial" && !errors.Is(err, context.DeadlineExceeded) {
+			return true, 500 * time.Millisecond
+		}
+		return false, 0
+	}
+	var ne net.Error
+	if errors.As(err, &ne) {
+		return true, pairRetryDelay(0, 500*time.Millisecond)
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true, 500 * time.Millisecond
+	}
+	return false, 0
+}
+
+func mintOrProbePairRetryable(err error) (bool, time.Duration) {
+	return pairRetryDecision(err, false)
+}
+
+func claimPairRetryable(err error) (bool, time.Duration) {
+	return pairRetryDecision(err, true)
+}
+
+// retryPairCall runs fn within a child budget, retrying classified transient
+// failures with capped exponential backoff and always yielding immediately to
+// parent cancellation/deadline.
+func retryPairCall[T any](ctx context.Context, budget, baseDelay time.Duration, fn func(context.Context) (T, error), retryable func(error) (bool, time.Duration)) (T, error) {
+	var zero T
+	ctxB, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+	delay := baseDelay
+	for {
+		res, err := fn(ctxB)
+		if err == nil {
+			return res, nil
+		}
+		ok, wait := retryable(err)
+		if !ok || ctxB.Err() != nil {
+			return zero, err
+		}
+		if wait <= 0 {
+			wait = delay
+		}
+		if wait > 5*time.Second {
+			wait = 5 * time.Second
+		}
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return zero, ctx.Err()
+		case <-ctxB.Done():
+			timer.Stop()
+			return zero, err
+		case <-timer.C:
+		}
+		if delay < 2*time.Second {
+			delay *= 2
+		}
+	}
 }

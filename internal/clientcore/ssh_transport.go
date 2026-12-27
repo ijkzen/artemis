@@ -529,6 +529,16 @@ func mapScriptFailure(code, detail string) error {
 
 func (t *SSHTask) runBootstrapScript(ctx context.Context, client *ssh.Client, args ...string) (scriptRunResult, error) {
 	var cmd strings.Builder
+	for _, kv := range t.opts.BootstrapEnv {
+		key, val, ok := strings.Cut(kv, "=")
+		if !ok || !safeFactKey(key) {
+			continue
+		}
+		cmd.WriteString(key)
+		cmd.WriteByte('=')
+		cmd.WriteString(shellQuote(val))
+		cmd.WriteByte(' ')
+	}
 	cmd.WriteString("/bin/sh -s --")
 	for _, a := range args {
 		cmd.WriteByte(' ')
