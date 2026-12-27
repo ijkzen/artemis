@@ -239,6 +239,8 @@ func (m *Mobile) openTextDialog(ref attachmentRef) {
 	go func() {
 		data, err := m.loadAttachmentBytes(ref)
 		m.onMain(func() {
+			m.mu.Lock()
+			defer m.mu.Unlock()
 			if gen != m.attViewerGen || m.attText == nil || m.attText.ref.key() != ref.key() {
 				return
 			}
@@ -275,7 +277,16 @@ func (m *Mobile) attachmentViewerView(c *ui.Context) {
 // designlint:allow raw-color: 黑 α dialog scrim 效果层，非调色板 token；2026-12-23 确认
 func (m *Mobile) textAttachmentDialog(c *ui.Context) {
 	t := c.Theme()
+	m.mu.Lock()
 	att := m.attText
+	var snap textAttachment
+	if att != nil {
+		snap = *att
+	}
+	m.mu.Unlock()
+	if att == nil {
+		return
+	}
 	ui.Overlay(c, func() {
 		width, height := c.Size()
 		back := ui.Box(c.Key("att-dialog-backdrop")).Absolute().Left(0).Top(0).Right(0).Bottom(0).
@@ -293,7 +304,7 @@ func (m *Mobile) textAttachmentDialog(c *ui.Context) {
 			Radius(12).Background(t.Background).Clip().
 			Shadow(0, 10, 30, 0, ui.RGBA(0, 0, 0, 0.3)).
 			Transition(clientui.DialogTransition())
-		panel.Role(ui.RoleDialog).Label(att.ref.name)
+		panel.Role(ui.RoleDialog).Label(snap.ref.name)
 		// Clicks in the panel stay in it; only the backdrop closes.
 		panel.Clicked()
 		panel.Children(func() {
@@ -303,8 +314,8 @@ func (m *Mobile) textAttachmentDialog(c *ui.Context) {
 				Padding(clientui.Space12, clientui.Space16, clientui.Space12, 48).
 				BorderWidth(0, 0, clientui.Hairline, 0).BorderColor(t.Border)
 			header.Children(func() {
-				ui.Text(c, att.ref.name).FontSize(14).FontWeight(500).SingleLine()
-				ui.Text(c, displayMime(att.ref.mime)).FontSize(12).
+				ui.Text(c, snap.ref.name).FontSize(14).FontWeight(500).SingleLine()
+				ui.Text(c, displayMime(snap.ref.mime)).FontSize(12).
 					SingleLine().TextColor(t.TextMuted)
 			})
 			if ui.Button(c, "").Label(msg(c, "common.close", nil)).Height(44).Padding(0, 12).
@@ -314,26 +325,26 @@ func (m *Mobile) textAttachmentDialog(c *ui.Context) {
 			}).Clicked() {
 				m.closeAttachmentViewer()
 			}
-			if att.ref.id != "" {
+			if snap.ref.id != "" {
 				// The stored attachment's delete: a success closes the
 				// dialog, since the file it names no longer exists; a
 				// failure — a still-referenced attachment — shows here.
 				deleteLabel := msg(c, "attachment.delete", nil)
-				if att.deleting {
+				if snap.deleting {
 					deleteLabel = msg(c, "attachment.deleting", nil)
 				}
-				if ui.Button(c, deleteLabel).Disabled(att.deleting).Clicked() {
+				if ui.Button(c, deleteLabel).Disabled(snap.deleting).Clicked() {
 					m.deleteTextAttachment(att)
 				}
-				if att.deleteErr != "" {
-					ui.Text(c, att.deleteErr).FontSize(12).TextColor(t.Danger).SingleLine()
+				if snap.deleteErr != "" {
+					ui.Text(c, snap.deleteErr).FontSize(12).TextColor(t.Danger).SingleLine()
 				}
 			}
 			// The body: the text on the surface fill, wrapped, within
 			// the header's rest of the 72-percent panel.
 			body := ui.Column(c.Key("att-dialog-body")).Grow(1).FillWidth().
 				Padding(clientui.Space16).Background(t.Surface)
-			body.Children(func() { textAttachmentBody(c, att) })
+			body.Children(func() { textAttachmentBody(c, &snap) })
 		})
 		panel.AttachTo(back, ui.AnchorCenter, ui.AnchorCenter)
 	})
@@ -467,6 +478,10 @@ func (m *Mobile) attachmentPanelView(c *ui.Context, key string) {
 	t := c.Theme()
 	m.mu.Lock()
 	att := m.panelAtts[key]
+	var snap textAttachment
+	if att != nil {
+		snap = *att
+	}
 	m.mu.Unlock()
 	if att == nil {
 		ui.Text(c, msg(c, "attachment.preview.unavailable", nil)).TextColor(t.Danger)
@@ -476,8 +491,8 @@ func (m *Mobile) attachmentPanelView(c *ui.Context, key string) {
 		Padding(4, 8).Children(func() {
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
 			ui.Column(c).Grow(1).Gap(4).Children(func() {
-				ui.Text(c, att.ref.name).FontSize(14).FontWeight(500).SingleLine()
-				ui.Text(c, displayMime(att.ref.mime)).FontSize(12).TextColor(t.TextMuted).SingleLine()
+				ui.Text(c, snap.ref.name).FontSize(14).FontWeight(500).SingleLine()
+				ui.Text(c, displayMime(snap.ref.mime)).FontSize(12).TextColor(t.TextMuted).SingleLine()
 			})
 			if clientui.TouchButton(c, clientui.TouchButtonOptions{
 				Key: "att-pane-close-" + key, Label: msg(c, "common.close", nil),
@@ -485,23 +500,23 @@ func (m *Mobile) attachmentPanelView(c *ui.Context, key string) {
 				m.closeMobilePanelTabIndex(key)
 			}
 		})
-		if att.ref.id != "" {
+		if snap.ref.id != "" {
 			deleteLabel := msg(c, "attachment.delete", nil)
-			if att.deleting {
+			if snap.deleting {
 				deleteLabel = msg(c, "attachment.deleting", nil)
 			}
 			if clientui.TouchButton(c, clientui.TouchButtonOptions{
-				Key: "att-pane-delete-" + key, Label: deleteLabel, Destructive: true, Disabled: att.deleting,
+				Key: "att-pane-delete-" + key, Label: deleteLabel, Destructive: true, Disabled: snap.deleting,
 			}).Clicked() {
 				m.deletePanelAttachment(att, key)
 			}
-			if att.deleteErr != "" {
-				ui.Text(c, att.deleteErr).FontSize(12).TextColor(t.Danger).SingleLine()
+			if snap.deleteErr != "" {
+				ui.Text(c, snap.deleteErr).FontSize(12).TextColor(t.Danger).SingleLine()
 			}
 		}
 		body := ui.Column(c.Key("att-pane-body-" + key)).Grow(1).MinHeight(0).FillWidth().
 			Padding(12).Radius(8).Background(t.Surface)
-		body.Children(func() { textAttachmentBody(c, att) })
+		body.Children(func() { textAttachmentBody(c, &snap) })
 	})
 }
 
