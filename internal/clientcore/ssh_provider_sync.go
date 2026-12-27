@@ -129,12 +129,7 @@ func CountSSHLocalSourceKeys(stateDir string, providerIDs []string) int {
 }
 
 func readSSHLocalProviderKeys(ctx context.Context, dbPath string, wanted map[string]bool) (map[string]string, error) {
-	u := &url.URL{Scheme: "file", Path: dbPath}
-	q := u.Query()
-	q.Set("mode", "ro")
-	q.Set("_pragma", "query_only(1)")
-	u.RawQuery = q.Encode()
-	db, err := sql.Open("sqlite", u.String())
+	db, err := sql.Open("sqlite", sqliteReadOnlyDSN(dbPath))
 	if err != nil {
 		return nil, err
 	}
@@ -477,4 +472,19 @@ func InspectSSHProviderSync(ctx context.Context, src *clientkit.Connection, opts
 	}
 	dir := ResolveSSHLocalSourceStateDir(opts.CandidateLocalStateDirs, opts.SourcePin)
 	return len(ids), CountSSHLocalSourceKeys(dir, ids), nil
+}
+
+// sqliteReadOnlyDSN builds a cross-platform file: URI DSN matching
+// internal/state's read-only opener (forward slashes on every OS, leading
+// slash before Windows volume letters so file:///C:/... is produced).
+func sqliteReadOnlyDSN(path string) string {
+	q := url.Values{}
+	q.Set("mode", "ro")
+	q.Set("_pragma", "query_only(1)")
+	uPath := strings.ReplaceAll(path, `\`, "/")
+	if !strings.HasPrefix(uPath, "/") {
+		uPath = "/" + uPath
+	}
+	u := url.URL{Scheme: "file", Path: uPath, RawQuery: q.Encode()}
+	return u.String()
 }
