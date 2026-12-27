@@ -37,6 +37,20 @@ type SSHTaskOptions struct {
 	// that default path and is never bypassed in production shells.
 	ScriptRunner func(ctx context.Context, client *ssh.Client, args ...string) (map[string]string, error)
 
+	// PreferredRelayURL is the current active Server's configured relay URL,
+	// offered first when direct pairing fails and relay pairing is needed.
+	PreferredRelayURL string
+	// ResolvePreferredRelayURL, when non-nil, runs on the worker to fetch the
+	// current active Server's relay URL dynamically (avoids blocking UI thread).
+	ResolvePreferredRelayURL func() string
+	// LookupRelayEnrollKey, ForgetRelayEnrollKey and SaveRelayEnrollKey run on
+	// the task worker goroutine (never the UI thread). Lookup/Save read and
+	// write the client secret store for an enrollment key scoped by the
+	// normalized relay URL. Nil disables silent reuse / persistence.
+	LookupRelayEnrollKey func(normRelayURL string) (string, bool)
+	ForgetRelayEnrollKey func(normRelayURL string)
+	SaveRelayEnrollKey   func(normRelayURL, key string)
+
 	// BootstrapEnv holds extra KEY=VALUE environment assignments placed in
 	// front of the embedded script invocation. It exists for tests (the
 	// script's ARTEMIS_BOOTSTRAP_TEST_HOOKS uname override); production shells
@@ -82,6 +96,7 @@ type SSHTask struct {
 	activeSSH       *sshConn
 	currentMirror   string
 	relayQuietTried bool
+	relayReuseTried bool
 }
 
 func NewSSHTask(opts SSHTaskOptions, spec SSHConnectSpec) (*SSHTask, error) {
@@ -639,8 +654,45 @@ func (t *SSHTask) run(ctx context.Context) (*SSHPairedServer, error) {
 		if lastRelayKind != "" {
 			t.presentRelayError(lastRelayKind, lastRelayDetail)
 		}
+		preferredRelay := t.preferredRelayNorm()
+		// Reuse the current active Server's relay service with a remembered
+		// enrollment key: enroll a brand-new independent relay_id for the new
+		// Server so the two Servers never contend for one control leg.
+		if preferredRelay != "" && !t.relayReuseTried && t.opts.LookupRelayEnrollKey != nil {
+			if key, ok := t.opts.LookupRelayEnrollKey(preferredRelay); ok && strings.TrimSpace(key) != "" {
+				t.relayReuseTried = true
+				t.recordSecret(key)
+				res, k, d, pairErr := t.configureAndPairRelay(ctx, loopbackHTTP, base, localToken, pin, preferredRelay, key, relayName, meta.Fingerprint, enrolledRelays)
+				if pairErr == nil && res != nil {
+					if ctx.Err() != nil {
+						return nil, ctx.Err()
+					}
+					return res, nil
+				}
+				if errors.Is(pairErr, context.Canceled) || ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				if k == SSHErrTLSError {
+					return nil, pairErr
+				}
+				if k == SSHErrRelayEnrollUnauthorized && t.opts.ForgetRelayEnrollKey != nil {
+					t.opts.ForgetRelayEnrollKey(preferredRelay)
+				}
+				if k != "" {
+					t.presentRelayError(k, d)
+				}
+			}
+		}
+
+		suggestURL := preferredRelay
+		if suggestURL == "" {
+			suggestURL = strings.TrimSpace(t.opts.PreferredRelayURL)
+		}
+		if suggestURL == "" {
+			suggestURL = existingURL
+		}
 		decision, rErr := t.askRelay(ctx, SSHRelayPromptInfo{
-			DirectURL: directURL, ExistingRelayURL: existingURL,
+			DirectURL: directURL, ExistingRelayURL: existingURL, SuggestedRelayURL: suggestURL,
 		})
 		if rErr != nil {
 			return nil, rErr
@@ -678,11 +730,31 @@ func (t *SSHTask) run(ctx context.Context) (*SSHPairedServer, error) {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
+			if decision.RememberKey && t.opts.SaveRelayEnrollKey != nil {
+				t.opts.SaveRelayEnrollKey(normRelayURL, enrollKey)
+			}
 			return res, nil
 		default:
 			return nil, context.Canceled
 		}
 	}
+}
+
+func (t *SSHTask) preferredRelayNorm() string {
+	raw := strings.TrimSpace(t.opts.PreferredRelayURL)
+	if t.opts.ResolvePreferredRelayURL != nil {
+		if v := strings.TrimSpace(t.opts.ResolvePreferredRelayURL()); v != "" {
+			raw = v
+		}
+	}
+	if raw == "" {
+		return ""
+	}
+	norm, _, err := ValidateSSHRelayEnrollURL(raw)
+	if err != nil {
+		return ""
+	}
+	return norm
 }
 
 func parseSSHSignerIfNeeded(spec SSHConnectSpec) (ssh.Signer, error) {

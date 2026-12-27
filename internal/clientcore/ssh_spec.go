@@ -177,6 +177,9 @@ type SSHKeyboardPromptInfo struct {
 type SSHRelayPromptInfo struct {
 	DirectURL        string
 	ExistingRelayURL string
+	// SuggestedRelayURL pre-fills the relay URL field from the current active
+	// Server's configured relay (or the target's own stanza as fallback).
+	SuggestedRelayURL string
 }
 
 // OverwriteDecision answers an overwrite prompt.
@@ -200,6 +203,9 @@ type SSHRelayDecision struct {
 	RelayURL  string
 	EnrollKey string
 	Name      string
+	// RememberKey asks the client to remember the enrollment key in its
+	// OS-backed secret store for future SSH relay bootstraps of this URL.
+	RememberKey bool
 }
 
 // SSHPairedServer is the one-shot result handed to the shell's existing

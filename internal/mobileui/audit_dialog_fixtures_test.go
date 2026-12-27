@@ -253,5 +253,30 @@ func mobileDialogAuditFixtures() []mobileDialogFixture {
 			awaitMobile(t, tt, func(*ui.Tester) bool { return scanStageOf(h.m) == scanStageUnsupported }, "audit scanner unsupported 200%")
 			return mustMobileDialogOpen(t, tt, 320, 844, auditTextScalePrefs, "cannot use the camera")
 		}},
+		{name: "ssh provider sync confirm", w: 390, h: 844, open: func(t *testing.T) *ui.Tester {
+			h := newMobileHarness(t)
+			h.m.mu.Lock()
+			h.m.sshSyncOpen = true
+			h.m.sshSyncLoaded = true
+			h.m.sshSyncPhase = "confirm"
+			h.m.sshSyncSrcCount = 3
+			h.m.sshSyncLocalKeys = 0
+			h.m.sshSyncSrcName = "Build box"
+			h.m.mu.Unlock()
+			overlaySettle(h.tt)
+			return mustMobileDialogOpen(t, h.tt, 390, 844, auditMotionPrefs, "Sync provider settings?")
+		}},
+		{name: "ssh provider sync keys", w: 390, h: 844, open: func(t *testing.T) *ui.Tester {
+			h := newMobileHarness(t)
+			h.m.mu.Lock()
+			h.m.sshSyncOpen = true
+			h.m.sshSyncLoaded = true
+			h.m.sshSyncPhase = "done"
+			h.m.sshSyncReport = &clientcore.SSHProviderSyncReport{Created: 2, SkippedExisting: 1, KeysCopied: 0}
+			h.m.sshSyncKeys = []sshSyncKeyEntryMobile{{ID: "openai", Name: "OpenAI"}, {ID: "anthropic", Name: "Anthropic"}}
+			h.m.mu.Unlock()
+			overlaySettle(h.tt)
+			return mustMobileDialogOpen(t, h.tt, 390, 844, auditMotionPrefs, "Provider sync finished")
+		}},
 	}
 }

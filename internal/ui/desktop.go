@@ -442,6 +442,25 @@ type Desktop struct {
 	sshKnownHosts       *clientcore.SSHKnownHosts
 	sshRelayURL         string
 	sshRelayKey         string
+	sshRememberRelayKey bool
+	sshSyncOpen         bool
+	sshSyncLoaded       bool
+	sshSyncSrcCount     int
+	sshSyncLocalKeys    int
+	sshSyncPhase        string
+	sshSyncPrevCore     *clientcore.ServerCore
+	sshSyncSrcCore      *clientcore.ServerCore
+	sshSyncSrcName      string
+	sshSyncDstCore      *clientcore.ServerCore
+	sshSyncReport       *clientcore.SSHProviderSyncReport
+	sshSyncErr          string
+	sshSyncKeys         []sshSyncKeyEntry
+	sshSyncSeq          uint64
+	sshSyncCancel       context.CancelFunc
+	sshSyncInspectFn    func(context.Context, *clientkit.Connection, clientcore.SSHProviderSyncOptions) (int, int, error)
+	sshSyncRunFn        func(context.Context, *clientkit.Connection, *clientkit.Connection, clientcore.SSHProviderSyncOptions) (*clientcore.SSHProviderSyncReport, error)
+	sshSyncSaveFn       func(context.Context, *clientkit.Connection, map[string]string) (int, error)
+	sshSyncDirsFn       func() []string
 	sshRelayFor         string
 	sshKeyboardID       uint64
 	sshKeyboardVals     []string

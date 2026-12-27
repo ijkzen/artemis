@@ -167,6 +167,37 @@ func dialogAuditFixtures() []auditFixture {
 			return "From SSH config"
 		},
 	}, serversPage)
+	add(entry{
+		name: "dialog servers ssh provider sync", w: 1280, h: 860, prefs: prefs, wantText: "Sync provider settings?",
+		prepare: func(t *testing.T, h *desktopHarness, _ *ui.Tester) string {
+			t.Helper()
+			h.d.mu.Lock()
+			defer h.d.mu.Unlock()
+			h.d.sshOpen = false
+			h.d.sshSyncOpen = true
+			h.d.sshSyncLoaded = true
+			h.d.sshSyncPhase = "confirm"
+			h.d.sshSyncSrcCount = 3
+			h.d.sshSyncLocalKeys = 2
+			h.d.sshSyncSrcName = "Build box"
+			return "Sync provider settings?"
+		},
+	}, serversPage)
+	add(entry{
+		name: "dialog servers ssh provider sync keys", w: 1280, h: 900, prefs: prefs, wantText: "Provider sync finished",
+		prepare: func(t *testing.T, h *desktopHarness, _ *ui.Tester) string {
+			t.Helper()
+			h.d.mu.Lock()
+			defer h.d.mu.Unlock()
+			h.d.sshOpen = false
+			h.d.sshSyncOpen = true
+			h.d.sshSyncLoaded = true
+			h.d.sshSyncPhase = "done"
+			h.d.sshSyncReport = &clientcore.SSHProviderSyncReport{Created: 2, SkippedExisting: 1, KeysCopied: 0}
+			h.d.sshSyncKeys = []sshSyncKeyEntry{{ID: "openai", Name: "OpenAI"}, {ID: "anthropic", Name: "Anthropic"}}
+			return "Provider sync finished"
+		},
+	}, serversPage)
 
 	setSSHSnapshot := func(snap clientcore.SSHSnapshot) func(h *desktopHarness) {
 		return func(h *desktopHarness) {

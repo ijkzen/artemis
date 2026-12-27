@@ -1315,5 +1315,21 @@
   "settings.ssh.proxyJumpInfo": "将通过跳板连接：{jump}",
   "settings.ssh.proxyCommandWarn": "该主机配置了 ProxyCommand（{cmd}），Artemis 不会执行该代理命令。请改用 ProxyJump 或直接连接的主机。",
   "settings.ssh.err.proxyCommand": "该 SSH Config 条目使用了 ProxyCommand。Artemis 使用纯 Go SSH 客户端，不执行 shell ProxyCommand 包装命令；请选用配置了 ProxyJump 或未自定义代理命令的主机。",
-  "settings.ssh.err.fieldProxyJump": "请检查 ProxyJump 跳板配置。"
+  "settings.ssh.err.fieldProxyJump": "请检查 ProxyJump 跳板配置。",
+  "settings.ssh.rememberRelayKey": "在此设备上记住登记密钥",
+  "settings.ssh.sync.accept": "同步供应商",
+  "settings.ssh.sync.body": "是否将「{source}」的供应商配置同步到刚连接的新 Server？新 Server 上已有的同名供应商会保留不动。",
+  "settings.ssh.sync.doneTitle": "供应商同步完成",
+  "settings.ssh.sync.err": "供应商同步遇到错误：{detail}",
+  "settings.ssh.sync.finish": "完成",
+  "settings.ssh.sync.keyFor": "{name} 的 API Key",
+  "settings.ssh.sync.keysLocal": "还可以从本机 Server 数据库把 {count} 个 API Key 经加密连接一并复制过去。",
+  "settings.ssh.sync.keysManual": "远端 Server 的 API Key 无法通过接口读出；同步后可在下方直接补填缺少的密钥。",
+  "settings.ssh.sync.modelNote": "默认模型已同步为 {model}。",
+  "settings.ssh.sync.needsKeys": "为以下供应商填写 API Key（留空则跳过）：",
+  "settings.ssh.sync.running": "正在同步供应商配置…",
+  "settings.ssh.sync.saveAndClose": "保存密钥并完成",
+  "settings.ssh.sync.skip": "暂不同步",
+  "settings.ssh.sync.summary": "已新增 {created} 个，保留 {skipped} 个已有，复制 {keys} 个 API Key。",
+  "settings.ssh.sync.title": "同步供应商配置？"
 }

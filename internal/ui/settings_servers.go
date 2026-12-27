@@ -381,6 +381,7 @@ func (d *Desktop) iconMenuButton(c *ui.Context, key, label string, icon *ui.SVG,
 // provider dialogs.
 func (d *Desktop) serversDialogs(c *ui.Context) {
 	d.sshServerDialog(c)
+	d.sshProviderSyncDialog(c)
 	d.pastePairDialog(c)
 	d.inviteDialog(c)
 	d.renameDialog(c)

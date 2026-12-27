@@ -182,6 +182,7 @@ func (d *Desktop) view(c *ui.Context) {
 	d.jobOutputDialogView(c)
 	d.attachmentViewerView(c)
 	d.pairConfirmDialog(c)
+	d.sshProviderSyncDialog(c)
 	d.updatePromptDialog(c)
 	if automationsOpen {
 		clientui.AutomationsDialogs(c, d.automationController())

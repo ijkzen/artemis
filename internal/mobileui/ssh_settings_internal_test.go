@@ -20,6 +20,7 @@ type fakeMobileSSHRunner struct {
 	cancelFn  context.CancelFunc
 	cancelled int
 	lastOW    *clientcore.OverwriteDecision
+	lastRelay *clientcore.SSHRelayDecision
 }
 
 func (f *fakeMobileSSHRunner) Snapshot() clientcore.SSHSnapshot {
@@ -51,9 +52,14 @@ func (f *fakeMobileSSHRunner) Cancel() {
 	}
 }
 
-func (f *fakeMobileSSHRunner) RespondHostKey(uint64, bool) bool                      { return true }
-func (f *fakeMobileSSHRunner) RespondKeyboard(uint64, []string) bool                 { return true }
-func (f *fakeMobileSSHRunner) RespondRelay(uint64, clientcore.SSHRelayDecision) bool { return true }
+func (f *fakeMobileSSHRunner) RespondHostKey(uint64, bool) bool      { return true }
+func (f *fakeMobileSSHRunner) RespondKeyboard(uint64, []string) bool { return true }
+func (f *fakeMobileSSHRunner) RespondRelay(_ uint64, in clientcore.SSHRelayDecision) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lastRelay = &in
+	return true
+}
 
 func (f *fakeMobileSSHRunner) RespondOverwrite(id uint64, c clientcore.OverwriteDecision) bool {
 	f.mu.Lock()

@@ -202,28 +202,47 @@ type Mobile struct {
 	// The Servers settings' dialogs and drafts, mirroring the desktop's
 	// shape: the SSH bootstrap form/task, the paste-link draft, the invite,
 	// the rename target, and the two removal confirmations.
-	sshOpen            bool
-	sshForm            clientui.SSHFormDraft
-	sshFormErr         error
-	sshRunErr          error
-	sshTask            clientui.SSHTaskRunner
-	sshSeq             uint64
-	sshKeySeq          uint64
-	sshKeyBusy         bool
-	sshKnownHosts      *clientcore.SSHKnownHosts
-	sshRelayURL        string
-	sshRelayKey        string
-	sshRelayFor        string
-	sshKeyboardID      uint64
-	sshKeyboardVals    []string
-	sshTaskFactory     func(clientcore.SSHTaskOptions, clientcore.SSHConnectSpec) (clientui.SSHTaskRunner, error)
-	sshStorePaired     func(*clientcore.SSHPairedServer) (string, error)
-	sshPendingSelectID string
-	pasteOpen          bool
-	pasteLink          string
-	lastPairLink       string
-	lastPairAt         time.Time
-	pasteErr           string
+	sshOpen             bool
+	sshForm             clientui.SSHFormDraft
+	sshFormErr          error
+	sshRunErr           error
+	sshTask             clientui.SSHTaskRunner
+	sshSeq              uint64
+	sshKeySeq           uint64
+	sshKeyBusy          bool
+	sshKnownHosts       *clientcore.SSHKnownHosts
+	sshRelayURL         string
+	sshRelayKey         string
+	sshRememberRelayKey bool
+	sshSyncOpen         bool
+	sshSyncLoaded       bool
+	sshSyncSrcCount     int
+	sshSyncLocalKeys    int
+	sshSyncPhase        string
+	sshSyncPrevCore     *clientcore.ServerCore
+	sshSyncSrcCore      *clientcore.ServerCore
+	sshSyncSrcName      string
+	sshSyncDstCore      *clientcore.ServerCore
+	sshSyncReport       *clientcore.SSHProviderSyncReport
+	sshSyncErr          string
+	sshSyncKeys         []sshSyncKeyEntryMobile
+	sshSyncSeq          uint64
+	sshSyncCancel       context.CancelFunc
+	sshSyncInspectFn    func(context.Context, *clientkit.Connection, clientcore.SSHProviderSyncOptions) (int, int, error)
+	sshSyncRunFn        func(context.Context, *clientkit.Connection, *clientkit.Connection, clientcore.SSHProviderSyncOptions) (*clientcore.SSHProviderSyncReport, error)
+	sshSyncSaveFn       func(context.Context, *clientkit.Connection, map[string]string) (int, error)
+	sshSyncDirsFn       func() []string
+	sshRelayFor         string
+	sshKeyboardID       uint64
+	sshKeyboardVals     []string
+	sshTaskFactory      func(clientcore.SSHTaskOptions, clientcore.SSHConnectSpec) (clientui.SSHTaskRunner, error)
+	sshStorePaired      func(*clientcore.SSHPairedServer) (string, error)
+	sshPendingSelectID  string
+	pasteOpen           bool
+	pasteLink           string
+	lastPairLink        string
+	lastPairAt          time.Time
+	pasteErr            string
 	// The relay sheet: opens by reading the current stanza into relaySaved;
 	// read-only when configured, edit on Edit, read-only again on submit.
 	// Form bindings are view-thread owned; worker outcomes land under mu.

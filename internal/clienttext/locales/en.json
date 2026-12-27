@@ -1315,5 +1315,21 @@
   "settings.ssh.proxyJumpInfo": "Connects through jump host(s): {jump}",
   "settings.ssh.proxyCommandWarn": "This host uses ProxyCommand ({cmd}), which Artemis does not execute. Use ProxyJump or connect directly.",
   "settings.ssh.err.proxyCommand": "This SSH Config entry uses ProxyCommand. Artemis uses a pure-Go SSH client and does not run shell ProxyCommand wrappers; choose a host with ProxyJump or without a custom proxy command.",
-  "settings.ssh.err.fieldProxyJump": "Check the ProxyJump value."
+  "settings.ssh.err.fieldProxyJump": "Check the ProxyJump value.",
+  "settings.ssh.rememberRelayKey": "Remember enrollment key on this device",
+  "settings.ssh.sync.accept": "Sync providers",
+  "settings.ssh.sync.body": "Copy providers from \"{source}\" to the newly connected Server? Existing providers on the new Server are kept.",
+  "settings.ssh.sync.doneTitle": "Provider sync finished",
+  "settings.ssh.sync.err": "Provider sync hit an error: {detail}",
+  "settings.ssh.sync.finish": "Finish",
+  "settings.ssh.sync.keyFor": "API key: {name}",
+  "settings.ssh.sync.keysLocal": "API keys ({count}) can also be copied from the local Server database over the encrypted connection.",
+  "settings.ssh.sync.keysManual": "API keys cannot be read from a remote Server's API. After syncing, you can enter any missing keys below.",
+  "settings.ssh.sync.modelNote": "Default model updated to {model}.",
+  "settings.ssh.sync.needsKeys": "Enter API keys for these providers (leave blank to skip):",
+  "settings.ssh.sync.running": "Syncing provider settings…",
+  "settings.ssh.sync.saveAndClose": "Save keys and finish",
+  "settings.ssh.sync.skip": "Not now",
+  "settings.ssh.sync.summary": "Added {created}, kept {skipped} existing, copied {keys} API keys.",
+  "settings.ssh.sync.title": "Sync provider settings?"
 }

@@ -23,6 +23,7 @@ import (
 func (m *Mobile) settingsOverlays(c *ui.Context) {
 	m.settingsSearchSheet(c)
 	m.serversSheets(c)
+	m.sshProviderSyncSheet(c)
 	m.mcpSheets(c)
 	m.providerSheets(c)
 	m.skillsSheets(c)

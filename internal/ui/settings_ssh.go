@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -206,6 +207,7 @@ func (d *Desktop) backToSSHForm() {
 }
 
 func (d *Desktop) startSSHTask() {
+	prevCore, _, _ := d.activeServer()
 	d.mu.Lock()
 	if d.sshTask != nil || !d.sshOpen {
 		d.mu.Unlock()
@@ -235,10 +237,29 @@ func (d *Desktop) startSSHTask() {
 		}
 	}
 	kh := d.sshKnownHosts
+	store := d.secrets()
 	runner, err := factory(clientcore.SSHTaskOptions{
 		KnownHosts: kh,
 		ClientKind: clientkit.KindDesktop,
 		OnChange:   func() { d.onMain(func() {}) },
+		ResolvePreferredRelayURL: func() string {
+			if prevCore == nil {
+				return ""
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			return clientcore.SSHCurrentRelayURL(ctx, prevCore.Connection())
+		},
+		LookupRelayEnrollKey: func(normURL string) (string, bool) {
+			v, ok := store.Get(clientcore.SSHRelayEnrollStoreKey(normURL))
+			return v, ok && strings.TrimSpace(v) != ""
+		},
+		SaveRelayEnrollKey: func(normURL, key string) {
+			_ = store.Put(clientcore.SSHRelayEnrollStoreKey(normURL), key)
+		},
+		ForgetRelayEnrollKey: func(normURL string) {
+			_ = store.Delete(clientcore.SSHRelayEnrollStoreKey(normURL))
+		},
 	}, spec)
 	if err != nil {
 		d.sshFormErr = err
@@ -246,6 +267,7 @@ func (d *Desktop) startSSHTask() {
 		return
 	}
 	d.sshTask = runner
+	d.sshSyncPrevCore = prevCore
 	d.sshFormErr = nil
 	d.sshRunErr = nil
 	d.sshSeq++
@@ -280,6 +302,7 @@ func (d *Desktop) runSSHTask(runner clientui.SSHTaskRunner, seq uint64, _ client
 				if current {
 					d.closeSettings()
 					d.selectServer(serverID)
+					d.openSSHProviderSyncPrompt(serverID)
 				}
 			})
 			return
@@ -693,10 +716,16 @@ func (d *Desktop) renderSSHRelayDesktop(c *ui.Context, task clientui.SSHTaskRunn
 	t := c.Theme()
 	p := snap.Relay
 	d.mu.Lock()
-	if d.sshRelayFor != p.DirectURL {
-		d.sshRelayFor = p.DirectURL
-		d.sshRelayURL = p.ExistingRelayURL
+	promptMark := p.DirectURL + "#" + strconv.FormatUint(snap.PromptID, 10)
+	if d.sshRelayFor != promptMark {
+		d.sshRelayFor = promptMark
+		u := p.SuggestedRelayURL
+		if u == "" {
+			u = p.ExistingRelayURL
+		}
+		d.sshRelayURL = u
 		d.sshRelayKey = ""
+		d.sshRememberRelayKey = true
 	}
 	errKind, errDetail := snap.ErrorKind, snap.ErrorDetail
 	d.mu.Unlock()
@@ -713,6 +742,7 @@ func (d *Desktop) renderSSHRelayDesktop(c *ui.Context, task clientui.SSHTaskRunn
 		ui.TextInput(c.Key("ssh-relay-key"), &d.sshRelayKey).Label(keyLabel).Password().FillWidth()
 	})
 	ui.Text(c, msg(c, "settings.ssh.relayHint", nil)).FillWidth().FontSize(12).TextColor(t.TextMuted)
+	ui.Checkbox(c.Key("ssh-relay-remember"), &d.sshRememberRelayKey, msg(c, "settings.ssh.rememberRelayKey", nil)).MinHeight(clientui.Space24)
 	if errKind != "" {
 		settingsError(c, clientui.SSHErrorText(c, errKind, errDetail))
 	}
@@ -727,6 +757,7 @@ func (d *Desktop) renderSSHRelayDesktop(c *ui.Context, task clientui.SSHTaskRunn
 			Disabled(d.sshRelayURL == "").Clicked() {
 			task.RespondRelay(snap.PromptID, clientcore.SSHRelayDecision{
 				Action: clientcore.SSHRelayUseRelay, RelayURL: d.sshRelayURL, EnrollKey: d.sshRelayKey,
+				RememberKey: d.sshRememberRelayKey,
 			})
 		}
 	})

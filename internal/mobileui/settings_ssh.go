@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -66,6 +68,7 @@ func (m *Mobile) backToSSHForm() {
 }
 
 func (m *Mobile) startSSHTask() {
+	prevCore, _, _ := m.activeServer()
 	m.mu.Lock()
 	if m.sshTask != nil || !m.sshOpen {
 		m.mu.Unlock()
@@ -84,10 +87,29 @@ func (m *Mobile) startSSHTask() {
 			return clientcore.NewSSHTask(opts, s)
 		}
 	}
+	store := m.secrets()
 	runner, err := factory(clientcore.SSHTaskOptions{
 		KnownHosts: m.sshKnownHosts,
 		ClientKind: clientkit.KindMobile,
 		OnChange:   func() { m.onMain(func() {}) },
+		ResolvePreferredRelayURL: func() string {
+			if prevCore == nil {
+				return ""
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			return clientcore.SSHCurrentRelayURL(ctx, prevCore.Connection())
+		},
+		LookupRelayEnrollKey: func(normURL string) (string, bool) {
+			v, ok := store.Get(clientcore.SSHRelayEnrollStoreKey(normURL))
+			return v, ok && strings.TrimSpace(v) != ""
+		},
+		SaveRelayEnrollKey: func(normURL, key string) {
+			_ = store.Put(clientcore.SSHRelayEnrollStoreKey(normURL), key)
+		},
+		ForgetRelayEnrollKey: func(normURL string) {
+			_ = store.Delete(clientcore.SSHRelayEnrollStoreKey(normURL))
+		},
 	}, spec)
 	if err != nil {
 		m.sshFormErr = err
@@ -95,6 +117,7 @@ func (m *Mobile) startSSHTask() {
 		return
 	}
 	m.sshTask = runner
+	m.sshSyncPrevCore = prevCore
 	m.sshFormErr = nil
 	m.sshRunErr = nil
 	m.sshSeq++
@@ -136,6 +159,9 @@ func (m *Mobile) runSSHTask(runner clientui.SSHTaskRunner, seq uint64) {
 					m.sshPendingSelectID = serverID
 				}
 				m.mu.Unlock()
+				if current {
+					m.openSSHProviderSyncPrompt(serverID)
+				}
 			})
 			return
 		}
@@ -452,10 +478,16 @@ func (m *Mobile) renderSSHRelayMobile(c *ui.Context, task clientui.SSHTaskRunner
 	t := c.Theme()
 	p := snap.Relay
 	m.mu.Lock()
-	if m.sshRelayFor != p.DirectURL {
-		m.sshRelayFor = p.DirectURL
-		m.sshRelayURL = p.ExistingRelayURL
+	promptMark := p.DirectURL + "#" + strconv.FormatUint(snap.PromptID, 10)
+	if m.sshRelayFor != promptMark {
+		m.sshRelayFor = promptMark
+		u := p.SuggestedRelayURL
+		if u == "" {
+			u = p.ExistingRelayURL
+		}
+		m.sshRelayURL = u
 		m.sshRelayKey = ""
+		m.sshRememberRelayKey = true
 	}
 	errKind, errDetail := snap.ErrorKind, snap.ErrorDetail
 	m.mu.Unlock()
@@ -465,6 +497,7 @@ func (m *Mobile) renderSSHRelayMobile(c *ui.Context, task clientui.SSHTaskRunner
 	m.sshFieldMobile(c, "ssh-relay-url", msg(c, "settings.ssh.relayURL", nil),
 		msg(c, "settings.ssh.relayURLExample", nil), &m.sshRelayURL, false)
 	m.sshFieldMobile(c, "ssh-relay-key", msg(c, "settings.ssh.relayKey", nil), "", &m.sshRelayKey, true)
+	ui.Checkbox(c.Key("ssh-relay-remember"), &m.sshRememberRelayKey, msg(c, "settings.ssh.rememberRelayKey", nil)).MinHeight(44)
 	ui.Text(c, msg(c, "settings.ssh.relayHint", nil)).FillWidth().FontSize(12).TextColor(t.TextMuted)
 	if errKind != "" {
 		ui.Text(c, clientui.SSHErrorText(c, errKind, errDetail)).FillWidth().FontSize(14).
@@ -478,6 +511,7 @@ func (m *Mobile) renderSSHRelayMobile(c *ui.Context, task clientui.SSHTaskRunner
 		if submit.Clicked() {
 			task.RespondRelay(snap.PromptID, clientcore.SSHRelayDecision{
 				Action: clientcore.SSHRelayUseRelay, RelayURL: m.sshRelayURL, EnrollKey: m.sshRelayKey,
+				RememberKey: m.sshRememberRelayKey,
 			})
 		}
 		retry := clientui.TouchButton(c, clientui.TouchButtonOptions{Key: "ssh-retry-direct", Label: msg(c, "settings.ssh.retryDirect", nil)}).FillWidth()
