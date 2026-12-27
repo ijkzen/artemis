@@ -33,6 +33,12 @@ type SSHConnectSpec struct {
 	// HTTPS port when NAT maps it differently from the SSH host or port.
 	ExternalHost string
 	ExternalPort int
+	// ProxyJump/ProxyCommand come from a selected SSH Config entry. ProxyJump is
+	// resolved into JumpHops by the shell from the same config; ProxyCommand is
+	// never executed by the pure-Go transport and fails closed with a reason.
+	ProxyJump    string
+	ProxyCommand string
+	JumpHops     []SSHJumpHop
 	// MirrorURL optionally points Source at a signed release mirror directory
 	// instead of the default GitHub Releases feed. Signature verification still
 	// uses the embedded release key.
@@ -113,6 +119,7 @@ const (
 	SSHErrRelayEnrollInvalid      SSHErrorKind = "relay_enroll_invalid"
 	SSHErrRelayEnrollConflict     SSHErrorKind = "relay_enroll_conflict"
 	SSHErrRelayInsecureURL        SSHErrorKind = "relay_insecure_url"
+	SSHErrProxyCommand            SSHErrorKind = "proxy_command_unsupported"
 	SSHErrRelayEnrollFailed       SSHErrorKind = "relay_enroll_failed"
 	SSHErrRelayConfigFailed       SSHErrorKind = "relay_config_failed"
 	SSHErrRelayUnavailable        SSHErrorKind = "relay_unavailable"
@@ -250,6 +257,14 @@ func SSHKnownHostsPathForRegistry(registry *Registry) string {
 // spec is safe to pass to NewSSHTask.
 func ValidateSSHSpec(in SSHConnectSpec) (SSHConnectSpec, error) {
 	spec := in
+	spec.ProxyJump = strings.TrimSpace(spec.ProxyJump)
+	if strings.EqualFold(spec.ProxyJump, "none") {
+		spec.ProxyJump = ""
+	}
+	spec.ProxyCommand = strings.TrimSpace(spec.ProxyCommand)
+	if strings.EqualFold(spec.ProxyCommand, "none") {
+		spec.ProxyCommand = ""
+	}
 	spec.Host = strings.TrimSpace(spec.Host)
 	spec.User = strings.TrimSpace(spec.User)
 	spec.AuthMode = strings.TrimSpace(spec.AuthMode)
@@ -319,6 +334,22 @@ func ValidateSSHSpec(in SSHConnectSpec) (SSHConnectSpec, error) {
 			return SSHConnectSpec{}, &SSHError{Kind: SSHErrInvalidSpec, Detail: "mirror_url"}
 		}
 		spec.MirrorURL = strings.TrimRight(u.String(), "/")
+	}
+	if spec.ProxyCommand != "" {
+		return SSHConnectSpec{}, &SSHError{Kind: SSHErrProxyCommand}
+	}
+	for _, hop := range spec.JumpHops {
+		if err := validSSHHost(hop.Host, true); err != nil {
+			return SSHConnectSpec{}, &SSHError{Kind: SSHErrInvalidSpec, Detail: "proxy_jump"}
+		}
+		if hop.Port < 1 || hop.Port > 65535 {
+			return SSHConnectSpec{}, &SSHError{Kind: SSHErrInvalidSpec, Detail: "proxy_jump_port"}
+		}
+		if hop.User != "" {
+			if err := validSSHUser(hop.User); err != nil {
+				return SSHConnectSpec{}, &SSHError{Kind: SSHErrInvalidSpec, Detail: "proxy_jump_user"}
+			}
+		}
 	}
 	switch spec.AuthMode {
 	case SSHAuthPassword:

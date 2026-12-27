@@ -1308,5 +1308,12 @@
   "settings.ssh.err.relayUnavailable": "中继链路尚未就绪。请确认本设备和远端 Server 都能连接到中继。{detail}",
   "settings.ssh.err.canceled": "已取消设置。",
   "settings.ssh.err.internal": "设置过程中发生意外错误。{detail}",
-  "settings.ssh.mirrorExample": "https://mirror.example.com"
+  "settings.ssh.mirrorExample": "https://mirror.example.com",
+  "settings.ssh.configLabel": "从 SSH Config 选择",
+  "settings.ssh.configPlaceholder": "选择 ~/.ssh/config 中的主机",
+  "settings.ssh.configLoading": "正在读取 SSH Config…",
+  "settings.ssh.proxyJumpInfo": "将通过跳板连接：{jump}",
+  "settings.ssh.proxyCommandWarn": "该主机配置了 ProxyCommand（{cmd}），Artemis 不会执行该代理命令。请改用 ProxyJump 或直接连接的主机。",
+  "settings.ssh.err.proxyCommand": "该 SSH Config 条目使用了 ProxyCommand。Artemis 使用纯 Go SSH 客户端，不执行 shell ProxyCommand 包装命令；请选用配置了 ProxyJump 或未自定义代理命令的主机。",
+  "settings.ssh.err.fieldProxyJump": "请检查 ProxyJump 跳板配置。"
 }

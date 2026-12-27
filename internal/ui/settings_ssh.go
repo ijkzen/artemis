@@ -3,10 +3,12 @@ package ui
 import (
 	"context"
 	"errors"
+	"os"
 	"os/user"
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -34,6 +36,136 @@ func (d *Desktop) openSSHDialog() {
 	d.sshRunErr = nil
 	d.sshOpen = true
 	d.mu.Unlock()
+	d.loadSSHConfigAsync()
+}
+
+func (d *Desktop) sshConfigPaths() (configPath, home string) {
+	d.mu.Lock()
+	overridePath, overrideHome := d.sshConfigPath, d.sshConfigHome
+	d.mu.Unlock()
+	if overrideHome != "" {
+		home = overrideHome
+	} else {
+		home, _ = os.UserHomeDir()
+	}
+	if overridePath != "" {
+		return overridePath, home
+	}
+	if home == "" {
+		return "", ""
+	}
+	return filepath.Join(home, ".ssh", "config"), home
+}
+
+func (d *Desktop) loadSSHConfigAsync() {
+	configPath, home := d.sshConfigPaths()
+	if configPath == "" || home == "" {
+		return
+	}
+	d.mu.Lock()
+	if d.sshConfigLoading || d.sshConfigLoadedFor == configPath {
+		d.mu.Unlock()
+		return
+	}
+	d.sshConfigLoading = true
+	d.sshConfigSeq++
+	seq := d.sshConfigSeq
+	d.mu.Unlock()
+	go func() {
+		entries, err := clientcore.LoadSSHConfigHosts(configPath, home)
+		d.onMain(func() {
+			d.mu.Lock()
+			defer d.mu.Unlock()
+			if d.sshConfigSeq != seq {
+				return
+			}
+			d.sshConfigLoading = false
+			if err != nil {
+				d.sshConfigEntries = nil
+				return
+			}
+			d.sshConfigEntries = entries
+			d.sshConfigLoadedFor = configPath
+		})
+	}()
+}
+
+func (d *Desktop) applySSHConfigSelection(alias string) {
+	d.mu.Lock()
+	var chosen *clientcore.SSHConfigEntry
+	for i := range d.sshConfigEntries {
+		if d.sshConfigEntries[i].Alias == alias {
+			e := d.sshConfigEntries[i]
+			chosen = &e
+			break
+		}
+	}
+	if chosen == nil || d.sshTask != nil {
+		d.mu.Unlock()
+		return
+	}
+	d.sshConfigSelected = chosen.Alias
+	d.sshForm.Host = chosen.HostName
+	d.sshForm.Port = strconv.Itoa(chosen.Port)
+	if chosen.User != "" {
+		d.sshForm.User = chosen.User
+	}
+	d.sshForm.ProxyJump = chosen.ProxyJump
+	d.sshForm.ProxyCommand = chosen.ProxyCommand
+	d.sshFormErr = nil
+	d.sshRunErr = nil
+	keyPath := chosen.IdentityFile
+	if keyPath == "" {
+		if d.sshForm.AuthMode == clientcore.SSHAuthKey {
+			d.sshForm.AuthMode = clientcore.SSHAuthPassword
+		}
+		d.sshForm.PrivateKeyPEM = ""
+		d.sshForm.KeyFileName = ""
+		d.sshKeySeq++
+		d.sshKeyBusy = false
+		d.mu.Unlock()
+		return
+	}
+	d.sshForm.AuthMode = clientcore.SSHAuthKey
+	d.sshForm.KeyFileName = filepath.Base(keyPath)
+	d.sshKeySeq++
+	seq := d.sshKeySeq
+	d.sshKeyBusy = true
+	d.sshKeyPending = false
+	d.mu.Unlock()
+	go func() {
+		pem, err := clientui.ReadSSHPrivateKeyFile(keyPath, false) // user key: never remove
+		d.onMain(func() {
+			d.mu.Lock()
+			defer d.mu.Unlock()
+			if d.sshKeySeq != seq {
+				return
+			}
+			d.sshKeyBusy = false
+			d.sshKeyPending = true
+			d.sshKeyPendingPEM = pem
+			d.sshKeyPendingName = filepath.Base(keyPath)
+			d.sshKeyPendingErr = err != nil
+		})
+	}()
+}
+
+// applySSHWorkerResults runs on the UI thread before binding inputs so worker
+// goroutines never mutate *string fields bound to TextInput widgets.
+func (d *Desktop) applySSHWorkerResults() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !d.sshKeyPending {
+		return
+	}
+	d.sshKeyPending = false
+	if d.sshKeyPendingErr {
+		d.sshFormErr = &clientcore.SSHError{Kind: clientcore.SSHErrInvalidSpec, Detail: "private_key"}
+		return
+	}
+	d.sshForm.PrivateKeyPEM = d.sshKeyPendingPEM
+	d.sshForm.KeyFileName = d.sshKeyPendingName
+	d.sshForm.AuthMode = clientcore.SSHAuthKey
 }
 
 // cancelSSHTaskAndClose cancels any active worker and clears secrets in the
@@ -85,6 +217,16 @@ func (d *Desktop) startSSHTask() {
 		d.sshFormErr = err
 		d.mu.Unlock()
 		return
+	}
+	if formCopy.ProxyJump != "" {
+		cfgEntries := append([]clientcore.SSHConfigEntry(nil), d.sshConfigEntries...)
+		jumps, jerr := clientcore.ResolveSSHProxyJump(formCopy.ProxyJump, cfgEntries)
+		if jerr != nil {
+			d.sshFormErr = jerr
+			d.mu.Unlock()
+			return
+		}
+		spec.JumpHops = jumps
 	}
 	factory := d.sshTaskFactory
 	if factory == nil {
@@ -214,6 +356,7 @@ func (d *Desktop) sshEnsureKnownHostsLocked() {
 }
 
 func (d *Desktop) sshServerDialog(c *ui.Context) {
+	d.applySSHWorkerResults()
 	d.sshEnsureKnownHostsLocked()
 	d.mu.Lock()
 	open := d.sshOpen
@@ -281,6 +424,54 @@ func (d *Desktop) sshServerDialog(c *ui.Context) {
 	}
 }
 
+func (d *Desktop) renderSSHConfigSelectDesktop(c *ui.Context) {
+	d.mu.Lock()
+	entries := append([]clientcore.SSHConfigEntry(nil), d.sshConfigEntries...)
+	loading := d.sshConfigLoading
+	d.mu.Unlock()
+	if loading && len(entries) == 0 {
+		ui.Text(c, msg(c, "settings.ssh.configLoading", nil)).FontSize(12).TextColor(c.Theme().TextMuted)
+		return
+	}
+	if len(entries) == 0 {
+		return
+	}
+	items := make([]clientui.SettingsSelectItem, 0, len(entries))
+	for _, e := range entries {
+		items = append(items, clientui.SettingsSelectItem{Value: e.Alias, Label: e.Alias})
+	}
+	d.mu.Lock()
+	sel := d.sshConfigSelected
+	d.mu.Unlock()
+	ph := msg(c, "settings.ssh.configPlaceholder", nil)
+	value := sel
+	if value == "" {
+		value = ph
+	}
+	cfgLabel := msg(c, "settings.ssh.configLabel", nil)
+	clientui.SettingsField(c, cfgLabel, func() {
+		clientui.SettingsSelect(c, "ssh-config-select", &d.sshConfigOpen, 0, value, items, func(choice string) {
+			if choice != "" && choice != ph {
+				d.applySSHConfigSelection(choice)
+			}
+		})
+	})
+	if d.sshForm.ProxyJump != "" {
+		j := strings.ReplaceAll(strings.ReplaceAll(d.sshForm.ProxyJump, "\n", " "), "\r", " ")
+		ui.Text(c, msg(c, "settings.ssh.proxyJumpInfo", map[string]any{"jump": j})).
+			FillWidth().FontSize(12).TextColor(c.Theme().TextMuted)
+	}
+	if d.sshForm.ProxyCommand != "" {
+		cmd := strings.ReplaceAll(strings.ReplaceAll(d.sshForm.ProxyCommand, "\n", " "), "\r", " ")
+		runes := []rune(cmd)
+		if len(runes) > 120 {
+			cmd = string(runes[:120]) + "…"
+		}
+		ui.Text(c, msg(c, "settings.ssh.proxyCommandWarn", map[string]any{"cmd": cmd})).
+			FillWidth().FontSize(12).TextColor(c.Theme().Warning).Role(ui.RoleAlert)
+	}
+}
+
 func (d *Desktop) renderSSHFormDesktop(c *ui.Context, formErr error, keyBusy bool) {
 	t := c.Theme()
 	ui.Text(c, msg(c, "settings.ssh.hint", nil)).FillWidth().FontSize(13).TextColor(t.TextMuted).LineHeight(1.5)
@@ -297,6 +488,8 @@ func (d *Desktop) renderSSHFormDesktop(c *ui.Context, formErr error, keyBusy boo
 			}
 		})
 	}
+	d.renderSSHConfigSelectDesktop(c)
+
 	rowInput("ssh-host", &d.sshForm.Host, msg(c, "settings.ssh.host", nil), msg(c, "settings.ssh.hostExample", nil), false)
 	rowInput("ssh-port", &d.sshForm.Port, msg(c, "settings.ssh.sshPort", nil), "22", false)
 	rowInput("ssh-user", &d.sshForm.User, msg(c, "settings.ssh.user", nil), msg(c, "settings.ssh.userExample", nil), false)
@@ -367,7 +560,7 @@ func (d *Desktop) renderSSHFormDesktop(c *ui.Context, formErr error, keyBusy boo
 			d.cancelSSHTaskAndClose()
 		}
 		if ui.PrimaryButton(c.Key("ssh-submit"), msg(c, "settings.ssh.start", nil)).
-			Disabled(!d.sshForm.Complete() || keyBusy).Clicked() {
+			Disabled(!d.sshForm.Complete() || keyBusy || d.sshForm.ProxyCommand != "").Clicked() {
 			d.startSSHTask()
 		}
 	})

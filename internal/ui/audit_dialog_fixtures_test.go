@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -146,6 +147,26 @@ func dialogAuditFixtures() []auditFixture {
 		raw[i].w, raw[i].h, raw[i].prefs = 1280, 820, prefs
 		add(raw[i], pages[i])
 	}
+	add(entry{
+		name: "dialog servers ssh config select", w: 1280, h: 900, prefs: prefs, wantText: "From SSH config",
+		prepare: func(t *testing.T, h *desktopHarness, _ *ui.Tester) string {
+			t.Helper()
+			h.d.mu.Lock()
+			defer h.d.mu.Unlock()
+			h.d.sshForm = clientui.NewSSHFormDraft("build")
+			h.d.sshForm.Password = "memory-only"
+			h.d.sshForm.ProxyJump = "edge"
+			h.d.sshConfigPath = filepath.Join(t.TempDir(), "absent_ssh_config")
+			h.d.sshConfigEntries = []clientcore.SSHConfigEntry{
+				{Alias: "build-bastion", HostName: "bastion.internal", Port: 22, User: "deploy", ProxyJump: "edge"},
+				{Alias: "staging-api", HostName: "staging.internal", Port: 2222, User: "admin"},
+			}
+			h.d.sshConfigSelected = "build-bastion"
+			h.d.sshConfigLoadedFor = h.d.sshConfigPath
+			h.d.sshOpen = true
+			return "From SSH config"
+		},
+	}, serversPage)
 
 	setSSHSnapshot := func(snap clientcore.SSHSnapshot) func(h *desktopHarness) {
 		return func(h *desktopHarness) {

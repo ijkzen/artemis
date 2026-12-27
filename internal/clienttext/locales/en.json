@@ -1308,5 +1308,12 @@
   "settings.ssh.err.relayUnavailable": "The relay link is not working yet. Check that both this device and the remote Server can reach the relay. {detail}",
   "settings.ssh.err.canceled": "Setup was canceled.",
   "settings.ssh.err.internal": "An unexpected error interrupted setup. {detail}",
-  "settings.ssh.mirrorExample": "https://mirror.example.com"
+  "settings.ssh.mirrorExample": "https://mirror.example.com",
+  "settings.ssh.configLabel": "From SSH config",
+  "settings.ssh.configPlaceholder": "Choose a ~/.ssh/config host",
+  "settings.ssh.configLoading": "Reading SSH config…",
+  "settings.ssh.proxyJumpInfo": "Connects through jump host(s): {jump}",
+  "settings.ssh.proxyCommandWarn": "This host uses ProxyCommand ({cmd}), which Artemis does not execute. Use ProxyJump or connect directly.",
+  "settings.ssh.err.proxyCommand": "This SSH Config entry uses ProxyCommand. Artemis uses a pure-Go SSH client and does not run shell ProxyCommand wrappers; choose a host with ProxyJump or without a custom proxy command.",
+  "settings.ssh.err.fieldProxyJump": "Check the ProxyJump value."
 }

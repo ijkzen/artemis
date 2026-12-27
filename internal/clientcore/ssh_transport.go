@@ -36,8 +36,9 @@ func (e *hostKeyChangedError) Error() string { return "ssh host key changed" }
 var errSSHHostKeyRejected = errors.New("ssh host key rejected by user")
 
 type sshConn struct {
-	client *ssh.Client
-	once   sync.Once
+	client       *ssh.Client
+	extraClients []*ssh.Client // jump-hop SSH clients kept open for tunnel channels
+	once         sync.Once
 }
 
 func (c *sshConn) Close() {
@@ -47,6 +48,9 @@ func (c *sshConn) Close() {
 	c.once.Do(func() {
 		if c.client != nil {
 			_ = c.client.Close()
+		}
+		for i := len(c.extraClients) - 1; i >= 0; i-- {
+			_ = c.extraClients[i].Close()
 		}
 	})
 }
@@ -79,21 +83,105 @@ func (t *SSHTask) dialSSH(ctx context.Context, spec SSHConnectSpec) (*sshConn, e
 		}
 		signer = s
 	}
-	addr := net.JoinHostPort(strings.ToLower(spec.Host), strconv.Itoa(spec.Port))
+	targetAddr := net.JoinHostPort(strings.ToLower(spec.Host), strconv.Itoa(spec.Port))
+	var targetAuth []ssh.AuthMethod
+	if spec.AuthMode == SSHAuthKey {
+		targetAuth = append(targetAuth, ssh.PublicKeys(signer))
+	} else {
+		targetAuth = append(targetAuth, ssh.Password(spec.Password))
+	}
+	targetCfg := t.buildSSHClientConfig(ctx, targetAddr, spec.User, targetAuth, spec.Password)
+
+	dialer := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}
+	var (
+		extras []*ssh.Client
+		prev   *ssh.Client
+	)
+	closeExtras := func() {
+		for i := len(extras) - 1; i >= 0; i-- {
+			_ = extras[i].Close()
+		}
+	}
+
+	// Dial ProxyJump chain: client -> hop1 -> hop2 -> ... -> target SSH server.
+	for _, hop := range spec.JumpHops {
+		hopAddr := net.JoinHostPort(strings.ToLower(hop.Host), strconv.Itoa(hop.Port))
+		hopUser := hop.User
+		if hopUser == "" {
+			hopUser = spec.User
+		}
+		var hopAuth []ssh.AuthMethod
+		hopPassword := ""
+		if hop.IdentityFile != "" {
+			pem, rerr := readLocalIdentityFile(hop.IdentityFile)
+			if rerr != nil {
+				closeExtras()
+				return nil, &SSHError{Kind: SSHErrInvalidSpec, Detail: "private_key"}
+			}
+			t.recordSecret(pem)
+			hs, serr := parseSSHSigner(pem, spec.KeyPassphrase)
+			if serr != nil {
+				closeExtras()
+				return nil, serr
+			}
+			hopAuth = append(hopAuth, ssh.PublicKeys(hs))
+		} else if spec.Password != "" {
+			hopPassword = spec.Password
+			hopAuth = append(hopAuth, ssh.Password(spec.Password))
+		}
+		hopCfg := t.buildSSHClientConfig(ctx, hopAddr, hopUser, hopAuth, hopPassword)
+
+		var rawHop net.Conn
+		var derr error
+		if prev == nil {
+			rawHop, derr = dialer.DialContext(ctx, "tcp", hopAddr)
+		} else {
+			rawHop, derr = prev.DialContext(ctx, "tcp", hopAddr)
+		}
+		if derr != nil {
+			closeExtras()
+			return nil, classifySSHDialError(ctx, derr)
+		}
+		hc, herr := sshHandshakeContext(ctx, rawHop, hopAddr, hopCfg)
+		if herr != nil {
+			closeExtras()
+			return nil, classifySSHDialError(ctx, herr)
+		}
+		extras = append(extras, hc)
+		prev = hc
+	}
+
+	var rawTarget net.Conn
+	var err error
+	if prev == nil {
+		rawTarget, err = dialer.DialContext(ctx, "tcp", targetAddr)
+	} else {
+		rawTarget, err = prev.DialContext(ctx, "tcp", targetAddr)
+	}
+	if err != nil {
+		closeExtras()
+		return nil, classifySSHDialError(ctx, err)
+	}
+	client, err := sshHandshakeContext(ctx, rawTarget, targetAddr, targetCfg)
+	if err != nil {
+		closeExtras()
+		return nil, classifySSHDialError(ctx, err)
+	}
+	conn := &sshConn{client: client, extraClients: extras}
+	t.setActiveSSH(conn)
+	return conn, nil
+}
+
+func (t *SSHTask) buildSSHClientConfig(ctx context.Context, addr, user string, auth []ssh.AuthMethod, password string) *ssh.ClientConfig {
 	var autoPasswordUsed bool
 	keyboardRounds := 0
-	authMethods := make([]ssh.AuthMethod, 0, 3)
-	if spec.AuthMode == SSHAuthKey {
-		authMethods = append(authMethods, ssh.PublicKeys(signer))
-	} else {
-		authMethods = append(authMethods, ssh.Password(spec.Password))
-	}
-	authMethods = append(authMethods, ssh.KeyboardInteractive(
+	methods := append([]ssh.AuthMethod(nil), auth...)
+	methods = append(methods, ssh.KeyboardInteractive(
 		func(name, instruction string, questions []string, echos []bool) ([]string, error) {
 			if len(questions) == 1 && !echos[0] && strings.Contains(strings.ToLower(questions[0]), "password") &&
-				spec.Password != "" && !autoPasswordUsed {
+				password != "" && !autoPasswordUsed {
 				autoPasswordUsed = true
-				return []string{spec.Password}, nil
+				return []string{password}, nil
 			}
 			keyboardRounds++
 			if keyboardRounds > 4 || len(questions) == 0 || len(questions) > 8 {
@@ -111,72 +199,88 @@ func (t *SSHTask) dialSSH(ctx context.Context, spec SSHConnectSpec) (*sshConn, e
 			}
 			return t.askKeyboard(ctx, p)
 		}))
+	return &ssh.ClientConfig{
+		User:            user,
+		Auth:            methods,
+		Timeout:         15 * time.Second,
+		ClientVersion:   "SSH-2.0-ArtemisBootstrap",
+		BannerCallback:  func(string) error { return nil },
+		HostKeyCallback: t.hostKeyCallbackForAddr(ctx, addr),
+	}
+}
 
-	cfg := &ssh.ClientConfig{
-		User:           spec.User,
-		Auth:           authMethods,
-		Timeout:        15 * time.Second,
-		ClientVersion:  "SSH-2.0-ArtemisBootstrap",
-		BannerCallback: func(string) error { return nil },
-		HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
-			if t.opts.KnownHosts == nil {
-				return errors.New("ssh known_hosts store is not configured")
+func (t *SSHTask) hostKeyCallbackForAddr(ctx context.Context, addr string) ssh.HostKeyCallback {
+	return func(_ string, _ net.Addr, key ssh.PublicKey) error {
+		if t.opts.KnownHosts == nil {
+			return errors.New("ssh known_hosts store is not configured")
+		}
+		pubBlob := key.Marshal()
+		storedType, storedBlob, ok, err := t.opts.KnownHosts.Get(addr)
+		if err != nil {
+			return fmt.Errorf("read SSH known_hosts: %w", err)
+		}
+		if ok {
+			if storedType == key.Type() && equalHostKeyBlob(storedBlob, pubBlob) {
+				return nil
 			}
-			pubBlob := key.Marshal()
-			storedType, storedBlob, ok, err := t.opts.KnownHosts.Get(addr)
-			if err != nil {
-				return fmt.Errorf("read SSH known_hosts: %w", err)
+			oldFP := "unknown"
+			if oldKey := mustParsePublicKey(storedBlob); oldKey != nil {
+				oldFP = ssh.FingerprintSHA256(oldKey)
 			}
-			if ok {
-				if storedType == key.Type() && equalHostKeyBlob(storedBlob, pubBlob) {
-					return nil
-				}
-				oldFP := "unknown"
-				if oldKey := mustParsePublicKey(storedBlob); oldKey != nil {
-					oldFP = ssh.FingerprintSHA256(oldKey)
-				}
-				return &hostKeyChangedError{
-					OldFingerprint: oldFP,
-					NewFingerprint: ssh.FingerprintSHA256(key),
-				}
+			return &hostKeyChangedError{
+				OldFingerprint: oldFP,
+				NewFingerprint: ssh.FingerprintSHA256(key),
 			}
-			info := HostKeyPromptInfo{
-				Address:     addr,
-				KeyType:     key.Type(),
-				Fingerprint: ssh.FingerprintSHA256(key),
-			}
-			trust, err := t.askHostKey(ctx, info)
-			if err != nil {
-				return err
-			}
-			if !trust {
-				return errSSHHostKeyRejected
-			}
-			if err := t.opts.KnownHosts.Put(addr, key.Type(), pubBlob); err != nil {
-				return fmt.Errorf("persist trusted SSH host key: %w", err)
-			}
-			return nil
-		},
+		}
+		info := HostKeyPromptInfo{
+			Address:     addr,
+			KeyType:     key.Type(),
+			Fingerprint: ssh.FingerprintSHA256(key),
+		}
+		trust, err := t.askHostKey(ctx, info)
+		if err != nil {
+			return err
+		}
+		if !trust {
+			return errSSHHostKeyRejected
+		}
+		if err := t.opts.KnownHosts.Put(addr, key.Type(), pubBlob); err != nil {
+			return fmt.Errorf("persist trusted SSH host key: %w", err)
+		}
+		return nil
 	}
+}
 
-	dialer := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}
-	rawConn, err := dialer.DialContext(ctx, "tcp", addr)
-	if err != nil {
-		return nil, classifySSHDialError(ctx, err)
+// sshHandshakeContext runs ssh.NewClientConn with a hard context/deadline
+// close on the underlying net.Conn (channel conns do not implement deadlines).
+func sshHandshakeContext(ctx context.Context, raw net.Conn, addr string, cfg *ssh.ClientConfig) (*ssh.Client, error) {
+	type result struct {
+		c    ssh.Conn
+		ch   <-chan ssh.NewChannel
+		reqs <-chan *ssh.Request
+		err  error
 	}
-	// Bound only the SSH handshake on the socket; clear the deadline once the
-	// connection is established so long tasks are never cut by a stale timer.
-	_ = rawConn.SetDeadline(time.Now().Add(15 * time.Second))
-	c, chans, reqs, err := ssh.NewClientConn(rawConn, addr, cfg)
-	if err != nil {
-		_ = rawConn.Close()
-		return nil, classifySSHDialError(ctx, err)
+	out := make(chan result, 1)
+	go func() {
+		c, ch, reqs, err := ssh.NewClientConn(raw, addr, cfg)
+		out <- result{c: c, ch: ch, reqs: reqs, err: err}
+	}()
+	timer := time.NewTimer(15 * time.Second)
+	defer timer.Stop()
+	select {
+	case r := <-out:
+		if r.err != nil {
+			_ = raw.Close()
+			return nil, r.err
+		}
+		return ssh.NewClient(r.c, r.ch, r.reqs), nil
+	case <-ctx.Done():
+		_ = raw.Close()
+		return nil, ctx.Err()
+	case <-timer.C:
+		_ = raw.Close()
+		return nil, context.DeadlineExceeded
 	}
-	_ = rawConn.SetDeadline(time.Time{})
-	client := ssh.NewClient(c, chans, reqs)
-	conn := &sshConn{client: client}
-	t.setActiveSSH(conn)
-	return conn, nil
 }
 
 func mustParsePublicKey(blob []byte) ssh.PublicKey {
@@ -212,6 +316,9 @@ func classifySSHDialError(ctx context.Context, err error) error {
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return &SSHError{Kind: SSHErrSSHTimeout}
 	}
 	var changed *hostKeyChangedError
 	if errors.As(err, &changed) {

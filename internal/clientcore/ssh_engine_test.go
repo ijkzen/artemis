@@ -1,6 +1,7 @@
 package clientcore_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -39,6 +40,8 @@ type loopbackSSHServer struct {
 	listener     net.Listener
 	hostKey      ssh.Signer
 	password     string
+	pubKey       ssh.PublicKey
+	directTCPIP  atomic.Int32
 	authAttempts atomic.Int32
 
 	mu     sync.Mutex
@@ -104,6 +107,7 @@ func (s *loopbackSSHServer) serveConn(nc net.Conn) {
 	defer func() { _ = nc.Close() }()
 	s.mu.Lock()
 	signer := s.hostKey
+	pubKey := s.pubKey
 	s.mu.Unlock()
 	cfg := &ssh.ServerConfig{
 		PasswordCallback: func(_ ssh.ConnMetadata, pass []byte) (*ssh.Permissions, error) {
@@ -113,6 +117,14 @@ func (s *loopbackSSHServer) serveConn(nc net.Conn) {
 			}
 			return nil, errors.New("bad password")
 		},
+	}
+	if pubKey != nil {
+		cfg.PublicKeyCallback = func(_ ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
+			if bytes.Equal(key.Marshal(), pubKey.Marshal()) {
+				return nil, nil
+			}
+			return nil, errors.New("unauthorized public key")
+		}
 	}
 	cfg.AddHostKey(signer)
 	sc, chans, reqs, err := ssh.NewServerConn(nc, cfg)
@@ -130,6 +142,7 @@ func (s *loopbackSSHServer) serveConn(nc net.Conn) {
 			}
 			go handleExecSession(ch, reqs)
 		case "direct-tcpip":
+			s.directTCPIP.Add(1)
 			var d struct {
 				Raddr string
 				Rport uint32

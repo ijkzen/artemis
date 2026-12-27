@@ -39,6 +39,8 @@ type SSHFormDraft struct {
 	ExternalHost  string
 	ExternalPort  string
 	MirrorURL     string
+	ProxyJump     string
+	ProxyCommand  string
 	AdvancedOpen  bool
 }
 
@@ -103,7 +105,7 @@ func (f *SSHFormDraft) Spec() (clientcore.SSHConnectSpec, error) {
 		Host: f.Host, Port: sshPort, User: f.User, AuthMode: f.AuthMode,
 		Password: f.Password, PrivateKeyPEM: f.PrivateKeyPEM, KeyPassphrase: f.Passphrase,
 		ServerPort: serverPort, ExternalHost: f.ExternalHost, ExternalPort: externalPort,
-		MirrorURL: f.MirrorURL,
+		MirrorURL: f.MirrorURL, ProxyJump: f.ProxyJump, ProxyCommand: f.ProxyCommand,
 	})
 	if err != nil {
 		var se *clientcore.SSHError
@@ -187,6 +189,8 @@ func SSHErrorText(c *ui.Context, kind clientcore.SSHErrorKind, detail string) st
 			return msg(c, "settings.ssh.err.fieldPrivateKey", nil)
 		case "mirror_url":
 			return msg(c, "settings.ssh.err.fieldMirror", nil)
+		case "proxy_jump", "proxy_jump_port", "proxy_jump_user":
+			return msg(c, "settings.ssh.err.fieldProxyJump", nil)
 		}
 		return msg(c, "settings.ssh.err.invalidSpec", map[string]any{"detail": detail})
 	case clientcore.SSHErrUnsupportedOS:
@@ -247,6 +251,8 @@ func SSHErrorText(c *ui.Context, kind clientcore.SSHErrorKind, detail string) st
 		return msg(c, "settings.ssh.err.relayEnrollConflict", nil)
 	case clientcore.SSHErrRelayInsecureURL:
 		return msg(c, "settings.ssh.err.relayInsecureURL", nil)
+	case clientcore.SSHErrProxyCommand:
+		return msg(c, "settings.ssh.err.proxyCommand", nil)
 	case clientcore.SSHErrRelayEnrollFailed:
 		return msg(c, "settings.ssh.err.relayEnrollFailed", map[string]any{"detail": detail})
 	case clientcore.SSHErrRelayConfigFailed:

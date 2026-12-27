@@ -447,6 +447,18 @@ type Desktop struct {
 	sshKeyboardVals     []string
 	sshTaskFactory      func(clientcore.SSHTaskOptions, clientcore.SSHConnectSpec) (clientui.SSHTaskRunner, error)
 	sshOpenFile         func(mygo.OpenDialogOptions) ([]string, error)
+	sshConfigEntries    []clientcore.SSHConfigEntry
+	sshConfigPath       string // optional test override; empty = ~/.ssh/config
+	sshConfigHome       string // optional test override for ~ expansion
+	sshConfigLoadedFor  string
+	sshConfigLoading    bool
+	sshConfigSelected   string
+	sshConfigOpen       bool
+	sshConfigSeq        uint64
+	sshKeyPending       bool
+	sshKeyPendingPEM    string
+	sshKeyPendingName   string
+	sshKeyPendingErr    bool
 	pastePairOpen       bool
 	pastePairLink       string
 	pastePairErr        string

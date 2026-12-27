@@ -109,6 +109,9 @@ func TestMobileServerAddMenuDropsManualAndOpensPasteOrSSH(t *testing.T) {
 	if tt.HasText("Certificate fingerprint") {
 		t.Fatal("mobile SSH sheet exposed manual fingerprint field")
 	}
+	if tt.HasText("From SSH config") || tt.HasText("Choose a ~/.ssh/config host") {
+		t.Fatal("mobile SSH sheet must not offer the local ~/.ssh/config dropdown")
+	}
 }
 
 func TestMobileSSHCancelsAndClearsSecretsOnDismiss(t *testing.T) {
