@@ -113,10 +113,13 @@ func TestManifestSignatureCoversEveryFieldAndIsDomainSeparated(t *testing.T) {
 	}
 }
 
-func TestManifestValidateRejectsKindSubstitutionAndUnsafeNames(t *testing.T) {
+func TestManifestValidateChecksStructureAndArtifactForEnforcesKind(t *testing.T) {
 	t.Parallel()
-	// Invariant: even a correctly signed manifest cannot map a phone target to
-	// a server binary kind, or escape the download directory via filename.
+	// Invariant: a client verifies one manifest signature and structural
+	// safety, then selects only its own (target, kind) pair; other platforms'
+	// entries, kind substitutions on other targets, or future unknown targets
+	// never make a client reject the manifest, and kind mismatches can never
+	// be selected by ArtifactFor.
 	_, priv := testKeyPair(t)
 	base := func() update.Manifest {
 		sum := sha256.Sum256([]byte("x"))
@@ -126,7 +129,7 @@ func TestManifestValidateRejectsKindSubstitutionAndUnsafeNames(t *testing.T) {
 		}
 	}
 	cases := map[string]func(*update.Manifest){
-		"kind mismatch":     func(m *update.Manifest) { m.Artifacts[0].Kind = update.KindLinuxServer },
+		"empty target":      func(m *update.Manifest) { m.Artifacts[0].Target = "" },
 		"traversal file":    func(m *update.Manifest) { m.Artifacts[0].File = "../evil.apk" },
 		"slash file":        func(m *update.Manifest) { m.Artifacts[0].File = "sub/app.apk" },
 		"tag version drift": func(m *update.Manifest) { m.Artifacts[0].Target = update.TargetAndroidARM64; m.Tag = "v2.0.0" },
@@ -148,13 +151,46 @@ func TestManifestValidateRejectsKindSubstitutionAndUnsafeNames(t *testing.T) {
 	if err := dup.Validate(); err == nil {
 		t.Fatal("duplicate targets accepted")
 	}
+
+	// A signed manifest mixing Android, macOS, foreign-kind on another entry,
+	// and a target this binary has never heard of must still verify and serve
+	// the desktop target only through its exact (target, kind) lookup.
+	pubB64, priv2 := testKeyPair(t)
+	m := update.Manifest{
+		Schema: update.SchemaVersion, Version: "1.0.0", Tag: "v1.0.0", Channel: "stable",
+		Artifacts: []update.Artifact{
+			{Target: update.TargetMacOSARM64, Kind: update.KindMacOSApp, File: "Artemis.tar.gz", Size: 10,
+				SHA256: strings.Repeat("a", 64), Signature: base64.StdEncoding.EncodeToString(make([]byte, ed25519.SignatureSize))},
+			{Target: update.TargetAndroidARM64, Kind: update.KindLinuxServer, File: "other-kind.bin", Size: 1,
+				SHA256: strings.Repeat("b", 64), Signature: base64.StdEncoding.EncodeToString(make([]byte, ed25519.SignatureSize))},
+			{Target: "future-os-arm64", Kind: "future-kind", File: "future.bin", Size: 1,
+				SHA256: strings.Repeat("c", 64), Signature: base64.StdEncoding.EncodeToString(make([]byte, ed25519.SignatureSize))},
+		},
+	}
+	data, sig, err := update.SignManifest(m, priv2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vm, err := update.VerifyManifest(data, sig, pubB64)
+	if err != nil {
+		t.Fatalf("VerifyManifest rejected manifest because of other/future targets: %v", err)
+	}
+	if got := vm.ArtifactFor(update.TargetMacOSARM64, update.KindMacOSApp); got == nil || got.File != "Artemis.tar.gz" {
+		t.Fatalf("own target lookup = %+v", got)
+	}
+	if got := vm.ArtifactFor(update.TargetAndroidARM64, update.KindAndroidAPK); got != nil {
+		t.Fatalf("ArtifactFor returned wrong-kind entry: %+v", got)
+	}
+	if got := vm.ArtifactFor(update.TargetAndroidARM64, update.KindLinuxServer); got == nil {
+		t.Fatal("exact (target, kind) pair not found")
+	}
 }
 
 func TestAndroidPerABITargetsAndGOARCHMapping(t *testing.T) {
 	t.Parallel()
 	// Invariant: Android auto-update targets are split by ABI; only the three
 	// Android ABIs map from GOARCH to an android-apk target, and the legacy
-	// universal target is no longer accepted in signed manifests.
+	// android-universal is not a publishable target key.
 	cases := map[string]string{
 		"arm64": update.TargetAndroidARM64,
 		"arm":   update.TargetAndroidARM,

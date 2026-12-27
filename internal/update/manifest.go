@@ -224,7 +224,8 @@ func VerifyManifest(data []byte, sigB64, pubB64 string) (*Manifest, error) {
 	return &m, nil
 }
 
-// Validate checks the already signature-verified fields and bindings.
+// Validate checks the already signature-verified manifest structure. Callers
+// select and kind-check only their own artifact via ArtifactFor(target, kind).
 func (m *Manifest) Validate() error {
 	if m.Schema != SchemaVersion {
 		return fmt.Errorf("unsupported release manifest schema %d", m.Schema)
@@ -246,14 +247,20 @@ func (m *Manifest) Validate() error {
 	}
 	seen := make(map[string]bool, len(m.Artifacts))
 	for _, a := range m.Artifacts {
+		if a.Target == "" {
+			return errors.New("artifact target is empty")
+		}
 		if seen[a.Target] {
 			return fmt.Errorf("duplicate artifact target %q", a.Target)
 		}
 		seen[a.Target] = true
-		wantKind := TargetKind(a.Target)
-		if wantKind == "" || a.Kind != wantKind {
-			return fmt.Errorf("artifact %q has disallowed kind %q", a.Target, a.Kind)
-		}
+		// Deliberately do NOT enforce a global target/kind allowlist here:
+		// one release manifest serves every platform, so a client must not
+		// reject the whole manifest because of another platform's entry or a
+		// target added after this binary was built. Callers select only their
+		// own target with ArtifactFor(target, expectedKind), and Source.Download
+		// enforces both target and kind again on download. BuildManifest
+		// separately restricts published target keys via TargetKind.
 		if !safeFileName(a.File) {
 			return fmt.Errorf("unsafe artifact file name %q", a.File)
 		}
