@@ -48,10 +48,13 @@ BASE_URL="${DOWNLOAD_BASE_URL:-https://github.com/${REPO}/releases/download/${TA
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/artemis-install.XXXXXX")"
 STAGE=""
 cleanup() {
-	rm -rf "$TMP"
+	rc=$?
+	trap - EXIT
+	rm -rf "$TMP" || true
 	if [ -n "$STAGE" ] && [ -d "$STAGE" ]; then
-		rm -rf "$STAGE"
+		rm -rf "$STAGE" || true
 	fi
+	exit "$rc"
 }
 trap cleanup EXIT
 

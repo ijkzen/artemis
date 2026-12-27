@@ -41,10 +41,13 @@ mkdir -p "$ROOT/dist"
 WORK="$(mktemp -d "$ROOT/dist/.release-work.XXXXXX")"
 MYGO_BACKUP=""
 cleanup() {
+	rc=$?
+	trap - EXIT
 	if [ -n "$MYGO_BACKUP" ] && [ -f "$MYGO_BACKUP" ]; then
-		mv -f "$MYGO_BACKUP" "$ROOT/mygo.json"
+		mv -f "$MYGO_BACKUP" "$ROOT/mygo.json" || true
 	fi
-	rm -rf "$WORK"
+	rm -rf "$WORK" || true
+	exit "$rc"
 }
 trap cleanup EXIT
 
@@ -315,8 +318,9 @@ if [ "$MODE" = "--publish" ]; then
 		esac
 		assets+=("$f")
 	done
-	gh release upload "$TAG" --repo "$REPO" "${assets[@]}" "${clobber_flag[@]}"
-	gh release upload "$TAG" --repo "$REPO" "$OUT_DIR/artemis-release.json.sig" "$OUT_DIR/artemis-release.json" "${clobber_flag[@]}"
+	# bash 3.2 treats "${arr[@]}" on an empty array as unbound under set -u.
+	gh release upload "$TAG" --repo "$REPO" "${assets[@]}" ${clobber_flag[@]+"${clobber_flag[@]}"}
+	gh release upload "$TAG" --repo "$REPO" "$OUT_DIR/artemis-release.json.sig" "$OUT_DIR/artemis-release.json" ${clobber_flag[@]+"${clobber_flag[@]}"}
 
 	if [[ "$TAG" == *-* ]]; then
 		gh release edit "$TAG" --repo "$REPO" --draft=false --prerelease=true --latest=false
