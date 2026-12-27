@@ -19,25 +19,29 @@ func TestHotReloadDebouncesIntoOneRevisionAndEvent(t *testing.T) {
 	path := filepath.Join(f.configHome, "artemis.json")
 	writeFile(t, path, `{"model": "one"}`)
 
+	const debounce = 600 * time.Millisecond
 	events := make(chan config.Event, 16)
 	manager := newManager(t, f, config.Options{
-		ScanInterval: 20 * time.Millisecond,
-		Debounce:     120 * time.Millisecond,
+		Debounce:          debounce,
+		ReconcileInterval: time.Hour,
 		Publish: func(event config.Event) {
 			events <- event
 		},
 	})
-	// Let the watcher record the initial fingerprint.
-	time.Sleep(80 * time.Millisecond)
+	// New installs watches and records the baseline fingerprint before
+	// returning, so no sleep is needed to catch the initial state.
 	manager.Global()
 
+	// One burst of edits with no inter-write sleeps: on a loaded Windows
+	// runner a fixed sleep (or gap) between writes can be stretched past the
+	// debounce window, splitting the burst into separate debounce ticks that
+	// legitimately publish distinct intermediate revisions.
 	for _, model := range []string{"two", "three", "four"} {
 		writeFile(t, path, `{"model": "`+model+`"}`)
-		time.Sleep(15 * time.Millisecond)
 	}
 
 	var got []config.Event
-	deadline := time.After(3 * time.Second)
+	deadline := time.After(5 * time.Second)
 	for len(got) == 0 {
 		select {
 		case event := <-events:
@@ -46,11 +50,12 @@ func TestHotReloadDebouncesIntoOneRevisionAndEvent(t *testing.T) {
 			t.Fatalf("no config.updated event after the edit; loaded = %q", manager.Global().Settings.Model)
 		}
 	}
-	// No second event for the same burst.
+	// No second event for the same burst: wait past a full trailing debounce
+	// window so any late notification from the burst would have fired by now.
 	select {
 	case extra := <-events:
-		t.Fatalf("a burst of edits produced a second event: %+v", extra)
-	case <-time.After(400 * time.Millisecond):
+		t.Fatalf("a burst of edits produced a second event: %+v (first event: %+v)", extra, got[0])
+	case <-time.After(2 * debounce):
 	}
 
 	if len(got) != 1 {
@@ -63,8 +68,12 @@ func TestHotReloadDebouncesIntoOneRevisionAndEvent(t *testing.T) {
 	if !strings.HasPrefix(event.Revision, "cfg_") {
 		t.Errorf("event revision = %q, want a cfg_ identifier", event.Revision)
 	}
-	if manager.Global().Settings.Model != "four" {
-		t.Errorf("model = %q, want the last edit", manager.Global().Settings.Model)
+	final := manager.Global()
+	if event.Revision != final.Revision {
+		t.Errorf("event revision = %q, want the final burst revision %q", event.Revision, final.Revision)
+	}
+	if final.Settings.Model != "four" {
+		t.Errorf("model = %q, want the last edit", final.Settings.Model)
 	}
 }
 

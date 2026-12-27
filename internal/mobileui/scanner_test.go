@@ -562,10 +562,17 @@ func TestMobileScannerValidLinkProbeConfirmAndClaimOverPinnedTLS(t *testing.T) {
 	}
 
 	tapTouchControl(t, h.tt, "Pair")
-	awaitMobile(t, h.tt, func(*ui.Tester) bool {
+	// pasteStage flips to "done" on the worker's inline onMain without pumping
+	// a frame, so also require the rendered tree to show Close before tapping it.
+	awaitMobile(t, h.tt, func(tt *ui.Tester) bool {
 		h.m.mu.Lock()
-		defer h.m.mu.Unlock()
-		return h.m.pasteStage == "done"
+		stage := h.m.pasteStage
+		h.m.mu.Unlock()
+		if stage != "done" {
+			return false
+		}
+		_, ok := tt.AccessByRole(ui.RoleButton, "Close")
+		return ok
 	}, "claim completes into done stage")
 
 	if pairFake.postHits("/claim") != 1 {
