@@ -25,8 +25,8 @@ func TestEditWithoutPriorRead(t *testing.T) {
 
 	result := mustSucceed(t, runtime, env, "edit",
 		`{"path":"a.txt","oldString":"hello","newString":"hi"}`)
-	if got := resultText(t, result); got != "Edited a.txt (1 replacement)" {
-		t.Errorf("content = %q", got)
+	if got := resultText(t, result); strings.SplitN(got, "\n", 2)[0] != "Edited a.txt (1 replacement)" {
+		t.Errorf("content first line = %q, want Edited a.txt (1 replacement)", got)
 	}
 	if got := readFile(t, path); got != "hi\n" {
 		t.Errorf("file = %q", got)
@@ -77,8 +77,8 @@ func TestEditRejectsEmptyIdenticalAndAmbiguousMatches(t *testing.T) {
 
 	result := mustSucceed(t, runtime, env, "edit",
 		`{"path":"a.txt","oldString":"one","newString":"two","replaceAll":true}`)
-	if got := resultText(t, result); got != "Edited a.txt (2 replacements)" {
-		t.Errorf("content = %q", got)
+	if got := resultText(t, result); strings.SplitN(got, "\n", 2)[0] != "Edited a.txt (2 replacements)" {
+		t.Errorf("content first line = %q, want Edited a.txt (2 replacements)", got)
 	}
 	if got := readFile(t, filepath.Join(root, "a.txt")); got != "two\ntwo\n" {
 		t.Errorf("file = %q", got)
@@ -88,18 +88,31 @@ func TestEditRejectsEmptyIdenticalAndAmbiguousMatches(t *testing.T) {
 func TestEditNotFoundHintsAtReadLinePrefix(t *testing.T) {
 	t.Parallel()
 
+	// Default (EditPrefixStrip nil) auto-strips the read prefix and applies the
+	// edit instead of failing (P1-4 line_number_prefix_stripped).
 	env, root := newEnv(t)
-	runtime := tool.NewRuntime(tool.Options{Gate: &fakeGate{}})
-	writeFile(t, root, "a.txt", "hello\n")
-	mustSucceed(t, runtime, env, "read", `{"path":"a.txt"}`)
+	defaultRuntime := tool.NewRuntime(tool.Options{Gate: &fakeGate{}})
+	path := writeFile(t, root, "a.txt", "hello\n")
+	mustSucceed(t, defaultRuntime, env, "read", `{"path":"a.txt"}`)
+	mustSucceed(t, defaultRuntime, env, "edit",
+		`{"path":"a.txt","oldString":"1: hello","newString":"bye"}`)
+	if got := readFile(t, path); got != "bye\n" {
+		t.Errorf("auto-stripped edit file = %q, want bye", got)
+	}
 
-	_, failure := executeTool(t, runtime, env, "edit",
+	// Explicit opt-out (EditPrefixStrip=false) keeps old_string_not_found and
+	// still explains the read-prefix mistake.
+	off := false
+	envOff, rootOff := newEnv(t)
+	runtime := tool.NewRuntime(tool.Options{Gate: &fakeGate{}, EditPrefixStrip: &off})
+	writeFile(t, rootOff, "a.txt", "hello\n")
+	_, failure := executeTool(t, runtime, envOff, "edit",
 		`{"path":"a.txt","oldString":"1: hello","newString":"bye"}`)
 	if failure == nil || failure.Type != "old_string_not_found" {
-		t.Fatalf("failure = %+v, want old_string_not_found", failure)
+		t.Fatalf("opt-out failure = %+v, want old_string_not_found", failure)
 	}
 	if !strings.Contains(failure.Message, "line-number prefix") {
-		t.Errorf("message = %q, want the read-prefix hint", failure.Message)
+		t.Errorf("opt-out message = %q, want the read-prefix hint", failure.Message)
 	}
 }
 

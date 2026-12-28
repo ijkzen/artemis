@@ -145,7 +145,7 @@ func (e *Edit) Prepare(input json.RawMessage, env *Env) (*Plan, error) {
 	}
 
 	unlock := env.Locks.Lock(target.Canonical)
-	outcome, editErr := prepareEdit(target, in.Path, in)
+	outcome, editErr := prepareEdit(env, target, in.Path, in)
 	unlock()
 	if editErr != nil {
 		return nil, editErr
@@ -175,11 +175,13 @@ type editOutcome struct {
 	afterText    string
 	final        []byte
 	replacements int
+	firstLine    int
+	lastLine     int
 }
 
 // prepareEdit reads the file, normalizes the search strings to the file's
 // line ending, and applies the first matching pass.
-func prepareEdit(target *pathjail.Target, display string, in editInput) (editOutcome, *Error) {
+func prepareEdit(env *Env, target *pathjail.Target, display string, in editInput) (editOutcome, *Error) {
 	var outcome editOutcome
 	info, err := target.Info()
 	if err != nil {
@@ -211,10 +213,10 @@ func prepareEdit(target *pathjail.Target, display string, in editInput) (editOut
 	ending := dominantEnding(source)
 	oldString := normalizeEndings(in.OldString, ending)
 	newString := normalizeEndings(in.NewString, ending)
-	matches := findEditMatches(source, oldString)
+	matches := findEditMatchesForEnv(env, source, oldString, in.ReplaceAll)
 	switch {
 	case len(matches) == 0:
-		return outcome, oldStringNotFoundError(display, in.OldString)
+		return outcome, oldStringNotFoundError(display, in.OldString, source)
 	case len(matches) > 1 && !in.ReplaceAll:
 		return outcome, oldStringNotUniqueError(display, len(matches))
 	}
@@ -233,6 +235,8 @@ func prepareEdit(target *pathjail.Target, display string, in editInput) (editOut
 		afterText:    replaced,
 		final:        encodeText(replaced, bom),
 		replacements: replacements,
+		firstLine:    1 + strings.Count(source[:matches[0].start], "\n"),
+		lastLine:     1 + strings.Count(source[:matches[0].start], "\n") + strings.Count(newString, "\n"),
 	}, nil
 }
 
@@ -245,7 +249,7 @@ func runEdit(ctx context.Context, env *Env, target *pathjail.Target, display str
 		return nil, err
 	}
 
-	outcome, editErr := prepareEdit(target, display, in)
+	outcome, editErr := prepareEdit(env, target, display, in)
 	if editErr != nil {
 		return nil, editErr
 	}
@@ -272,7 +276,7 @@ func runEdit(ctx context.Context, env *Env, target *pathjail.Target, display str
 	return &Result{
 		Content: []protocol.ToolContentPart{{
 			Type: "text",
-			Text: fmt.Sprintf("Edited %s (%d %s)", display, outcome.replacements, plural),
+			Text: fmt.Sprintf("Edited %s (%d %s)", display, outcome.replacements, plural) + formatEditContextWindow(outcome.afterText, outcome.firstLine, outcome.lastLine),
 		}},
 		Metadata: metadata,
 	}, nil
@@ -284,18 +288,117 @@ type editMatch struct {
 	end   int
 }
 
-// findEditMatches runs the three passes in order and returns the first one
-// with a non-empty result: exact bytes, typography-normalized, then
-// line-by-line with trailing whitespace ignored. Matches within one pass are
-// non-overlapping.
-func findEditMatches(source, search string) []editMatch {
+// findEditMatchesForEnv runs the ordered matcher passes for an edit call:
+// exact -> typography -> line -> (optional, default on) line_number_prefix_stripped
+// -> (opt-in, non-replaceAll, unique-only) line_trimmed. Broad matchers never
+// rewrite multiple ambiguous sites (P1-4).
+func findEditMatchesForEnv(env *Env, source, search string, replaceAll bool) []editMatch {
 	if matches := findExactMatches(source, search); len(matches) > 0 {
 		return matches
 	}
 	if matches := findTypographyMatches(source, search); len(matches) > 0 {
 		return matches
 	}
-	return findLineMatches(source, search)
+	if matches := findLineMatches(source, search); len(matches) > 0 {
+		return matches
+	}
+	if editPrefixStripEnabled(env) {
+		if stripped, ok := stripReadLineNumberPrefixes(search); ok && stripped != "" && stripped != search {
+			if matches := findExactMatches(source, stripped); len(matches) > 0 {
+				return matches
+			}
+		}
+	}
+	if editLineTrimmedEnabled(env) && !replaceAll {
+		if matches := findLineTrimmedUnique(source, search); len(matches) > 0 {
+			return matches
+		}
+	}
+	return nil
+}
+
+func editPrefixStripEnabled(env *Env) bool {
+	return env == nil || env.EditPrefixStrip == nil || *env.EditPrefixStrip
+}
+
+func editLineTrimmedEnabled(env *Env) bool {
+	return env != nil && env.EditLineTrimmed
+}
+
+// stripReadLineNumberPrefixes strips "<digits>: " or "<digits>\t" from every
+// line, mirroring ZCode edit-matchers.ts stripReadLineNumberPrefixes verbatim:
+// if any line lacks both prefixes (including a trailing empty line after a
+// final newline), it returns ("", false).
+func stripReadLineNumberPrefixes(search string) (string, bool) {
+	lines := strings.Split(search, "\n")
+	for i, line := range lines {
+		n := 0
+		for n < len(line) && line[n] >= '0' && line[n] <= '9' {
+			n++
+		}
+		if n == 0 {
+			return "", false
+		}
+		rest := line[n:]
+		switch {
+		case strings.HasPrefix(rest, ": "):
+			lines[i] = rest[2:]
+		case strings.HasPrefix(rest, "\t"):
+			lines[i] = rest[1:]
+		default:
+			return "", false
+		}
+	}
+	return strings.Join(lines, "\n"), true
+}
+
+// findLineTrimmedUnique matches whole lines with leading AND trailing
+// whitespace ignored (ZCode line_trimmed), returning a match only when
+// exactly one window in the file matches.
+func findLineTrimmedUnique(source, search string) []editMatch {
+	lines := splitSourceLines(source)
+	if len(lines) == 0 {
+		return nil
+	}
+	trailingNewline := strings.HasSuffix(search, "\n")
+	expected := strings.Split(search, "\n")
+	if trailingNewline {
+		expected = expected[:len(expected)-1]
+	}
+	if len(expected) == 0 || len(expected) > len(lines) {
+		return nil
+	}
+	wanted := make([]string, len(expected))
+	for i, line := range expected {
+		wanted[i] = strings.TrimSpace(line)
+	}
+
+	var found []editMatch
+	for i := 0; i+len(expected) <= len(lines); i++ {
+		matched := true
+		for j := range wanted {
+			if strings.TrimSpace(lines[i+j].text) != wanted[j] {
+				matched = false
+				break
+			}
+		}
+		if !matched {
+			continue
+		}
+		last := lines[i+len(expected)-1]
+		if trailingNewline && !last.newline {
+			continue
+		}
+		end := last.contentEnd
+		if trailingNewline {
+			end = last.end
+		}
+		found = append(found, editMatch{start: lines[i].start, end: end})
+		if len(found) > 1 {
+			return nil
+		}
+	}
+	return found
 }
 
 func findExactMatches(source, search string) []editMatch {
@@ -450,12 +553,153 @@ func looksLikeReadOutput(value string) bool {
 	return len(lines) > 0
 }
 
-func oldStringNotFoundError(display, oldString string) *Error {
+func oldStringNotFoundError(display, oldString string, sources ...string) *Error {
 	message := fmt.Sprintf("Could not find oldString in %s. It must match exactly, including whitespace and indentation.", display)
 	if looksLikeReadOutput(oldString) {
 		message += "\nThe oldString appears to include read's line-number prefix; remove the \"<line>: \" prefix."
 	}
+	if len(sources) > 0 {
+		if hint := nearestEditHint(sources[0], oldString); hint != "" {
+			message += "\n" + hint
+		}
+	}
 	return &Error{Type: "old_string_not_found", Message: message, Metadata: pathMetadata(display)}
+}
+
+// formatEditContextWindow renders up to 2 lines above and 2 lines below the
+// replaced span [firstLine, lastLine] (1-based) after editing, bounded to 20
+// lines and 2 KiB.
+func formatEditContextWindow(afterText string, firstLine, lastLine int) string {
+	lines := splitSourceLines(afterText)
+	if len(lines) == 0 || firstLine < 1 {
+		return ""
+	}
+	start := max(0, firstLine-1-2)
+	lastIdx := min(max(firstLine-1, lastLine-1), len(lines)-1)
+	end := min(len(lines)-1, lastIdx+2)
+	if end-start+1 > 20 {
+		end = start + 19
+	}
+	rendered := make([]string, 0, end-start+1)
+	bytesUsed := 0
+	for i := start; i <= end; i++ {
+		text := trimLineEnd(lines[i].text)
+		runes := []rune(text)
+		if len(runes) > 160 {
+			text = string(runes[:160]) + "..."
+		}
+		row := fmt.Sprintf("%d: %s", i+1, text)
+		if bytesUsed+len(row)+1 > 2048 {
+			break
+		}
+		bytesUsed += len(row) + 1
+		rendered = append(rendered, row)
+	}
+	if len(rendered) == 0 {
+		return ""
+	}
+	return "\n" + strings.Join(rendered, "\n")
+}
+
+// nearestEditHint finds the single most related line in source and returns
+// its 1-based line number plus a ±2 line snippet. Read-only: never touches
+// the file. Returns "" when no line scores above the resemblance floor.
+func nearestEditHint(source, oldString string) string {
+	probeSource := oldString
+	if stripped, ok := stripReadLineNumberPrefixes(oldString); ok && stripped != "" {
+		probeSource = stripped
+	}
+	var probes []string
+	for _, raw := range strings.Split(probeSource, "\n") {
+		t := strings.TrimSpace(raw)
+		if t == "" {
+			continue
+		}
+		runes := []rune(t)
+		if len(runes) > 160 {
+			t = string(runes[:160])
+		}
+		probes = append(probes, t)
+		if len(probes) == 4 {
+			break
+		}
+	}
+	if len(probes) == 0 {
+		return ""
+	}
+	lines := splitSourceLines(source)
+	if len(lines) == 0 {
+		return ""
+	}
+	bestIdx, bestScore := -1, 0
+	limit := min(len(lines), 200_000)
+	for i := 0; i < limit; i++ {
+		fileLine := strings.TrimSpace(trimLineEnd(lines[i].text))
+		if fileLine == "" {
+			continue
+		}
+		runes := []rune(fileLine)
+		if len(runes) > 200 {
+			fileLine = string(runes[:200])
+		}
+		score := 0
+		for _, probe := range probes {
+			if s := lineResemblance(fileLine, probe); s > score {
+				score = s
+			}
+		}
+		if score > bestScore {
+			bestScore, bestIdx = score, i
+		}
+	}
+	if bestIdx < 0 || bestScore < 40 {
+		return ""
+	}
+	start, end := max(0, bestIdx-2), min(len(lines)-1, bestIdx+2)
+	snippet := make([]string, 0, end-start+1)
+	for i := start; i <= end; i++ {
+		t := trimLineEnd(lines[i].text)
+		runes := []rune(t)
+		if len(runes) > 140 {
+			t = string(runes[:140]) + "..."
+		}
+		prefix := "  "
+		if i == bestIdx {
+			prefix = "> "
+		}
+		snippet = append(snippet, fmt.Sprintf("%s%d: %s", prefix, i+1, t))
+	}
+	return fmt.Sprintf("Closest related location in file (line %d). Compare against the actual content below and adjust oldString to match it exactly (do not guess from memory):\n%s",
+		bestIdx+1, strings.Join(snippet, "\n"))
+}
+
+// lineResemblance scores two lines from 0 to 100 using exact/substring hits or
+// rune-bigram Dice similarity (bounded input, no quadratic edit matrix).
+func lineResemblance(a, b string) int {
+	if a == b {
+		return 100
+	}
+	if strings.Contains(a, b) || strings.Contains(b, a) {
+		return 85
+	}
+	ra, rb := []rune(a), []rune(b)
+	if len(ra) < 2 || len(rb) < 2 {
+		return 0
+	}
+	type pair struct{ a, b rune }
+	bigrams := make(map[pair]int, len(ra)-1)
+	for i := 0; i+1 < len(ra); i++ {
+		bigrams[pair{ra[i], ra[i+1]}]++
+	}
+	hits := 0
+	for i := 0; i+1 < len(rb); i++ {
+		k := pair{rb[i], rb[i+1]}
+		if bigrams[k] > 0 {
+			hits++
+			bigrams[k]--
+		}
+	}
+	return 80 * (2 * hits) / (len(ra) - 1 + len(rb) - 1)
 }
 
 func oldStringNotUniqueError(display string, matches int) *Error {

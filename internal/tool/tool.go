@@ -185,6 +185,13 @@ type Env struct {
 	ToolOutputMaxLines int64
 	// ToolOutputMaxBytes caps inline tool result bytes (<=0 uses 51200).
 	ToolOutputMaxBytes int64
+	// EditPrefixStrip enables auto-stripping read "<n>: " line prefixes from
+	// oldString as a fallback matcher when exact/typography/line miss.
+	// nil uses the default (enabled); explicit false disables it.
+	EditPrefixStrip *bool
+	// EditLineTrimmed enables the conservative unique-only line-trimmed
+	// fallback matcher (default false; replaceAll never uses it).
+	EditLineTrimmed bool
 	// Jobs starts background shell runs. Nil makes a background call fail.
 	Jobs JobStarter
 	// Questions asks the user and blocks. Nil makes a question call fail
@@ -330,6 +337,12 @@ type Options struct {
 	ToolOutputMaxLines int64
 	// ToolOutputMaxBytes overrides the inline output byte cap (<=0 uses default).
 	ToolOutputMaxBytes int64
+	// EditPrefixStrip enables auto-stripping read line-number prefixes from
+	// oldString as a fallback matcher (nil defaults to enabled).
+	EditPrefixStrip *bool
+	// EditLineTrimmed enables the unique-only line-trimmed fallback matcher
+	// for non-replaceAll edits (default false).
+	EditLineTrimmed bool
 	// Jobs starts background shell runs. Nil makes a background call fail.
 	Jobs JobStarter
 	// Questions asks the user and blocks. Nil makes a question call fail
@@ -350,23 +363,25 @@ type Runtime struct {
 	// builtins are the static tools keyed by name.
 	builtins map[string]Tool
 	// definitions is the sorted advertised set.
-	definitions []provider.ToolDefinition
-	dynamic     DynamicTools
-	gate        Authorizer
-	log         *slog.Logger
-	locks       *PathLocks
-	attachments AttachmentStore
-	searchBin   string
-	shellPath   string
-	shellDefMs  int64
-	shellMaxMs  int64
-	outMaxLines int64
-	outMaxBytes int64
-	jobs        JobStarter
-	questions   QuestionAsker
-	todos       TodoStore
-	automations AutomationService
-	hooks       *hook.Registry
+	definitions     []provider.ToolDefinition
+	dynamic         DynamicTools
+	gate            Authorizer
+	log             *slog.Logger
+	locks           *PathLocks
+	attachments     AttachmentStore
+	searchBin       string
+	shellPath       string
+	shellDefMs      int64
+	shellMaxMs      int64
+	outMaxLines     int64
+	outMaxBytes     int64
+	editPrefixStrip *bool
+	editLineTrimmed bool
+	jobs            JobStarter
+	questions       QuestionAsker
+	todos           TodoStore
+	automations     AutomationService
+	hooks           *hook.Registry
 }
 
 // NewRuntime returns a runtime with the configured tools.
@@ -378,23 +393,25 @@ func NewRuntime(opts Options) *Runtime {
 		opts.Tools = Builtins()
 	}
 	runtime := &Runtime{
-		builtins:    make(map[string]Tool, len(opts.Tools)),
-		gate:        opts.Gate,
-		log:         opts.Logger,
-		locks:       NewPathLocks(),
-		attachments: opts.Attachments,
-		searchBin:   opts.SearchBinDir,
-		shellPath:   opts.ShellPath,
-		shellDefMs:  opts.ShellDefaultTimeoutMs,
-		shellMaxMs:  opts.ShellMaxTimeoutMs,
-		outMaxLines: opts.ToolOutputMaxLines,
-		outMaxBytes: opts.ToolOutputMaxBytes,
-		jobs:        opts.Jobs,
-		questions:   opts.Questions,
-		todos:       opts.Todos,
-		automations: opts.Automations,
-		hooks:       opts.Hooks,
-		dynamic:     opts.Dynamic,
+		builtins:        make(map[string]Tool, len(opts.Tools)),
+		gate:            opts.Gate,
+		log:             opts.Logger,
+		locks:           NewPathLocks(),
+		attachments:     opts.Attachments,
+		searchBin:       opts.SearchBinDir,
+		shellPath:       opts.ShellPath,
+		shellDefMs:      opts.ShellDefaultTimeoutMs,
+		shellMaxMs:      opts.ShellMaxTimeoutMs,
+		outMaxLines:     opts.ToolOutputMaxLines,
+		outMaxBytes:     opts.ToolOutputMaxBytes,
+		editPrefixStrip: opts.EditPrefixStrip,
+		editLineTrimmed: opts.EditLineTrimmed,
+		jobs:            opts.Jobs,
+		questions:       opts.Questions,
+		todos:           opts.Todos,
+		automations:     opts.Automations,
+		hooks:           opts.Hooks,
+		dynamic:         opts.Dynamic,
 	}
 	for _, tool := range opts.Tools {
 		runtime.builtins[tool.Name()] = tool
@@ -526,6 +543,12 @@ func (r *Runtime) Execute(ctx context.Context, env *Env, call Call) (*Result, *F
 	}
 	if filled.ToolOutputMaxBytes <= 0 {
 		filled.ToolOutputMaxBytes = r.outMaxBytes
+	}
+	if filled.EditPrefixStrip == nil {
+		filled.EditPrefixStrip = r.editPrefixStrip
+	}
+	if !filled.EditLineTrimmed {
+		filled.EditLineTrimmed = r.editLineTrimmed
 	}
 	if filled.Jobs == nil {
 		filled.Jobs = r.jobs
