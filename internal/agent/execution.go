@@ -21,7 +21,8 @@ import (
 
 var (
 	// errInactivity reports a provider stream that sent nothing for the
-	// inactivity timeout. The execution closes as interrupted/inactivity.
+	// inactivity timeout. runStep retries it when safe; only exhaustion (or
+	// unresumable state) closes the execution as interrupted/inactivity.
 	errInactivity = errors.New("agent: provider stream is inactive")
 	// errInterrupted reports that the running execution was stopped.
 	errInterrupted = errors.New("agent: execution was interrupted")
@@ -29,7 +30,7 @@ var (
 
 // continuationPrompt asks the model to resume a response that was cut off by
 // a retry after partial output.
-const continuationPrompt = "The previous response was interrupted. Continue it from where it stopped."
+const continuationPrompt = "The previous response was interrupted. Continue from where you left off without repeating completed content."
 
 // Output-token-limit and empty-completion recovery bounds per turn. They are
 // deliberately small and per-turn totals so a misbehaving model can never loop
@@ -853,11 +854,14 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, tu
 			// fails the turn instead of looping.
 		}
 
+		// A stalled stream (inactivity timeout) with no started tools is a
+		// retryable transport stall, not an immediate reason to pause the inbox
+		// (P1-5). Once retries are exhausted it still closes as inactivity.
 		canRetry := attempts < r.opts.MaxRetries
-		proposedRetry := kind == retry && canRetry && attemptTools.len() == 0
+		proposedRetry := (kind == retry || kind == failureInactivity) && canRetry && attemptTools.len() == 0 && len(calls) == 0
 		delay := r.retryDelay(attempts+1, err)
 		decisionRetry := proposedRetry
-		hookApplies := canRetry && attemptTools.len() == 0 && kind != failureInterrupted && kind != failureInactivity &&
+		hookApplies := canRetry && attemptTools.len() == 0 && len(calls) == 0 && kind != failureInterrupted &&
 			code != provider.CodeContextOverflow
 		if hookApplies && r.opts.Hooks != nil {
 			ref := modelRef(model)
@@ -887,6 +891,7 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, tu
 		}
 		if decisionRetry {
 			attempts++
+			r.publishRetryScheduled(sessionID, workspaceID, attempts, r.opts.MaxRetries, delay, code)
 			if !sleep(ctx, delay) {
 				r.closeOpenMessage(ctx, sessionID, messageID, text.String(), r.normalizeUsage(ctx, workspaceID, execution.model, rawUsage), &reasoning)
 				return nil, errInterrupted
@@ -896,11 +901,22 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, tu
 			// one continues it, so tokens and reasoning artifacts are never
 			// merged across attempts.
 			if text.Len() > 0 || reasoning.length() > 0 {
-				partial := text.String()
-				if err := r.completeMessage(ctx, sessionID, messageID, partial,
+				if err := r.completeMessage(ctx, sessionID, messageID, text.String(),
 					r.normalizeUsage(ctx, workspaceID, execution.model, rawUsage), &reasoning); err != nil {
 					return nil, &turnFailure{code: "internal_error", message: "cannot record the message"}
 				}
+				// Persist the continuation prompt durably BEFORE allocating the
+				// next assistant message ID / MessageStarted, so both ULID order
+				// and event sequence place it between partial and resumed
+				// assistant messages across rebuilds and restarts (P1-5).
+				if err := r.persistTurnNudge(ctx, sessionID, continuationPrompt, "Interrupted stream continuation"); err != nil {
+					return nil, &turnFailure{code: "internal_error", message: "cannot persist stream continuation prompt"}
+				}
+				rebuilt, _, rebuildErr := r.providerRequest(ctx, sessionID)
+				if rebuildErr != nil {
+					return nil, &turnFailure{code: "internal_error", message: "cannot rebuild conversation after stream interruption"}
+				}
+				request = rebuilt
 				messageID = protocol.NewID(protocol.PrefixMessage)
 				if _, err := r.appendEvents(ctx, sessionID,
 					eventInput(protocol.EventMessageStarted, &protocol.MessageStartedData{MessageID: messageID, Step: step}),
@@ -908,10 +924,6 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, tu
 					return nil, &turnFailure{code: "internal_error", message: "cannot record the message"}
 				}
 				r.setStreaming(sessionID, messageID, "")
-				request = append(request,
-					provider.Message{Role: provider.RoleAssistant, Text: partial, Reasoning: reasoning.parts},
-					provider.Message{Role: provider.RoleUser, Text: continuationPrompt},
-				)
 				text.Reset()
 				rawUsage = nil
 				usage = nil
@@ -939,15 +951,39 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, tu
 	return &stepResult{calls: calls, text: text.String(), finishReason: finishReason}, nil
 }
 
+const maxRetryAfterHonored = 15 * time.Minute
+
 // retryDelay is the wait before attempt: the configured jittered backoff,
-// raised to a provider's Retry-After when that is longer.
+// raised to a provider's Retry-After (capped at 15 minutes, plus positive
+// 0-20% jitter bounded at 5s so concurrent clients do not wake together).
 func (r *Runtime) retryDelay(attempt int, err error) time.Duration {
 	delay := r.opts.RetryDelay(attempt)
 	var providerErr *provider.Error
-	if errors.As(err, &providerErr) && providerErr.RetryAfter > delay {
-		delay = providerErr.RetryAfter
+	if errors.As(err, &providerErr) && providerErr.RetryAfter > 0 {
+		after := min(providerErr.RetryAfter, maxRetryAfterHonored)
+		spread := min(after/5, 5*time.Second)
+		after += time.Duration(jitter() * float64(spread))
+		if after > delay {
+			delay = after
+		}
 	}
 	return delay
+}
+
+// publishRetryScheduled emits the live-only session.retry SSE status event.
+func (r *Runtime) publishRetryScheduled(sessionID, workspaceID string, attempt, maxRetries int, delay time.Duration, code string) {
+	if r.store == nil {
+		return
+	}
+	data, err := json.Marshal(protocol.SessionRetryData{
+		Attempt: attempt, MaxAttempts: maxRetries, DelayMs: delay.Milliseconds(), Code: code,
+	})
+	if err != nil {
+		r.log.Warn("agent: encode retry status", "session", sessionID, "error", err)
+		return
+	}
+	r.store.PublishTransient(state.NewTransientEvent(
+		protocol.EventSessionRetry, sessionID, workspaceID, protocol.EventVersion1, data))
 }
 
 // appendReasoning merges one normalized reasoning event into the message's
@@ -1107,8 +1143,8 @@ func (r *Runtime) closeOpenMessage(ctx context.Context, sessionID, messageID, te
 
 // readStream reads one provider stream to its finish event, handing tool calls
 // to tools as each ToolCalls event arrives rather than at Finish. A read that
-// produces nothing for the inactivity timeout ends the execution, not the
-// step: a stalled provider is never silently retried.
+// produces nothing for the inactivity timeout returns errInactivity, which
+// runStep retries (bounded by MaxRetries) before closing as inactivity.
 func (r *Runtime) readStream(ctx context.Context, sessionID, workspaceID, messageID string, stream provider.Stream, text *strings.Builder, usage **provider.Usage, calls *[]provider.ToolCall, reasoning *reasoningTrace, finishReason *string, tools *stepTools) error {
 	defer func() { _ = stream.Close() }()
 	for {

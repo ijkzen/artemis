@@ -111,7 +111,17 @@ func ReadHTTPError(resp *http.Response, redactor *Redactor) error {
 	// A server ask is honored for every retryable failure, including a
 	// provider 5xx (Anthropic overloaded, gateway maintenance) and a rate
 	// limit. A delay beyond the cap fails instead of stalling the execution.
-	if after := retryAfter(resp.Header.Get("Retry-After"), time.Now()); after > 0 {
+	// OpenCode executor.ts order: retry-after-ms first, then Retry-After.
+	after := time.Duration(0)
+	if ms := strings.TrimSpace(resp.Header.Get("Retry-After-Ms")); ms != "" {
+		if millis, err := strconv.ParseInt(ms, 10, 64); err == nil && millis > 0 {
+			after = time.Duration(millis) * time.Millisecond
+		}
+	}
+	if after <= 0 {
+		after = retryAfter(resp.Header.Get("Retry-After"), time.Now())
+	}
+	if after > 0 {
 		providerErr.RetryAfter = after
 		if after > MaxRetryAfter {
 			providerErr.Retryable = false
@@ -189,16 +199,25 @@ func errorBody(body []byte) (message, code, kind string) {
 
 func classify(status int, code, kind, message string) (string, bool) {
 	text := strings.ToLower(code + " " + kind + " " + message)
-	overflow := containsAny(text,
+	codeLower := strings.ToLower(strings.TrimSpace(code))
+	rate := status == http.StatusTooManyRequests || containsAny(text,
+		"rate_limit", "rate limit", "too many requests", "resource_exhausted", "throttling")
+	// OpenCode provider-error.ts exclusions: never classify TPM/rate-limit
+	// wording mentioning tokens or context window as a context overflow.
+	overflow := !rate && status != http.StatusTooManyRequests && containsAny(text,
 		"context_length_exceeded", "context length", "context window", "maximum context",
 		"too many tokens", "prompt is too long", "input is too long", "reduce the length")
-	quota := containsAny(text, "insufficient_quota", "quota", "billing", "credit balance", "out of credits")
+	// Billing/quota exhaustion is terminal even when delivered over HTTP 429
+	// (OpenAI insufficient_quota, OpenCode Go usage/billing codes). It must be
+	// checked before generic 429 rate-limit retry.
+	quotaCodes := containsAny(codeLower, "insufficient_quota", "usage_not_included", "billing_error",
+		"gousagelimit", "freeusagelimit", "creditlimitexceeded", "credit_balance_exhausted")
+	quota := quotaCodes || containsAny(text, "insufficient_quota", "quota", "billing", "credit balance", "out of credits", "spend limit")
 	policy := containsAny(text, "content_policy", "content policy", "content_filter", "content filter",
 		"moderation", "refusal", "safety")
 	unsupported := containsAny(text, "unsupported", "not supported", "not_supported", "does not support")
 	auth := containsAny(text, "authentication_error", "invalid_api_key", "invalid api key",
 		"incorrect api key", "unauthorized", "permission_error", "permission denied")
-	rate := containsAny(text, "rate_limit", "rate limit", "too many requests", "resource_exhausted")
 	server := containsAny(text, "overloaded", "server_error", "internal_error", "api_error",
 		"service unavailable", "bad gateway")
 	payload := containsAny(text, "request entity too large", "payload too large", "request_too_large",
@@ -215,14 +234,16 @@ func classify(status int, code, kind, message string) (string, bool) {
 		return provider.CodeQuota, false
 	case auth:
 		return provider.CodeAuth, false
+	case rate:
+		return provider.CodeRateLimited, true
 	case overflow:
 		return provider.CodeContextOverflow, false
 	case status == http.StatusRequestEntityTooLarge:
 		return provider.CodePayload, false
 	case payload:
 		return provider.CodePayload, false
-	case status == http.StatusTooManyRequests || rate:
-		return provider.CodeRateLimited, true
+	case status == http.StatusRequestTimeout:
+		return provider.CodeUnavailable, true
 	case policy:
 		return provider.CodePolicy, false
 	case unsupported:

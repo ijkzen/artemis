@@ -545,15 +545,20 @@ func TestInactivityInterruptsTheExecution(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
-	models := fake.New(fake.Step{
+	stall := fake.Step{
 		Deltas: []string{"half"},
 		Hold: func(ctx context.Context) {
 			<-ctx.Done()
 		},
-	})
+	}
+	// Two stalled attempts: initial + 1 configured retry (P1-5 retries
+	// inactivity before closing the execution interrupted/inactivity).
+	models := fake.New(stall, stall)
 	_, client := runtimeServer(t, t.TempDir(), agent.Options{
 		Provider:          models,
 		InactivityTimeout: 50 * time.Millisecond,
+		MaxRetries:        1,
+		RetryDelay:        func(int) time.Duration { return time.Millisecond },
 	})
 	_, session := workspaceAndSession(t, client)
 
@@ -567,8 +572,8 @@ func TestInactivityInterruptsTheExecution(t *testing.T) {
 	}
 
 	events := collectUntil(t, out, protocol.EventExecutionInterrupted)
-	if got := completedTexts(t, events); !reflect.DeepEqual(got, []string{"half"}) {
-		t.Errorf("completed texts = %v, want the partial output", got)
+	if got := completedTexts(t, events); !reflect.DeepEqual(got, []string{"half", "half"}) {
+		t.Errorf("completed texts = %v, want both partial outputs across 2 attempts", got)
 	}
 	interrupted := ofType(events, protocol.EventExecutionInterrupted)[0]
 	data, err := protocol.DecodeEventData(interrupted.Type, protocol.EventVersion1, interrupted.Data)

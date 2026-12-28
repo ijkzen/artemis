@@ -521,7 +521,10 @@ func (r *Runtime) splitConversation(snapshot *conversationSnapshot, items []comp
 		if item.message == nil {
 			continue
 		}
-		text := r.messageToText(item.message, byMessage, snapshot.notices)
+		// The kept <recent-context> window retains complete tool outputs (P2-1):
+		// token budgeting below measures these same full strings, so the window
+		// still fits within keep tokens without cutting individual tool results.
+		text := r.messageToTextWithCap(item.message, byMessage, snapshot.notices, 0)
 		if text == "" {
 			continue
 		}
@@ -616,12 +619,15 @@ func oldestToDropTexts[T any](items []T, size func(T) int64, budget int64) int {
 	return start
 }
 
-func truncateToolOutput(value string) string {
-	runes := []rune(value)
-	if len(runes) <= 1_250 {
+func truncateToolOutputRunes(value string, maxRunes int) string {
+	if maxRunes <= 0 {
 		return value
 	}
-	return string(runes[:1_250]) + "\n[truncated]"
+	runes := []rune(value)
+	if len(runes) <= maxRunes {
+		return value
+	}
+	return string(runes[:maxRunes]) + "\n[truncated]"
 }
 
 func serializeToolContent(content []protocol.ToolContentPart) string {
@@ -641,6 +647,13 @@ func serializeToolContent(content []protocol.ToolContentPart) string {
 }
 
 func (r *Runtime) messageToText(message *state.Message, byMessage map[string][]state.ToolExchange, notices map[string]string) string {
+	return r.messageToTextWithCap(message, byMessage, notices, 1_250)
+}
+
+// messageToTextWithCap serializes one message for compaction text. A positive
+// maxToolRunes bounds each tool result preview; <=0 keeps tool results whole
+// (used for the kept <recent-context> segment).
+func (r *Runtime) messageToTextWithCap(message *state.Message, byMessage map[string][]state.ToolExchange, notices map[string]string, maxToolRunes int) string {
 	if message == nil || message.Status != protocol.MessageStatusComplete {
 		return ""
 	}
@@ -675,7 +688,7 @@ func (r *Runtime) messageToText(message *state.Message, byMessage map[string][]s
 			lines = append(lines, fmt.Sprintf("[Assistant tool call]: %s(%s)", exchange.Tool, input))
 			switch exchange.Status {
 			case "completed":
-				lines = append(lines, "[Tool result]: "+truncateToolOutput(serializeToolContent(exchange.Content)))
+				lines = append(lines, "[Tool result]: "+truncateToolOutputRunes(serializeToolContent(exchange.Content), maxToolRunes))
 			case "error":
 				msg := ""
 				if exchange.Error != nil {
@@ -895,7 +908,10 @@ func (r *Runtime) runCompaction(ctx context.Context, sessionID string, target co
 		target.agent = protocol.DefaultAgentID
 	}
 	autoEnabled, buffer, keep := r.compactionSettings(ctx, target.workspaceID)
-	if trigger != protocol.CompactionTriggerManual && !autoEnabled {
+	// Only threshold auto-compaction is gated by compaction.auto: overflow
+	// self-rescue must stay available to recover from context_overflow even
+	// when automatic compaction is turned off (P1-5).
+	if trigger == protocol.CompactionTriggerAuto && !autoEnabled {
 		return nil, true, nil
 	}
 

@@ -456,12 +456,17 @@ func (r *Runtime) flattenAndDropOldest(base provider.Request, leadEnd int, previ
 	return out, true
 }
 
+// summaryToolResultMaxRunes bounds one tool result in the summarizer's flattened
+// history: generous enough to keep real compiler/test error text (not a 1.25KB
+// sliver), while flattenAndDropOldest still bounds total input by keep budget.
+const summaryToolResultMaxRunes = 16_000
+
 func flattenProviderMessage(message provider.Message) string {
 	if message.Role == provider.RoleTool {
 		if strings.TrimSpace(message.Text) == "" && len(message.Parts) == 0 {
 			return ""
 		}
-		lines := []string{"[Tool result]: " + truncateToolOutput(message.Text)}
+		lines := []string{"[Tool result]: " + truncateToolOutputRunes(message.Text, summaryToolResultMaxRunes)}
 		for _, part := range message.Parts {
 			if part.Kind == provider.ContentText || part.Kind == provider.ContentDirectory {
 				continue

@@ -141,6 +141,10 @@ const (
 	// transient and live-only: the durable session.compacted event records the
 	// outcome, and Active=false clears the status after a failure or cancel.
 	EventSessionCompacting = "session.compacting"
+	// EventSessionRetry reports that a model request scheduled a transient
+	// retry after a retryable stream/provider failure. It is live-only: it is
+	// never persisted to the event log and never appears in transcript replay.
+	EventSessionRetry = "session.retry"
 
 	// EventSessionRevertCommitted is a historical durable event from the removed
 	// revert capability. Its projection still truncates messages, inbox items,
@@ -792,6 +796,17 @@ type SessionCompactingData struct {
 	Trigger CompactionTrigger `json:"trigger,omitempty"`
 }
 
+// SessionRetryData is the payload of the transient session.retry event.
+// Attempt is the 1-based retry number about to run; MaxAttempts is the retry
+// budget; DelayMs is the scheduled backoff before the retry; Code is the
+// classified provider failure code (empty for an inactivity stall).
+type SessionRetryData struct {
+	Attempt     int    `json:"attempt"`
+	MaxAttempts int    `json:"maxAttempts"`
+	DelayMs     int64  `json:"delayMs"`
+	Code        string `json:"code"`
+}
+
 // PermissionResourceData is one resource a pending permission request asks
 // about.
 type PermissionResourceData struct {
@@ -998,6 +1013,7 @@ func (*SessionCompactionStartedData) eventData() {}
 func (*SessionCompactedData) eventData()         {}
 func (*SessionCompactionFailedData) eventData()  {}
 func (*SessionCompactingData) eventData()        {}
+func (*SessionRetryData) eventData()             {}
 func (*SessionUnreadChangedData) eventData()     {}
 func (*SessionRevertCommittedData) eventData()   {}
 func (*SessionRevertClearedData) eventData()     {}
@@ -1073,6 +1089,7 @@ var latestVersions = map[string]int64{
 	EventSessionCompacted:         EventVersion1,
 	EventSessionCompactionFailed:  EventVersion1,
 	EventSessionCompacting:        EventVersion1,
+	EventSessionRetry:             EventVersion1,
 	EventSessionRevertCommitted:   EventVersion1,
 	EventSessionRevertCleared:     EventVersion1,
 	EventPermissionAsked:          EventVersion1,
@@ -1198,6 +1215,8 @@ func DecodeEventData(eventType string, version int64, data []byte) (EventData, e
 		target = &SessionCompactionFailedData{}
 	case EventSessionCompacting:
 		target = &SessionCompactingData{}
+	case EventSessionRetry:
+		target = &SessionRetryData{}
 	case EventSessionRevertCommitted:
 		target = &SessionRevertCommittedData{}
 	case EventSessionRevertCleared:

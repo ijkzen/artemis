@@ -21,30 +21,48 @@ import (
 func TestCompactionAutoFalseAndUnknownWindowTriggers(t *testing.T) {
 	t.Parallel()
 
-	t.Run("auto false disables auto and overflow but not manual", func(t *testing.T) {
-		store, session := newCompactionSession(t)
-		seedCompactionTurn(t, store, session.ID, "first question", "first answer")
-		seedCompactionTurn(t, store, session.ID, "second question", "second answer")
-		off := false
-		models := fake.New(
-			fake.Step{Err: &provider.Error{Code: provider.CodeContextOverflow, Message: "too long"}},
-			fake.Step{Deltas: []string{"## Objective\n- manual still runs"}},
-		)
-		runtime := startCompactionRuntime(t, store, models, func(opts *agent.Options) {
-			opts.CompactionAuto = &off
-			opts.CompactionKeepTokens = 5
+	t.Run("auto false disables auto threshold compaction but overflow self-rescue and manual still run", func(t *testing.T) {
+		t.Run("overflow self-rescue still compacts and recovers", func(t *testing.T) {
+			store, session := newCompactionSession(t)
+			seedCompactionTurn(t, store, session.ID, "first question", strings.Repeat("first answer ", 2_000))
+			seedCompactionTurn(t, store, session.ID, "second question", strings.Repeat("second answer ", 2_000))
+			off := false
+			models := fake.New(
+				fake.Step{Err: &provider.Error{Code: provider.CodeContextOverflow, Message: "too long"}},
+				fake.Step{Deltas: []string{"## Objective\n- overflow rescue runs"}},
+				fake.Step{Deltas: []string{"recovered answer"}},
+			)
+			runtime := startCompactionRuntime(t, store, models, func(opts *agent.Options) {
+				opts.CompactionAuto = &off
+				opts.CompactionKeepTokens = 5
+				opts.ContextWindow = 1_000_000 // far above estimate: auto must not fire
+			})
+			execution := promptAndWait(t, store, runtime, session, "prompt that overflows")
+			if execution.Status != protocol.ExecutionStatusSucceeded {
+				t.Fatalf("overflow with auto=false execution = %+v, want succeeded via overflow compaction (P1-5)", execution)
+			}
+			compactions, err := store.ListCompactions(context.Background(), session.ID)
+			if err != nil || len(compactions) != 1 || compactions[0].Trigger != protocol.CompactionTriggerOverflow {
+				t.Fatalf("compactions = %+v (%v), want exactly one overflow compaction and no auto compaction", compactions, err)
+			}
 		})
-		execution := promptAndWait(t, store, runtime, session, "prompt that overflows")
-		if execution.Status != protocol.ExecutionStatusFailed || execution.Code != provider.CodeContextOverflow {
-			t.Fatalf("overflow with auto=false execution = %+v, want context_overflow without compaction", execution)
-		}
-		if models.Calls() != 1 {
-			t.Fatalf("calls = %d, want only the failed primary request (overflow compaction disabled)", models.Calls())
-		}
-		record, err := runtime.CompactSession(context.Background(), session.ID)
-		if err != nil || record.Summary != "## Objective\n- manual still runs" {
-			t.Fatalf("manual with auto=false = %+v, %v", record, err)
-		}
+		t.Run("manual compaction still runs with auto=false", func(t *testing.T) {
+			store, session := newCompactionSession(t)
+			seedCompactionTurn(t, store, session.ID, "first question", "first answer")
+			seedCompactionTurn(t, store, session.ID, "second question", "second answer")
+			off := false
+			models := fake.New(
+				fake.Step{Deltas: []string{"## Objective\n- manual still runs"}},
+			)
+			runtime := startCompactionRuntime(t, store, models, func(opts *agent.Options) {
+				opts.CompactionAuto = &off
+				opts.CompactionKeepTokens = 5
+			})
+			record, err := runtime.CompactSession(context.Background(), session.ID)
+			if err != nil || record.Summary != "## Objective\n- manual still runs" {
+				t.Fatalf("manual with auto=false = %+v, %v", record, err)
+			}
+		})
 	})
 
 	t.Run("unknown window skips auto but overflow compacts", func(t *testing.T) {

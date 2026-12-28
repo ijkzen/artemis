@@ -30,7 +30,7 @@ import (
 const (
 	DefaultInboxLimit        = state.DefaultInboxLimit
 	DefaultInactivityTimeout = 5 * time.Minute
-	DefaultMaxRetries        = 4
+	DefaultMaxRetries        = 10
 	DefaultModel             = "default"
 	// DefaultMaxSubagentDepth is how many child levels are allowed: a root
 	// session (depth 0) may start a child, and that child may not start
@@ -67,11 +67,13 @@ type Options struct {
 	// InboxLimit bounds pending and delivering items per session. Zero uses
 	// DefaultInboxLimit; a negative value disables the cap.
 	InboxLimit int
-	// InactivityTimeout interrupts an execution that receives no provider
-	// bytes for this long. Zero uses DefaultInactivityTimeout.
+	// InactivityTimeout bounds how long a provider stream may stay silent
+	// before the read is treated as a retryable stall. Zero uses
+	// DefaultInactivityTimeout.
 	InactivityTimeout time.Duration
-	// MaxRetries bounds how many times one step retries a failed provider
-	// request. Zero uses DefaultMaxRetries.
+	// MaxRetries bounds how many times one step retries a failed or stalled
+	// provider request. Zero uses DefaultMaxRetries (10); a negative value
+	// disables retries.
 	MaxRetries int
 	// RetryDelay returns the delay before retry attempt (1-based). Nil uses
 	// 1/2/4/8 seconds with jitter.
@@ -115,7 +117,8 @@ type Options struct {
 	// is nil, a positive value is used as an explicit buffer.
 	CompactionReserveTokens int64
 	// CompactionAuto overrides compaction.auto for direct runtime callers.
-	// Nil defaults to true. False also disables overflow compaction.
+	// Nil defaults to true. False disables threshold auto-compaction;
+	// overflow self-rescue and manual compaction still run (P1-5).
 	CompactionAuto *bool
 	// CompactionBuffer overrides compaction.buffer for direct callers. Nil
 	// uses the upstream max(10%, 16000 when window >= 32000) reserve.
@@ -270,6 +273,8 @@ func (o Options) withDefaults() Options {
 	}
 	if o.MaxRetries == 0 {
 		o.MaxRetries = DefaultMaxRetries
+	} else if o.MaxRetries < 0 {
+		o.MaxRetries = 0
 	}
 	if o.RetryDelay == nil {
 		o.RetryDelay = defaultRetryDelay
@@ -1048,11 +1053,15 @@ func (r *Runtime) startActorMode(sessionID, workspaceID string, recovering bool)
 	return true
 }
 
+// defaultRetryDelay follows OpenCode retry.ts: 2s base, x2 backoff, 10s spacing
+// cap, jittered 0.8x-1.2x. Retry-After (when longer) is applied in retryDelay.
 func defaultRetryDelay(attempt int) time.Duration {
 	if attempt < 1 {
 		attempt = 1
 	}
-	delay := time.Second << min(attempt-1, 3) // 1s, 2s, 4s, 8s
-	// Equal jitter: half certain, half spread.
-	return delay/2 + time.Duration(jitter()*float64(delay/2))
+	delay := 2 * time.Second << min(attempt-1, 3) // 2s, 4s, 8s, 16s
+	if delay > 10*time.Second {
+		delay = 10 * time.Second
+	}
+	return delay*8/10 + time.Duration(jitter()*float64(delay*2/5))
 }
