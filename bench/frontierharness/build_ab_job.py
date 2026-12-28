@@ -34,6 +34,8 @@ def build_ab_job_config(
     concurrency: int = 2,
     tasks: list[str] | None = None,
     proxy_cache_dir: str | None = None,
+    base_harness_config: dict | None = None,
+    candidate_harness_config: dict | None = None,
 ) -> dict:
     env_cfg: dict = {
         "type": "docker",
@@ -59,7 +61,7 @@ def build_ab_job_config(
     if tasks:
         dataset["task_names"] = list(tasks)
 
-    def variant_agent(binary: str, label: str) -> dict:
+    def variant_agent(binary: str, label: str, harness_config: dict | None) -> dict:
         kwargs = dict(
             binary_path=binary,
             ripgrep_path=ripgrep_binary,
@@ -68,6 +70,8 @@ def build_ab_job_config(
             reasoning_effort=reasoning_effort,
             label=label,
         )
+        if harness_config is not None:
+            kwargs["harness_config"] = harness_config
         return {
             "import_path": "artemis_agent:ArtemisAgent",
             "model_name": f"bench/{kwargs['model_id']}",
@@ -86,8 +90,8 @@ def build_ab_job_config(
         "environment": env_cfg,
         "datasets": [dataset],
         "agents": [
-            variant_agent(base_binary, base_label),
-            variant_agent(candidate_binary, candidate_label),
+            variant_agent(base_binary, base_label, base_harness_config),
+            variant_agent(candidate_binary, candidate_label, candidate_harness_config),
         ],
     }
 
@@ -110,6 +114,8 @@ def main() -> None:
     p.add_argument("--concurrency", type=int, default=2)
     p.add_argument("--tasks", nargs="*", default=None)
     p.add_argument("--proxy-cache-dir", default=None)
+    p.add_argument("--base-harness-json", default=None, help="JSON object of harness config for base variant")
+    p.add_argument("--candidate-harness-json", default=None, help="JSON object of harness config for candidate variant")
     p.add_argument("--output", required=True)
     args = p.parse_args()
 
@@ -130,6 +136,8 @@ def main() -> None:
         concurrency=args.concurrency,
         tasks=args.tasks,
         proxy_cache_dir=args.proxy_cache_dir,
+        base_harness_config=json.loads(args.base_harness_json) if args.base_harness_json else None,
+        candidate_harness_config=json.loads(args.candidate_harness_json) if args.candidate_harness_json else None,
     )
     out = Path(args.output)
     out.parent.mkdir(parents=True, exist_ok=True)

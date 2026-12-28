@@ -40,6 +40,10 @@ class ArtemisOptions(InstalledAgentOptions):
     max_output_tokens: int = Field(default=131072, description="Model output token limit.")
     log_level: str = Field(default="warn", description="artemisd run --log-level.")
     label: str = Field(default="artemis", description="Reported agent_info.name label (useful for same-job A/B variants).")
+    harness_config: dict | None = Field(
+        default=None,
+        description="Optional Artemis global `harness` settings dict written into artemis.json for ablation runs.",
+    )
 
 
 def build_agent_config(
@@ -52,6 +56,7 @@ def build_agent_config(
     proxy_port: int = 4011,
     context_window: int = 1048576,
     max_output_tokens: int = 131072,
+    harness_config: dict | None = None,
 ) -> tuple[dict, str]:
     """Return (config dict, model reference) for `artemisd run`."""
     ref = f"{provider_id}/{model_id}#{variant}" if variant else f"{provider_id}/{model_id}"
@@ -80,6 +85,8 @@ def build_agent_config(
             "rules": [{"action": "question", "resource": "*", "effect": "deny"}],
         },
     }
+    if harness_config is not None:
+        config["harness"] = harness_config
     return config, ref
 
 
@@ -161,6 +168,7 @@ class ArtemisAgent(BaseInstalledAgent):
             proxy_port=opts.proxy_port,
             context_window=opts.context_window,
             max_output_tokens=opts.max_output_tokens,
+            harness_config=opts.harness_config,
         )
         config_json = json.dumps(config, indent=2, ensure_ascii=False)
         logs_dir = self.environment_logs_dir.as_posix()

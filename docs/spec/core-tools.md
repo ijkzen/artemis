@@ -124,7 +124,9 @@ execution overlap the provider stream rather than waiting for it to finish.
   match call order. Durable conversation and next-request tool calls and results follow
   `tool.called` (`seq`) order via `ToolExchanges`, not terminal completion order.
 - Per-path serialization still applies under concurrency: `write` and `edit` serialize on the
-  canonical path through `PathLocks` across the read/check/write transaction (§7.3), and `patch`
+  canonical path through `PathLocks` across the read/check/write transaction (§7.3), `read` holds
+  the shared read lock (`PathLocks.RLock`) across its open/stat/page-read transaction so a
+  concurrent mutation cannot tear a page, and `patch`
   locks all its target paths in sorted canonical order via `PathLocks.LockAll` (§6A.4), never during
   permission asks. `shell`, `question`, `glob`, and `grep` are not global serial barriers.
 - Step boundary: the next Step starts only after the provider stream has finished and every started
@@ -217,9 +219,13 @@ input accumulation.
 | Media read from disk | 20 MiB |
 | Diff metadata (`files[].patch`) | 100 KiB per call |
 
-Truncation: when the text exceeds 2 000 lines or 50 KiB, the full normalized text is written to
-`<state-dir>/tool-output/<callID>` (0600, 7-day retention) and the model receives the prefix plus
-`[showing lines 1-N of M; full output saved to <path>]`. The path is readable through `read`
+Truncation: when the text exceeds `toolOutput.maxLines` / `toolOutput.maxBytes` (defaults
+2 000 lines / 50 KiB), the full text is written to
+`<state-dir>/tool-output/<callID>` (0600, 7-day retention). **Shell** results keep **both head and
+tail** inline within budget (pinned status line 1 stays outside the window) with a middle marker
+`[... N lines omitted (showing head and tail); full output saved to <path>. Read or grep that file for omitted lines.]`;
+other prefix-truncated tools (`subagent`) keep the head plus `[showing lines 1-N of M; full output saved to <path>]`.
+The path is readable through `read`
 because the tool-output root is a trusted read-only root (#10 §3). A result that already fits is
 never written to disk. `glob`, `grep`, and `mcp_list_resources` instead cap inline output at 50 KiB
 with an inline truncation marker plus `Metadata.truncated` and narrow-by-pattern/path guidance.
@@ -630,8 +636,8 @@ Combined size is capped at 1 MiB.
 
 The search runs on the file decoded lossily as UTF-8 (invalid sequences → U+FFFD, WHATWG
 `TextDecoder` replacement) with the BOM removed, and with `oldString`/`newString`
-line endings normalized to the file's dominant ending (CRLF vs LF). Three passes, first
-non-empty wins:
+line endings normalized to the file's dominant ending (CRLF vs LF). Passes run in order, first
+non-empty result wins:
 
 1. **Exact**: every byte-equal occurrence.
 2. **Typography-normalized**: smart quotes → `'`/`"`, Unicode dashes → `-`, NBSP/en/em/thin
@@ -639,14 +645,26 @@ non-empty wins:
 3. **Line-based**: compare line-by-line after `trimEnd` on each line (leading indentation still
    matters); a trailing newline in `oldString` requires the file's last matched line to end with
    one; overlapping candidates are de-duplicated.
+4. **Line-number-prefix-stripped** (default on; `harness.editPrefixStrip: false` disables,
+   global config only): when every line of `oldString` matches `<digits>: <rest>` or
+   `<digits>\t<rest>`, strip those prefixes and run exact substring match on the stripped text.
+   A line lacking both prefixes (or a trailing empty line from a final `\n`) skips this pass.
+   Allowed with `replaceAll: true` (exact match after stripping, not a broad matcher).
+5. **Line-trimmed** (opt-in `harness.editLineTrimmed: true`, default off; never used with
+   `replaceAll: true`): compare lines after `strings.TrimSpace` on both sides. Applied **only when
+   exactly one window in the file matches**; otherwise it produces no match rather than editing
+   an ambiguous location.
 
 Rules:
 
 - Zero matches → `old_string_not_found`: `Could not find oldString in <path>. It must match
   exactly, including whitespace and indentation.` If every line of `oldString` begins with
-  `^\s*\d+: `, the message adds a hint to remove read's line-number prefix.
+  `^\s*\d+: `, the message adds a hint to remove read's line-number prefix (mainly seen when
+  prefix stripping is disabled or stripped text also missed). When a related file line scores
+  above the resemblance floor, the message appends that closest line's 1-based line number and
+  a bounded ±2 line snippet with `>` marking the best line, read-only and without changing the file.
 - More than one match with `replaceAll: false` → `old_string_not_unique` with the count and the
-  advice to add context or set `replaceAll`.
+  advice to add context or set `replaceAll` (applies to passes 1–4 equally).
 - `replaceAll: true` replaces every match (of the winning pass) in document order; the result
   reports the count.
 - Replacement preserves everything outside the matched ranges, including a BOM and the final
@@ -668,11 +686,18 @@ Rules:
 
 ### 4.5 Result
 
+Line 1 is the summary; up to 2 lines above and 2 lines below the replaced span follow as numbered
+context (`<n>: <text>`, bounded to ≤20 lines, ≤2 KiB total and ≤160 runes per line):
+
 ```
 Edited src/main.go (1 replacement)
+42: previous line
+43: new first line
+44: next line
 ```
 
-Metadata: `{path, replacements, files: [FileDiff]}` with the same diff shape and cap as §3.3.
+Metadata is unchanged: `{path, replacements, files: [FileDiff]}` with the same diff shape and cap
+as §3.3.
 
 ## 5. `shell`
 
@@ -690,9 +715,9 @@ Metadata: `{path, replacements, files: [FileDiff]}` with the same diff shape and
 - `workdir` is resolved like a tool path (session-relative, absolute, `~/`) and must be an
   existing directory. It is checked as `external_directory` when outside the trusted roots before
   the shell check, and re-validated after approval (#21 WS-3).
-- `timeout` defaults to `tools.shell.defaultTimeoutMs` (120 000) for foreground and to 0
+- `timeout` defaults to `shell.defaultTimeoutMs` (120 000) for foreground and to 0
   (no timeout) for background. `0` disables the timeout. A value above
-  `tools.shell.maxTimeoutMs` (600 000, 0 meaning no maximum) fails with
+  `shell.maxTimeoutMs` (600 000, 0 meaning no maximum) fails with
   `timeout_exceeds_max`, not a silent clamp.
 - There is no `env`, no `shell` override, and no persistent working directory or shell state.
   Each call is a fresh process; use `workdir` rather than `cd`, and `cd` inside a single command
@@ -705,7 +730,7 @@ Metadata: `{path, replacements, files: [FileDiff]}` with the same diff shape and
 | Linux/macOS | first of `bash`, `sh` on `PATH`, resolved absolute | `bash` → LangBash, `sh` → LangPOSIX | `zsh` configured explicitly parses as LangBash (#10) |
 | Windows | `bash.exe` (Git Bash) if found on `PATH`; else `cmd.exe` | `bash` → LangBash; `cmd.exe` → unanalyzable | `cmd.exe` fails the call with `invalid_command` |
 
-`tools.shell.path` (global config only) overrides the shell. A resolved shell whose language the
+`shell.path` (global config only) overrides the shell. A resolved shell whose language the
 scanner cannot analyze (fish, `cmd.exe`, unknown) makes every command unanalyzable: the call fails
 with `invalid_command` before permissions or execution, matching OpenCode's fail-on-parse behavior
 (ADR-0016). The scanner language always matches the execution shell; the tool never scans bash and
@@ -718,7 +743,8 @@ zsh, no rc for POSIX sh), as #21 SH-3 requires.
 
 - Environment: the #21 SH-3 sanitized builder, plus `ARTEMIS=1`, `ARTEMIS_SESSION_ID`,
   `ARTEMIS_WORKSPACE_ID`, `ARTEMIS_AGENT`, `TERM=dumb`, `PAGER=cat`, `GIT_PAGER=cat`,
-  `GIT_TERMINAL_PROMPT=0`, `NO_COLOR=1`. The bundled `rg` directory is prepended to `PATH`
+  `GIT_TERMINAL_PROMPT=0`, `NO_COLOR=1`, and for non-interactive children also `MANPAGER=cat`,
+  `LESS=-R`, `PIP_PROGRESS_BAR=off`, `TQDM_DISABLE=1`, `PYTHONUNBUFFERED=1`. The bundled `rg` directory is prepended to `PATH`
   (#22 §9). No Artemis-owned secret is ever present (#21 SEC-3).
 - Process: its own process group on Unix; a job object on Windows. stdin is `/dev/null`.
   A command that needs interactivity must use a PTY from the client; the model has no PTY tool.
@@ -735,23 +761,21 @@ zsh, no rc for POSIX sh), as #21 SH-3 requires.
 
 ### 5.4 Foreground result
 
-```
-<output>
-```
-plus a notice line when applicable:
+Status line on **line 1** (outside the truncation window), then output and optional trailing hint:
 
-| Condition | Text | Tool status |
+| Condition | Line 1 / structure | Tool status |
 |---|---|---|
-| exit 0 | none | success |
-| exit non-zero | `Exited with code 127` | success |
-| killed by a signal | `Killed by SIGSEGV` | failure `shell_signal` |
-| timeout | `Command exceeded timeout of 120000 ms. Retry with a larger timeout if the command is expected to take longer.` | success |
+| exit 0, non-empty output | `<output>` (no extra status line) | success |
+| exit 0, empty output | `Command ran successfully with exit code 0 and produced no output.` | success |
+| exit non-zero | `Exit code: <N>` on line 1, then output (or `(command produced no output)` when empty); exit 127 appends a `PATH` hint line naming up to 5 PATH directories | success |
+| killed by a signal | `Killed by SIGSEGV` on line 1 then output | failure `shell_signal` |
+| timeout | `Timed out after <N> ms (process group terminated)` on line 1, then partial output, then `Command exceeded timeout of <N> ms. Retry with a larger timeout if the command is expected to take longer.` | success |
 | spawn failure | `Unable to start the shell: …` | failure `spawn_failed` |
 
 - Timeout kills the process group: SIGTERM, 2 s, SIGKILL (#8 §5). The bounded partial output
   and the timeout retry hint above are returned in a successful `Result` with `timedOut: true`
   metadata (OpenCode V2 `shell.ts:198-230`, alignment #18); `shell_timeout` failure is retired.
-- The result is truncated per §1.5; the full normalized output goes to the tool-output file.
+- The result is truncated per §1.5 (shell head+tail); the full output goes to the tool-output file.
 - Metadata: `{command, workdir, shell, exitCode?, signal?, timedOut, truncated, outputPath?,
   outputBytes, durationMs}`.
 
@@ -762,7 +786,7 @@ plus a notice line when applicable:
 ```
 Command moved to the background (job ID: job_…).
 Output is streaming to: <state-dir>/tool-output/job_….log
-You will be notified when it completes.
+You will be notified when it completes. Do not poll.
 ```
 
 Metadata adds `{jobID, outputPath, status: "running"}`. The tool call completes; the job runs on.
@@ -1386,8 +1410,8 @@ The approval UI is #15/#16's; this section only fixes the payload.
 
 ### 9.3 Config (#13)
 
-- `tools.shell.path` — absolute shell path, **global only**; invalid values fail config load.
-- `tools.shell.defaultTimeoutMs` (120000), `tools.shell.maxTimeoutMs` (600000; 0 = no maximum).
+- `shell.path` — absolute shell path, **global only**; invalid values fail config load.
+- `shell.defaultTimeoutMs` (120000), `shell.maxTimeoutMs` (600000; 0 = no maximum).
 - `tools.question.timeoutMs` (0 = no timeout).
 - MCP server key `codemode` (from OpenCode config/import) stays parsed and inert: it never
   enables Code Mode or changes direct tool advertising.

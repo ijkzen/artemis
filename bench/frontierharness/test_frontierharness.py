@@ -453,6 +453,28 @@ class AbJobTests(unittest.TestCase):
         self.assertTrue(cfg["environment"]["kwargs"]["native_build"])
         self.assertEqual(cfg["environment"]["mounts"][0]["source"], "/cache")
 
+    def test_harness_config_optional_passthrough_and_default_omission(self):
+        base = artemis_agent.build_agent_config(model_id="deepseek-v4.1-flash")[0]
+        self.assertNotIn("harness", base)
+        merged, _ = artemis_agent.build_agent_config(
+            model_id="deepseek-v4.1-flash",
+            harness_config={"streamLoopGuard": True, "maxSteps": 120},
+        )
+        self.assertEqual(merged["harness"], {"streamLoopGuard": True, "maxSteps": 120})
+        cfg = build_ab_job.build_ab_job_config(
+            job_name="ab-p1",
+            jobs_dir="/tmp/jobs",
+            dataset_path="/tmp/tasks",
+            base_binary="/b/base",
+            candidate_binary="/b/cand",
+            ripgrep_binary="/b/rg",
+            upstream_model="deepseek-v4.1-flash",
+            upstream_base_url="https://example.com/v1",
+            candidate_harness_config={"verifyEditGuard": False},
+        )
+        self.assertNotIn("harness_config", cfg["agents"][0]["kwargs"])
+        self.assertEqual(cfg["agents"][1]["kwargs"]["harness_config"], {"verifyEditGuard": False})
+
     def test_compare_ab_counts_empty_succeeded_and_pairs_rewards(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

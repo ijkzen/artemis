@@ -513,3 +513,63 @@
 - **`gcode-to-text` 是模型视觉解码近似失误，不是 harness 回归**：Full P0 两次都在 5m/9m 正常结束并写出了 `/app/out.txt`，但 G-code 图形解码出的 flag 分别只差 1 个字符（`flag{gc0dd3_...}` 多一个 `d`；`flag{gcod3_...}` 把数字 `0` 认成字母 `o`）。Base 自身 a1 也失败（且 15m 超时连文件都没写出，靠 a2 才拿到 1.0），说明该题对该模型本身有约 50% 的随机成功率。
 - **全 6 项 P0 的核心收益在确定性、效率与token经济性上得到复现并扩大验证**：思考回放 + 前缀稳定 + 收尾恢复 + title 降耗合并后，超时减半（4→2）、空回复假成功清零（1→0）、平均耗时降 35.5%（中位降 40.9%）、输出/reasoning token 降 34~39%、LLM 请求数降 23.5%，同时保持 >91% 的前缀缓存命中率且未触发任何 429/配额限流。
 - **通过率在这 12 题 × 2 次样本上无统计显著变化**（19/24 → 20/24，配对符号检验 p=1.0）：符合预期——这 6 项 P0 修的是失忆、空回合假成功、缓存击穿和配置失效等确定性损耗，不直接提升模型解难题的上限。若要继续抬通过率，下一步应做 **P1**（防重复/no-action 护栏、改后未验证提醒、compaction 保留段截断修复、inactivity/重试策略），并按 `n≥3–5` 配对种子 + 更长超时分层验证。
+
+---
+
+## 附：P1 落地参数与参考实现决策记录（2026-12-28）
+
+用户确认范围：5 项 P1（P1-1～P1-5）+ compaction 保留段不截断；温和项默认开、激进项默认关（每项独立开关）；全量测试与 `make check` 全绿后分批提交本地 `main`（不 push），随后自动在 `debian_vm` 跑全 P1 vs 全 P0 固定模型配对 A/B。
+
+以下参数均核对过本地参考源码（不只靠论文转述）：
+
+- **重试与配额分类（P1-5）**：
+  - OpenCode `packages/core/src/session/runner/retry.ts:42-56`：`Schedule.recurs(10)`（10 次重试 = 11 次尝试）、2s 基数 ×2 退避、spacing 封顶 **10s**、`jittered`（0.8x–1.2x，测试 `session-runner.test.ts:5893-5895, 602-604` 钉住）。Artemis `DefaultMaxRetries` 4 → **10**，`defaultRetryDelay` 改为 2s/4s/8s/10s 封顶 × `[0.8, 1.2)` 抖动。
+  - `Retry-After` 上限沿用 OpenCode `RETRY_AFTER_MAX = 15 min`（`retry.ts:32`）与 Artemis 已有 `wire.MaxRetryAfter = 15 min`；支持 `retry-after-ms` 头（`packages/ai/src/route/executor.ts:23-36`）。正向抖动对齐 ZCode `retry-policy.ts:32-45`：spread = `min(after*0.2, 5s)`，加到 `after` 上（绝不早于服务端要求的时间）。
+  - 429 配额与上下文超长消歧（OpenCode `packages/ai/src/provider-error.ts:52-56, 150-152, 217-281`）：含 `rate limit`/`too many requests`/`throttling` 或 429 时不判 `context_overflow`；`insufficient_quota`/`gousagelimiterror`/`billing_error` 等配额码即使走 429 也判 `CodeQuota` 且**不可立即重试**（避免像 OpenCode Go 套餐额度耗尽时白烧 10 次退避）。408 视为可重试。
+  - 流 idle 超时重试：ZCode `failure-classifier.ts:159-169`（`StreamIdleTimeout` `retryable: true`）与 OpenCode `step.ts:181-190, 253-261`（partial 后 `Continue`）都把断流/stall 自动重试而非直接暂停会话。Artemis 在**未启动任何工具**（`attemptTools.len()==0 && len(calls)==0`）时重试 `errInactivity`（计入同一 `MaxRetries` 预算），耗尽后仍按原 `inactivity` interrupt reason 收尾；重试前发出**非持久化 SSE `session.retry`** 状态事件（不写进 transcript/DB）。
+  - 断流部分输出续跑持久化：采用 OpenCode `llm.ts:35-36, 278-286` 的原文与 Synthetic 语义（`The previous response was interrupted. Continue from where you left off without repeating completed content.`），先落盘 partial assistant 完成事件，再落盘 `MessageNoticeSynthetic` user 续跑消息（**在新 assistant ID/`MessageStarted` 之前生成**，保证 ULID 排序与事件序列都把续跑插在 partial 与新 assistant 之间），随后从 durable 投影重建 `request`。ZCode 的“丢弃 partial 重新发”思路用于**流式重复退化重发**（不污染 durable 正文），普通网络断流采用 OpenCode 的持久化续跑（保留模型已输出内容且不重复计费推理）。
+  - 溢出与 `compaction.auto` 解耦（报告 P1-5 第 4 条，有意改变 Artemis 旧 V2 对齐行为）：`compaction.auto=false` 只关阈值 auto 压缩，`CompactionTriggerOverflow` 自救与手动压缩照常运行（原测试 `compaction_v2_test.go` 已同步改为断言新契约）。
+- **Shell ACI 与 childenv（P1-3）**：
+  - head+tail 双保留（ZCode `bash-model-content.ts:70-81` / `truncateMiddleForModel` 首尾各半思想，本报告定为预算均分），中间插 `[... N lines omitted (showing head and tail); full output saved to <abs path>. Read or grep that file for omitted lines.]`，全文先落盘 `tool-output/`（ADR-0020），marker 计入行/字节预算内。
+  - 状态前置：`Exit code: N`（非零）与 `Timed out after N ms (process group terminated)`（超时）放**首行**且钉在截断窗口之外，超时的 OpenCode 重试提示句保留（`shellTimeoutNotice`，原 #18 测试兼容）；退出码 0 且有输出时不加多余前缀（保持干净省 token）；空输出明确写 `Command ran successfully with exit code 0 and produced no output.` / `(command produced no output)`；退出码 127 附 PATH 前 5 个目录提示（Terminal-Bench 24.1% 命令找不到来源）。
+  - `childenv` 非交互子进程（`!Terminal`）补齐 `MANPAGER=cat, LESS=-R, PIP_PROGRESS_BAR=off, TQDM_DISABLE=1, PYTHONUNBUFFERED=1`（`PAGER=cat`/`GIT_PAGER=cat`/`TERM=dumb` 原本已有），交互 PTY 不强制注入这些值。
+  - 后台防轮询：Artemis `backgroundShellResult` 原本已有 `You will be notified when it completes. Do not poll.`，本次在 `Shell.Description()` 同步写明自动通知与禁止 sleep 轮询（参考 OpenCode `shell.ts:25-26` `BACKGROUND_INSTRUCTION` 与 ZCode `bash-prompt.ts`）。
+- **Compaction 保留段（P2-1 第 1 点顺手修）**：`splitConversation` 改用不截断工具结果的 `messageToTextWithCap(..., 0)` 生成 `<recent-context>` 并同时用完整文本估算 token 预算，使保留段既完整又不超过 `keep` 预算；预算装不下时整轮 exchange 移入 `olderItems` 而不是截半条。给 summarizer 看的 `flattenProviderMessage` 单条工具输出上限从 1,250 提到 **16,000 runes**（仍受 `flattenAndDropOldest` 总预算裁剪兜底），避免编译/测试报错被砍成 1.25KB 碎片。
+- **edit 容错、定位与读写锁（P1-4）**：
+  - ZCode `edit-matchers.ts:43-71, 156-160, 255-265` 的 `line_number_prefix_stripped`：所有行匹配 `^\d+: ` 或 `^\d+\t` 时剥离后做精确子串匹配，保留唯一性检查（`!replaceAll` 时多命中仍报 `old_string_not_unique`），允许用于 `replaceAll`（非 `BROAD_MATCHERS`）。排在现有 `exact → typography → line` 之后。
+  - `line_trimmed`（`edit-matchers.ts:177-189` 双侧 trim 比较）做成开关 `harness.editLineTrimmed`、**默认关**，且只在 `!replaceAll` 且**全文件唯一窗口命中**时生效（非唯一不误改），不改 `replaceAll` 行为。
+  - ADR-0006 红线保持：`old_string_not_found` / `old_string_not_unique` / `patch_verification_failed` 类型不变，`read` 非前置条件、不发 `file_changed`。`old_string_not_found` 只附加“最近候选行号 + ±2 行真实片段”的只读定位提示；`edit` 成功文本首行保持 `Edited <path> (N replacements)`，下面附变更处 ±2 行窗口（≤20 行、≤2KiB）。
+  - 读写锁：Artemis `PathLocks` 改为 keyed `sync.RWMutex`（保留 `refs` 计数及时从 map 清理），`read` 在 `readTarget` 全程持 `RLock`，`edit`/`write`/`patch` 持写 `Lock`/`LockAll`（共享 `tool.Runtime.locks`），`-race` 下并发 read+edit 压测验证不撕裂（OpenCode/ZCode 本身没有 read 互斥锁，这是 Artemis 按报告补强点）。
+- **防重复 / no-action 护栏（P1-1）**：
+  - ZCode `model-anomaly.ts:67-157` 精确参数与文案：
+    - 连续相同调用 signature（工具名 + canonical JSON 递归排序键），连续 streak **=== 3** 时提醒一次；提醒体采用 `buildRepeatedToolCallReminderBody` 三行原文。轮询型只读工具豁免规则按报告仅对“同输入同结果”生效。
+    - 同输入同结果：key = `callSignature#sha256(canonicalResult)`，最近 **10** 个 settled tool batch 窗口内累计 **≥2** 次、批内去重、同 key 一轮只提醒一次；豁免 Artemis 对应的幂等状态工具（`cron_list` 等）。提醒体采用 `buildRepeatedToolResultReminderBody` 原文。
+    - 共享每 turn 注入预算 `maxBudgetWarningsPerTurn = 3`（`model-anomaly.ts:73`）；提醒以**尾部持久 synthetic user 消息**（`persistTurnNudge`）下发，保护 system 前缀缓存与角色交替。
+  - no-action turn（报告自定义指标，非 ZCode 既有规则——ZCode 只有 60s 无输出文本的 `silent_turn_reminder`）：连续 **4** 个 step 无成功 `edit`/`write`/`patch` 且无非纯读 `shell` 执行 → 注入一次报告指定 nudge（允许模型直接报告外部阻塞），连续计数清零后重计，每 turn 最多 **2** 次；仅对允许文件修改的 profile 启用（`explore` 等只读 profile 不打扰）。
+  - 流式退化检测（`harness.streamLoopGuard`，**默认关**）：严格对齐 ZCode `repetition-loop.ts:6-17, 51-135`：窗口 **4,000** 字符、步长 **256**、初始满 4,000 字符才检查、缓冲超 16,000 修剪到 8,000、UTF-8 字节 **zlib deflate level 6** 压缩比 **< 0.08**；单响应相同 `(toolName, canonicalInput)` 调用数达 **5** 也触发。错误码 `model_repetition_loop`（`Retryable: true`），重发时丢弃本轮退化 partial（不写 durable）并重发**最多 2 次**（`turn-repetition-guard.ts:13`），超限走明确失败，且正常 step 完成后重置计数。
+  - `maxSteps`（`harness.maxSteps`，**默认 0 = 不限**）：对齐 OpenCode `max-steps.ts:1-16` 与 `llm.ts:223-241`：到达上限的最后一步**保留 `tools` 列表不动**（保护 provider 前缀缓存），只设 `tool_choice: "none"`（三协议适配 `openai-chat`/`openai-responses` 的 `"none"` 与 Anthropic 的 `{"type":"none"}`），请求尾部追加原文 `MAX_STEPS_PROMPT`；若模型仍发工具调用则不本地执行；该步结束以明确 `step_limit` 终态码收尾（不伪装成普通任务成功，报告要求如实标注）。
+- **交付验证门控与 Stop Hook（P1-2）**：
+  - 第 1 层“改了文件却零 shell 验证”提醒（默认开，`harness.verifyEditGuard`）：仅当本 execution 有成功 `edit`/`write`/`patch`、最后一次修改后**未执行任何 `shell` 命令**、模型准备无工具收尾、profile 非只读（允许 `edit` 和 `shell`）时注入一次报告指定提醒文案（明确允许模型如实说明未能验证的原因，吸取 OpenHands `VERIFY` 教训）。每 execution 默认最多 **1** 次（最保守，可通过 `harness.maxVerifyNudges` 调整）。
+  - 第 2 层结构化清单子开关不做默认开启（避免 prompt 膨胀与假补丁循环）。
+  - 第 3 层 Stop Hook 双通道：
+    - 进程内插件 hook：`internal/hook` 新增 `session.stop`（Artemis 扩展，`hook.SessionStop{SessionID, Agent, Model, Continue *string}`），回调设置 `Continue` 非空即要求继续，反馈作为 durable synthetic user 消息注入。
+    - 外部确定性命令：配置 `harness.stopHooks`（`[{command: [...], timeoutMs}]`，`maxStopHookContinuations` 默认 3、命令默认超时 60s 上限 10m，stdout/stderr 尾部截断 8KiB 有界内存），非零退出把退出码与尾部输出喂回模型继续修；全部 channel 共享每 turn 最多 `maxStopHookContinuations`（默认 3）次续跑上限，防止死循环。
+    - 安全边界（ADR-0001/0002）：`harness` 整个 section 设为 **global-only**（`applyProjectRules` 拒绝项目配置 `harness`，和 `shell` 同级），杜绝不可信仓库通过项目 `artemis.jsonc` 配 `stopHooks` 在会话结束时自动执行任意命令；benchmark/headless 默认 `stopHooks` 为空（零外部命令）。
+
+### P1 落地提交与测试门禁结果（2026-12-28）
+
+全部在本地 `main` 分批提交（**未 push**）：
+- `c1e5aca`：P1-3 Shell ACI（head+tail、首行退出码/超时、空输出说明、127 PATH 提示、防轮询描述）+ 非交互 childenv 默认变量 + `PathLocks` 读写锁（`read` 持 `RLock`）。
+- `94ef8a4`：P1-5（`DefaultMaxRetries=10`、2s/10s 退避与 Retry-After 正向抖动、`Retry-After-Ms`、429 配额与 rate-limit/context-overflow 消歧、inactivity 重试与瞬态 `session.retry` SSE、断流续跑持久化并重排于下一 `MessageStarted` 之前、`compaction.auto=false` 下 overflow 自救解耦）+ compaction `<recent-context>` 保留段不截断。
+- `93b6d89`：P1-4（`line_number_prefix_stripped` 默认开、可选 `line_trimmed` 默认关且唯一非 replaceAll、`old_string_not_found` 近似行定位提示、`edit` 成功变更窗口）。
+- `44cce5b`：P1-1（连续重复与同果提醒、no-action 护栏、默认关流式退化检测与 `maxSteps` + 三协议 `tool_choice: "none"`）+ P1-2（改后未验证单次提醒、`hook.Registry` `session.stop` 与外部命令 Stop Hooks 及续跑预算）。
+- `1c2e221`：`config.harness`（global-only）解码/规范化/校验与 `daemon` 接线（含 `maxRetries: 0` 显式禁用重试映射）。
+
+测试与门禁验证（遵循测试先行、行为断言与变异前红验证）：
+- 每项新行为均先在未实现代码上跑出**运行时红灯**（断言失败原因逐条核对），实现后转绿并跑全包 `-race`：涉及包包括 `internal/tool`、`internal/childenv`、`internal/agent`、`internal/provider/wire/...`、`internal/hook`、`internal/config`、`internal/daemon`、`sdk/server`、`protocol`。
+- 新旧默认开关交叉验证：`daemon` 端到端配置行为测试（`TestDaemonWiresHarnessSettingsIntoEditAndVerifyGuard`）在真实 `daemon.Start` + HTTP SSE 模型服务器上证明：默认配置下前缀剥离编辑成功且提前交卷触发一次验证提醒（3 次模型调用后完成）；配置 `editPrefixStrip:false, verifyEditGuard:false` 后前缀编辑被拒报 `old_string_not_found`、精确编辑成功且零验证提醒直接收尾（同为 3 次调用但路径不同）。
+- 3 个原有单测（两个 snapshot、一个 P0-2 finish 测试）的假模型剧本本来就是“改文件后直接收尾”，会被默认开启的 P1-2 门控合法多推一轮；已在这 3 个 fixture 中显式设 `VerifyEditGuard: false` 隔离被测机制，P1-2 行为由专门测试覆盖。
+- Python `bench/frontierharness` 单测 **17/17 通过**（新增 `harness_config` 可选透传测试）。
+- 完整 **`make check` 通过（`exit=0`，lint `0 issues`，全分片 `-race` 绿）**；运行前按规则测得 CPU 忙碌约 17.5%（<30%）。
+
+
