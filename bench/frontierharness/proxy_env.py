@@ -293,7 +293,11 @@ class ProxyDockerEnvironment(DockerEnvironment):
         # Per-trial root-only config dir in /tmp — never writes into PROXY_HOME,
         # so a read-only prewarmed runtime mount is safe with concurrent trials.
         await self.exec(
-            f"mkdir -p {shlex.quote(PROXY_CONF_DIR)} /logs/agent && chmod 700 {shlex.quote(PROXY_CONF_DIR)}",
+            f"mkdir -p {shlex.quote(PROXY_CONF_DIR)} /logs/agent && chmod 700 {shlex.quote(PROXY_CONF_DIR)}"
+            # Retry transient mirror/proxy 5xx on package downloads so one 502
+            # on a single .deb cannot abort curl/uv installation in test.sh.
+            # Applied identically to every variant's container (env-level infra).
+            " && printf '%s\\n' 'Acquire::Retries \"8\";' > /etc/apt/apt.conf.d/99-artemis-bench-retries 2>/dev/null || true",
             user="root",
         )
         with tempfile.TemporaryDirectory(prefix="artemis-proxy-cfg-") as tmp:

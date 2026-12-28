@@ -176,6 +176,7 @@ class ProxyEnvTests(unittest.IsolatedAsyncioTestCase):
                 # Secret uploaded via upload_file as root-only key file, removed by bootstrap.
                 key_uploads = [(src, dst) for src, dst in env.uploads if dst.endswith("/upstream.key")]
                 self.assertEqual(len(key_uploads), 1)
+                self.assertTrue(any("Acquire::Retries" in c["command"] for c in env.commands))
                 self.assertIn("os.remove(KEY_FILE)", proxy_env.build_proxy_bootstrap_source())
                 self.assertIn("os.execv(", proxy_env.build_proxy_bootstrap_source())
 
