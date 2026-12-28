@@ -83,6 +83,7 @@ func decodeSettings(tree map[string]any, definitions []Definition, ctx *diagnost
 	if retention, ok := asMap(tree["retention"]); ok {
 		settings.Retention.ToolOutputHours = integerField(retention, "toolOutputHours", 0, "retention", ctx)
 	}
+	settings.Harness = decodeHarness(tree["harness"], ctx)
 	if output, ok := asMap(tree["toolOutput"]); ok {
 		settings.ToolOutput.MaxLines = integerField(output, "maxLines", 0, "toolOutput", ctx)
 		settings.ToolOutput.MaxBytes = integerField(output, "maxBytes", 0, "toolOutput", ctx)
@@ -547,6 +548,92 @@ func cloneMapOrNil(value any) map[string]any {
 		return nil
 	}
 	return object
+}
+
+func decodeHarness(value any, ctx *diagnosticContext) HarnessSettings {
+	var h HarnessSettings
+	if value == nil {
+		return h
+	}
+	object, ok := asMap(value)
+	if !ok {
+		ctx.add(SeverityError, CodeInvalidType, "harness", "value must be an object")
+		return h
+	}
+	const section = "harness"
+	h.RepeatGuard = optBoolField(object, "repeatGuard", section, ctx)
+	h.NoActionGuard = optBoolField(object, "noActionGuard", section, ctx)
+	h.StreamLoopGuard = optBoolField(object, "streamLoopGuard", section, ctx)
+	h.VerifyEditGuard = optBoolField(object, "verifyEditGuard", section, ctx)
+	h.EditPrefixStrip = optBoolField(object, "editPrefixStrip", section, ctx)
+	h.EditLineTrimmed = optBoolField(object, "editLineTrimmed", section, ctx)
+
+	h.AnomalyWarningBudget = nonNegativeIntField(object, "anomalyWarningBudget", section, ctx)
+	h.MaxSteps = nonNegativeIntField(object, "maxSteps", section, ctx)
+	h.MaxVerifyNudges = nonNegativeIntField(object, "maxVerifyNudges", section, ctx)
+	h.MaxStopHookContinuations = nonNegativeIntField(object, "maxStopHookContinuations", section, ctx)
+
+	if raw, exists := object["maxRetries"]; exists {
+		if n, ok := asInt64(raw); ok && n >= 0 {
+			v := int(n)
+			h.MaxRetries = &v
+		} else {
+			ctx.add(SeverityError, CodeInvalidType, joinPath(section, "maxRetries"), "value must be a non-negative integer")
+		}
+	}
+
+	if raw, exists := object["stopHooks"]; exists {
+		items, ok := asArray(raw)
+		if !ok {
+			ctx.add(SeverityError, CodeInvalidType, joinPath(section, "stopHooks"), "value must be an array")
+		} else {
+			for _, item := range items {
+				m, ok := asMap(item)
+				if !ok {
+					ctx.add(SeverityError, CodeInvalidType, joinPath(section, "stopHooks"), "each stop hook must be an object")
+					continue
+				}
+				cmd, ok := asStringSlice(m["command"])
+				if !ok || len(cmd) == 0 {
+					ctx.add(SeverityError, CodeInvalidType, joinPath(section, "stopHooks"), "stop hook command must be a non-empty string array")
+					continue
+				}
+				timeoutMs := integerField(m, "timeoutMs", 0, "harness.stopHooks", ctx)
+				if timeoutMs < 0 {
+					ctx.add(SeverityError, CodeInvalidType, joinPath("harness.stopHooks", "timeoutMs"), "value must be non-negative")
+					timeoutMs = 0
+				}
+				h.StopHooks = append(h.StopHooks, StopHookSetting{Command: cmd, TimeoutMs: timeoutMs})
+			}
+		}
+	}
+	return h
+}
+
+func optBoolField(object map[string]any, key, section string, ctx *diagnosticContext) *bool {
+	raw, exists := object[key]
+	if !exists {
+		return nil
+	}
+	b, ok := asBool(raw)
+	if !ok {
+		ctx.add(SeverityError, CodeInvalidType, joinPath(section, key), "value must be a boolean")
+		return nil
+	}
+	return &b
+}
+
+func nonNegativeIntField(object map[string]any, key, section string, ctx *diagnosticContext) int {
+	raw, exists := object[key]
+	if !exists {
+		return 0
+	}
+	n, ok := asInt64(raw)
+	if !ok || n < 0 || n > int64(^uint(0)>>1) {
+		ctx.add(SeverityError, CodeInvalidType, joinPath(section, key), "value must be a non-negative integer")
+		return 0
+	}
+	return int(n)
 }
 
 func intField(object map[string]any, key, section string, ctx *diagnosticContext) int {

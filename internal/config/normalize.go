@@ -123,7 +123,7 @@ func normalizeDocument(tree map[string]any, ctx *diagnosticContext) map[string]a
 				mergeKey(out, "limits", normalizeLimits(value, key, ctx))
 			case "compaction":
 				mergeKey(out, canonical, normalizeCompaction(value, key, ctx))
-			case "snapshot", "retention", "toolOutput", "server", "relay", "catalog", "secrets", "worktree":
+			case "snapshot", "retention", "toolOutput", "server", "relay", "catalog", "secrets", "worktree", "harness":
 				mergeKey(out, canonical, normalizeObject(value, key, ctx))
 			case "credentials":
 				mergeKey(out, "credentials", normalizeStringMap(value, key, ctx))
@@ -600,7 +600,7 @@ const projectMarker = "$project"
 // the values a project may contribute (ADR-0002). It mutates and returns tree.
 func applyProjectRules(tree, base map[string]any, ctx *diagnosticContext) map[string]any {
 	// Global-only sections.
-	for _, key := range []string{"shell", "updateChannel", "server", "relay", "catalog", "secrets", "credentials"} {
+	for _, key := range []string{"shell", "harness", "updateChannel", "server", "relay", "catalog", "secrets", "credentials"} {
 		if _, ok := tree[key]; ok {
 			delete(tree, key)
 			ctx.add(SeverityError, CodeScopeViolation, key, "this key is global-only")

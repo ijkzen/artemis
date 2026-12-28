@@ -181,6 +181,32 @@ type ToolOutputSettings struct {
 	RetentionHours int64 `json:"retentionHours,omitempty"`
 }
 
+// StopHookSetting is one deterministic external command run before a turn
+// finishes. Configured from global settings only (ADR-0002).
+type StopHookSetting struct {
+	Command   []string `json:"command,omitempty"`
+	TimeoutMs int64    `json:"timeoutMs,omitempty"`
+}
+
+// HarnessSettings configures the P1 agent-loop guardrails and edit matching
+// policies. Nil boolean pointers keep their documented runtime defaults
+// (repeatGuard/noActionGuard/verifyEditGuard/editPrefixStrip default true;
+// streamLoopGuard/editLineTrimmed default false). Global-only section.
+type HarnessSettings struct {
+	RepeatGuard              *bool             `json:"repeatGuard,omitempty"`
+	NoActionGuard            *bool             `json:"noActionGuard,omitempty"`
+	AnomalyWarningBudget     int               `json:"anomalyWarningBudget,omitempty"`
+	StreamLoopGuard          *bool             `json:"streamLoopGuard,omitempty"`
+	MaxSteps                 int               `json:"maxSteps,omitempty"`
+	VerifyEditGuard          *bool             `json:"verifyEditGuard,omitempty"`
+	MaxVerifyNudges          int               `json:"maxVerifyNudges,omitempty"`
+	MaxStopHookContinuations int               `json:"maxStopHookContinuations,omitempty"`
+	StopHooks                []StopHookSetting `json:"stopHooks,omitempty"`
+	EditPrefixStrip          *bool             `json:"editPrefixStrip,omitempty"`
+	EditLineTrimmed          *bool             `json:"editLineTrimmed,omitempty"`
+	MaxRetries               *int              `json:"maxRetries,omitempty"`
+}
+
 // PairLink values select the typed server link a pairing offers. `auto`
 // (the default) pairs over the relay when the stanza is complete and direct
 // otherwise; `relay` requires it; `direct` opts out and pairs over the
@@ -351,6 +377,7 @@ type Settings struct {
 	Snapshot      SnapshotSettings         `json:"snapshot,omitempty"`
 	Retention     RetentionSettings        `json:"retention,omitempty"`
 	ToolOutput    ToolOutputSettings       `json:"toolOutput,omitempty"`
+	Harness       HarnessSettings          `json:"harness,omitempty"`
 	Server        map[string]any           `json:"server,omitempty"`
 	Relay         RelaySettings            `json:"relay,omitempty"`
 	Catalog       map[string]any           `json:"catalog,omitempty"`

@@ -656,6 +656,8 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 		ShellMaxTimeoutMs:     globalSettings.Shell.MaxTimeoutMs,
 		ToolOutputMaxLines:    globalSettings.ToolOutput.MaxLines,
 		ToolOutputMaxBytes:    globalSettings.ToolOutput.MaxBytes,
+		EditPrefixStrip:       globalSettings.Harness.EditPrefixStrip,
+		EditLineTrimmed:       globalSettings.Harness.EditLineTrimmed != nil && *globalSettings.Harness.EditLineTrimmed,
 		Jobs:                  jobsManager,
 		Questions:             questions,
 		Todos:                 store,
@@ -665,6 +667,7 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 	})
 
 	agentOpts := applyAgentLimitSettings(opts.Agent, globalSettings)
+	agentOpts = applyHarnessAgentSettings(agentOpts, globalSettings.Harness)
 	agentOpts.Logger = logger
 	agentOpts.Tools = tools
 	agentOpts.PlanDir = definition.PlanDirectory(opts.Home)
@@ -1343,6 +1346,58 @@ func escapeAttr(value string) string {
 
 // applyAgentLimitSettings maps configured subagent limits into agent options
 // without overwriting explicit caller-injected agent options.
+// applyHarnessAgentSettings maps global harness settings into agent.Options
+// without overwriting explicit caller-injected harness options. maxRetries: 0
+// in config explicitly disables retries (agent.Options uses -1 sentinel so 0
+// retains its default-meaning for direct Go callers).
+func applyHarnessAgentSettings(opts agent.Options, h config.HarnessSettings) agent.Options {
+	dst := opts.Harness
+	if dst.RepeatGuard == nil {
+		dst.RepeatGuard = h.RepeatGuard
+	}
+	if dst.NoActionGuard == nil {
+		dst.NoActionGuard = h.NoActionGuard
+	}
+	if dst.VerifyEditGuard == nil {
+		dst.VerifyEditGuard = h.VerifyEditGuard
+	}
+	if !dst.StreamLoopGuard && h.StreamLoopGuard != nil {
+		dst.StreamLoopGuard = *h.StreamLoopGuard
+	}
+	if dst.MaxSteps <= 0 && h.MaxSteps > 0 {
+		dst.MaxSteps = h.MaxSteps
+	}
+	if dst.AnomalyWarningBudget <= 0 && h.AnomalyWarningBudget > 0 {
+		dst.AnomalyWarningBudget = h.AnomalyWarningBudget
+	}
+	if dst.MaxVerifyNudges <= 0 && h.MaxVerifyNudges > 0 {
+		dst.MaxVerifyNudges = h.MaxVerifyNudges
+	}
+	if dst.MaxStopHookContinuations <= 0 && h.MaxStopHookContinuations > 0 {
+		dst.MaxStopHookContinuations = h.MaxStopHookContinuations
+	}
+	if len(dst.StopHooks) == 0 && len(h.StopHooks) > 0 {
+		converted := make([]agent.StopHookCommand, 0, len(h.StopHooks))
+		for _, sh := range h.StopHooks {
+			converted = append(converted, agent.StopHookCommand{
+				Command:   append([]string(nil), sh.Command...),
+				TimeoutMs: sh.TimeoutMs,
+			})
+		}
+		dst.StopHooks = converted
+	}
+	opts.Harness = dst
+
+	if h.MaxRetries != nil && opts.MaxRetries == 0 {
+		if *h.MaxRetries <= 0 {
+			opts.MaxRetries = -1
+		} else {
+			opts.MaxRetries = *h.MaxRetries
+		}
+	}
+	return opts
+}
+
 func applyAgentLimitSettings(opts agent.Options, settings config.Settings) agent.Options {
 	if opts.MaxSubagentDepth <= 0 {
 		opts.MaxSubagentDepth = settings.Limits.SubagentDepth
