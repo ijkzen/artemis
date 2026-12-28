@@ -18,11 +18,6 @@ import (
 	"github.com/ijkzen/artemis/protocol"
 )
 
-// phase0TerminalGrace is the initial bounded-cancellation target used by the
-// P1-2 fixture. It distinguishes the current unbounded wait without changing
-// the production default; Phase 1 measurements must validate the final budget.
-const phase0TerminalGrace = 250 * time.Millisecond
-
 // countingReadTool keeps the concrete built-in Read (including any future
 // capability methods) while counting actual Run calls through the public Tool
 // seam.
@@ -100,12 +95,13 @@ func TestCommittedReadContinuationRejectsUnpairedRecoveryRequest(t *testing.T) {
 	}
 }
 
-// Phase 0 characterization for P1-2: Interrupt cancels an uncooperative tool,
-// but the execution has no terminal fact until that tool's Run returns. The
-// target is a bounded terminal/unknown outcome before Run returns, followed by
-// separate tool settlement tracking; flipping this test must preserve the final
-// exactly-once tool and execution ledgers.
-func TestInterruptUncooperativeToolWaitsForRunReturn(t *testing.T) {
+// P1-2 target contract (formerly Phase 0 characterization of unbounded wait):
+// Interrupt cancels an uncooperative tool and, once ToolCancelGrace expires
+// while Run is STILL blocked, the execution commits execution.interrupted(user)
+// and pairs the call with exactly one durable tool.failed(outcome_unknown)
+// BEFORE Run returns. The goroutine remains tracked in RunningAbandonedTools,
+// and after release its late result must never write a second terminal.
+func TestInterruptUncooperativeToolSettlesBoundedUnknownBeforeRunReturn(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
@@ -113,9 +109,11 @@ func TestInterruptUncooperativeToolWaitsForRunReturn(t *testing.T) {
 	entered := make(chan struct{})
 	cancelled := make(chan struct{})
 	release := make(chan struct{})
+	runExited := make(chan struct{})
 	var releaseOnce sync.Once
 	releaseTool := func() { releaseOnce.Do(func() { close(release) }) }
 
+	const grace = 120 * time.Millisecond
 	model := &scriptedProvider{streamFor: func(_ int, _ provider.Request) provider.Stream {
 		return &scriptedStream{next: func(ctx context.Context, index int) (provider.Event, error) {
 			if index == 0 {
@@ -133,52 +131,77 @@ func TestInterruptUncooperativeToolWaitsForRunReturn(t *testing.T) {
 			<-ctx.Done()
 			close(cancelled)
 			<-release
+			close(runExited)
 			return nil, ctx.Err()
 		}}, nil
 	}}
-	runtime := startStreamingToolRuntime(t, store, model, []tool.Tool{uncooperative}, nil, nil)
+	runtime := startStreamingToolRuntime(t, store, model, []tool.Tool{uncooperative}, nil, func(o *agent.Options) {
+		o.ToolCancelGrace = grace
+	})
 	// Registered after the runtime cleanup so a failing assertion cannot leave
 	// Shutdown waiting forever on the deliberately uncooperative fixture.
 	t.Cleanup(releaseTool)
 	promptSession(t, store, runtime, session, "stop an uncooperative tool")
 	receiveUnit(t, entered, "uncooperative tool entry")
 
+	sub := store.SubscribeSession(session.ID)
+	defer sub.Close()
+	t0 := time.Now()
 	if !runtime.Interrupt(session.ID) {
 		t.Fatal("Interrupt reported no active execution")
 	}
 	receiveUnit(t, cancelled, "uncooperative tool cancellation")
 
-	// Keep Run blocked for twice the target grace, leaving scheduling margin
-	// around the future terminal deadline. A bounded terminal/unknown outcome
-	// must settle before this read; the current unbounded cancel+Wait cannot.
-	time.Sleep(2 * phase0TerminalGrace)
+	// Event-driven wait on durable execution.interrupted (no sleep polling).
+	rctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	sawInterrupted := false
+	for !sawInterrupted {
+		ev, ok := sub.Recv(rctx)
+		if !ok {
+			t.Fatalf("subscription closed/timeout before execution.interrupted while Run still blocked: %v", rctx.Err())
+		}
+		if ev.Type == protocol.EventExecutionInterrupted {
+			sawInterrupted = true
+		}
+	}
+	elapsed := time.Since(t0)
+
+	// Run must STILL be blocked on release when execution terminal commits.
+	select {
+	case <-runExited:
+		t.Fatal("execution terminated only after uncooperative Run returned (unbounded wait still present)")
+	default:
+	}
+	if elapsed > 1500*time.Millisecond {
+		t.Errorf("execution terminal after Interrupt took %v, want bounded well under grace+1s safety", elapsed)
+	}
+
 	execution, err := store.LatestExecution(ctx, session.ID)
 	if err != nil {
 		t.Fatalf("LatestExecution before tool return: %v", err)
 	}
-	if execution.Status != protocol.ExecutionStatusRunning {
-		t.Fatalf("execution before tool return = %+v, want running (the P1-2 characterization)", execution)
+	if execution.Status != protocol.ExecutionStatusInterrupted || execution.Reason != protocol.InterruptReasonUser {
+		t.Fatalf("execution before tool return = %+v, want interrupted/user", execution)
 	}
 	open, err := store.OpenToolCalls(ctx, session.ID)
-	if err != nil || len(open) != 1 {
-		t.Fatalf("open calls before tool return = %+v, %v; want the uncooperative call", open, err)
+	if err != nil || len(open) != 0 {
+		t.Fatalf("open calls before tool return = %+v, %v; want none (closed as outcome_unknown)", open, err)
+	}
+	if got := runtime.RunningAbandonedTools(); got != 1 {
+		t.Fatalf("RunningAbandonedTools before release = %d, want 1 (straggler goroutine must be tracked)", got)
 	}
 
-	releaseTool()
-	execution = waitTerminalExecution(t, store, session.ID)
-	if execution.Status != protocol.ExecutionStatusInterrupted || execution.Reason != protocol.InterruptReasonUser {
-		t.Fatalf("execution after tool return = %+v, want interrupted/user", execution)
-	}
-	open, err = store.OpenToolCalls(ctx, session.ID)
-	if err != nil || len(open) != 0 {
-		t.Fatalf("open calls after tool return = %+v, %v; want none", open, err)
-	}
 	events := readAllSessionEvents(t, store, session.ID)
 	if count := countEventType(events, protocol.EventExecutionInterrupted); count != 1 {
 		t.Errorf("execution.interrupted count = %d, want exactly one", count)
 	}
 	if count := countEventType(events, protocol.EventToolFailed); count != 1 {
 		t.Errorf("tool.failed count = %d, want exactly one", count)
+	}
+	failure := toolFailure(t, store, session.ID, "uncooperative")
+	if failure == nil || failure.Error.Type != "outcome_unknown" {
+		t.Fatalf("uncooperative tool failure = %+v, want error.type outcome_unknown (never plain aborted)", failure)
 	}
 	for _, eventType := range []string{
 		protocol.EventToolSuccess,
@@ -188,6 +211,28 @@ func TestInterruptUncooperativeToolWaitsForRunReturn(t *testing.T) {
 		if count := countEventType(events, eventType); count != 0 {
 			t.Errorf("%s count = %d, want none", eventType, count)
 		}
+	}
+
+	// Now release Run: goroutine exits and its late result is discarded.
+	releaseTool()
+	select {
+	case <-runExited:
+	case <-time.After(5 * time.Second):
+		t.Fatal("released tool Run did not return")
+	}
+	waitAbandonedDrained(t, runtime, 5*time.Second)
+
+	eventsAfter := readAllSessionEvents(t, store, session.ID)
+	if c := countEventType(eventsAfter, protocol.EventToolFailed); c != 1 {
+		t.Errorf("tool.failed after late return = %d, want STILL 1", c)
+	}
+	if c := countEventType(eventsAfter, protocol.EventToolSuccess); c != 0 {
+		t.Errorf("tool.success after late return = %d, want STILL 0", c)
+	}
+	exchanges, err := store.ToolExchanges(ctx, session.ID)
+	if err != nil || len(exchanges) != 1 || exchanges[0].Status != "error" ||
+		exchanges[0].Error == nil || exchanges[0].Error.Type != "outcome_unknown" {
+		t.Fatalf("ToolExchanges replay after late return = %+v err=%v, want single error/outcome_unknown", exchanges, err)
 	}
 }
 

@@ -132,7 +132,7 @@ OpenCode 的 `session/history.ts:31-56,81-108` 已从最新 completed compaction
 
 ### P1-2：工具取消等待没有上限，Shutdown 只能超时退出
 
-**状态：Phase 0 不合作工具夹具已建立并复现“cancel 后终态等待 Run 返回”；产品行为尚未修改。**
+**状态：已修复（Phase 2 子项 2 完成，ADR-0032）**。工具取消现在走统一的 `ToolCancelGrace`（默认 **250ms**，Go `Options` 可调，不进 config）有界宽限：`stop()` 和 `wait()` 的取消分支都在宽限到期后把仍未完成的已启动工具落盘为 `tool.failed(outcome_unknown)`（明确告知副作用未知、不谎称 aborted），execution 无需等 `Run` 返回即可落 `interrupted/user`（或模型失败路径的 `execution.failed`）。每 slot 在锁内原子提交保证**迟到真实结果绝不写库或翻转 `ToolExchanges` 状态**（比 ZCode 原生 abandon 更严），straggler goroutine 由 `Runtime.RunningAbandonedTools()` 持续计数到退出。实测不合作工具 exec 终态 p50 从原先的不可达（`—`）变为 **253.3–253.6ms**，cooperative/shell/permission/ab-switch 正常路径基本不变（详见 §8.2）。下文保留原始问题机理与 Phase 0 历史表征说明。
 
 - `stepTools.stop()` 只有 `cancel()` + `wg.Wait()`，没有 deadline：`internal/agent/tools.go:324-331`。
 - 通用 `tool.Runtime.Execute` 最终直接 `plan.Run(ctx)`：`internal/tool/tool.go:660-678`；接口没有强制“必须响应 ctx”或独立的执行超时。
@@ -140,7 +140,7 @@ OpenCode 的 `session/history.ts:31-56,81-108` 已从最新 completed compaction
 
 内置 shell 和 MCP 各自有超时/进程清理，这是优点；但它们不能证明未来内置工具、hook、文件 IO 或异常分支都会及时响应 context。一个不合作的 `Run` 就足以让 session 永远 active，并让终态不落盘。
 
-`TestInterruptUncooperativeToolWaitsForRunReturn` 通过公共 `Runtime.Interrupt` 和 durable projection 建立了可重复闸门：工具进入 Run、收到 `ctx.Done()` 后仍被测试扣住满 **500ms**，此时 execution 保持 running 且 open tool call 为 1；测试释放 Run 后，execution 才进入 interrupted/user，并最终各有一个 tool.failed 和 execution.interrupted，同时没有 tool.success、execution.succeeded/failed。250ms 是参考 Codex 100ms 与 ZCode 250ms 后选定的**初始夹具目标**，500ms 观察窗为目标保留定时器/调度余量，二者都不是已修改的生产默认值；Phase 1 仍需测量并确认最终预算。目标实现若承诺在该 grace 内进入 terminal/unknown，会在当前现状断言上变红；测试清理闸门保证失败时不会永久挂住，也没有把不合作 goroutine 误报为已回收。
+**（历史表征记录）**原 Phase 0 测试 `TestInterruptUncooperativeToolWaitsForRunReturn`（P1-2 落地时已翻转为目标断言并改名为 `TestInterruptUncooperativeToolSettlesBoundedUnknownBeforeRunReturn`）曾通过公共 `Runtime.Interrupt` 和 durable projection 建立了可重复闸门：工具进入 Run、收到 `ctx.Done()` 后仍被测试扣住满 **500ms**，此时 execution 保持 running 且 open tool call 为 1；测试释放 Run 后，execution 才进入 interrupted/user，并最终各有一个 tool.failed 和 execution.interrupted，同时没有 tool.success、execution.succeeded/failed。250ms 是参考 Codex 100ms 与 ZCode 250ms 后选定的**初始夹具目标**，500ms 观察窗为目标保留定时器/调度余量，二者都不是已修改的生产默认值；Phase 1 仍需测量并确认最终预算。目标实现若承诺在该 grace 内进入 terminal/unknown，会在当前现状断言上变红；测试清理闸门保证失败时不会永久挂住，也没有把不合作 goroutine 误报为已回收。
 
 **建议**：
 
@@ -392,7 +392,7 @@ invoke_agent（gen_ai.operation.name=invoke_agent，每个 execution 唯一 root
 ### Phase 2：确定性强、可独立验收的优化
 
 - **已完成 P1-1**：先将 auto 未压缩路径读取 2→1、实际压缩路径复用已重建 request 3→2，再将 checkpoint active boundary 下推到单只读事务的 SQL 查询（带 legacy 兼容分支）；两步归因拆分与前后基准对比见 §8.1 与 ADR-0031。
-- P1-2 建立统一工具取消/deadline/unknown-outcome 契约。
+- **已完成 P1-2**：统一 `ToolCancelGrace`（默认 250ms，ZCode 对齐、Phase 1 基线校准余量）有界取消契约，合成 `outcome_unknown` 工具终态与迟到结果原子互斥，straggler 计数持续可见；前后 Cancellation 基准对比见 §8.2 与 ADR-0032。
 - P1-3 只对明确安全且已 settle 的工具实现 committed-result 恢复；runtime 主动重复调用旧工具保持 0，mutation/unknown 走单独策略。
 - P2-5 补缓存生命周期；P2-6 以 fake-provider 数据选择合批参数。
 
@@ -696,3 +696,52 @@ Overhead 基准第一版在同一个 session 上连跑 2,000 轮且未设置 `Co
 - **回归验证与门禁**：聚焦 `-race` 新测试与更新测试全过；`internal/state` 全包 `-race`（`rc=0`）与 `state`/`agent` 聚焦 `golangci-lint`（`0 issues.`）通过；`TestOverheadBenchmarkFixtureKeepsTurnShapeFixed`（更新为 14 spans/turn）`-race` 复跑通过，Overhead 冒烟四档 `spans/op` 全部 `14.00`、`dropped_spans_per_turn` 为 `0`。
 
 **`make check` 全量终验**：跑前 CPU `9.25% user, 6.90% sys`（忙碌 **16.15%**，<30% 门槛），后台执行 `make check` 日志落盘并显式追加退出码（`/tmp/artemis-p2-1-make-check.log`）：**`make_check_exit=0`**，`--- FAIL`/`^FAIL` 行数 **0**，全仓 `lint` **`0 issues.`**，`gen-check`/`fmt-check`/`designlint`/`build`/i18n/`snapshot-check` 全过，`test-fast` 七个分片输出全部 `ok`（`ui`/`mobileui`/`daemon`/`state`/`sdk_server`/`internal_agent`/`rest`），墙钟 200.5s（本地时间窗结束于 `2026-12-29T07:38:24`）。日志：`/tmp/artemis-p2-1-make-check.log`。
+
+### 8.2 子项 2：P1-2 统一工具取消宽限与 `outcome_unknown` 契约
+
+**设计文档**：[ADR-0032](../adr/0032-bounded-tool-cancel-grace-and-outcome-unknown.md)；`docs/security/threat-model.md` §7 新增残余风险第 12 条并在 §8 增加 ADR-0032 说明；`GLOSSARY.md` 新增 **Outcome unknown (tool)** 词条；ADR-0030 状态行追加白名单修订指针。
+
+**落地的契约语义**：
+
+- **统一有界取消宽限（默认 250ms）**：`DefaultToolCancelGrace = 250ms`（对齐 ZCode `STREAMING_TOOL_CANCEL_DRAIN_TIMEOUT_MS = 250`；用 Phase 1 实测的 cooperative 终态 p50 ~0.48ms 与真实 shell 终止 p50 ~23.65ms 校准有 >10× 余量）。可通过 Go `agent.Options.ToolCancelGrace` 覆盖（`<=0` 归一为默认），**不进 `internal/config` 配置文件**（ADR-0002）。Codex 的 100ms 依赖 tokio `JoinHandle::abort()`（drop future 跑 `Drop`），Go 无安全 goroutine kill，因此**不声称** 100ms 强杀语义。
+- **两条等待路径都有界**：`stepTools.stop()`（`cancel()` + 有界 drain，`stopped` 保证幂等重复调用立即返回）以及 `stepTools.wait()`（正常流结束未取消工具时不加超时；等待期间 `t.ctx` 被取消——如用户 Stop 或兄弟工具 control-decline——立即切换到有界 grace timer）都不再调用无界 `wg.Wait()`。`controlInterrupt()` 与 `outcomes()` 改为在 `slot.mu` 下读字段，不再 `wg.Wait()`。timer 只在取消后懒创建，启动后把 `ctx.Done()` select case 置 `nil` 防关闭信道自旋。
+- **每 slot 原子终态提交（比 ZCode 更严的一点）**：`executeToolCall` 改为只计算并返回 `(out, terminalToolFact, callErr)`，不再自行写库。goroutine 包装器通过 `slot.commitTerminal` 在 `slot.mu` 临界区内完成「查是否已结算 → 写 durable `tool.failed`/`tool.success` → 标记 `finished`、写 `slot.outcome/err`」；宽限超时的 `closeSlotOutcomeUnknown` 在同一把锁内完成合成终态写入。因此一个 `tool.called` **永远只落一个 durable 终态**：迟到的真实结果（即使返回非空成功 `Result`）在锁内看到 `closedUnknown` 直接丢弃，既不会写 `tool.success` 也不会翻转 `ToolExchanges` 重放状态（ZCode 源码注释自己承认 abandon 后 durable part 可能被迟到执行器覆盖，Artemis 这里消除了该窗口）。
+- **终态形状（wire 零 schema 改动）**：超时未决工具写普通 `session.tool.failed`，`Error.Type = "outcome_unknown"`，消息明确写出「取消后 N ms 内未完成、结果与外部副作用未知、可能仍在后台运行、**并非已知已 aborted**、重试前先检查现场不要盲目重复副作用操作」。用户 Interrupt 的执行终态仍是原有 `execution.interrupted(reason=user)`；模型流失败等非用户取消路径仍落 `execution.failed`；两者都在宽限内完成落库（此时 `OpenToolCalls` 已为 0、claim 按原逻辑释放）。cooperative 工具照常落 `aborted`（`failureOf` 对 `context.Canceled` 的映射不变）；bare permission reject 的 control-decline 槽位保留真实 `aborted` 终态与 `ErrControlInterrupt`，`controlInterrupt()` 行为不变。
+- **straggler 永不遗忘且永不碰已关 store**：`Runtime.abandonedTools`（单个 `atomic.Int64`，无 per-session map，符合 ADR-0020）+ 公开只读方法 `Runtime.RunningAbandonedTools()`：在 `closeSlotOutcomeUnknown` 持锁转换时 +1 并标 `abandonedCounted`，在该 goroutine 的退出 `defer`（在其 `commitTerminal` 已经拒绝写库之后）清零计数并 -1。所以 `RunningAbandonedTools()` 回到 0 是强保证——所有 straggler 不仅已从 `Run` 返回，而且已经越过了丢弃迟到写入的闸门。永远不退出的 goroutine 在进程内持续被计数可见（诚实暴露 Go 无强杀限制）。
+- **观测对齐**：`tool.call` span 在宽限关闭时以 `failed` 和 `error_type="outcome_unknown"` 闭合（带齐 `prepare_ms`/`permission_ms`/`run_ms`，由 slot 上的 `atomic.Int64` 阶段累加器提供），迟到 goroutine 再调 `span.End` 为 once-only no-op，因此 `child ≤ root`、每个 `toolCallID` 与 durable `tool.failed` 配对、7 桶耗时精确守恒全部保持；root 新增整数属性 `artemis.outcome_unknown_tools`；`artemis.tool.cleanup.duration` 增加 `outcome="outcome_unknown"` 桶。`"outcome_unknown"` 已加入 `outcomeNormalizer`/`errorTypeNormalizer` 有界枚举白名单。
+
+**测试与变异/反例验收（均 `-race`）**：
+
+- Phase 0 characterization 测试翻转并改名为 `TestInterruptUncooperativeToolSettlesBoundedUnknownBeforeRunReturn`（自定义 `ToolCancelGrace=120ms`）：用 `store.SubscribeSession` **事件驱动**等 `execution.interrupted`（无 sleep 轮询），断言终态落库时 `runExited` 信道**仍未关闭**（证明没等 `Run` 返回）、执行 `interrupted/user`、open tool 为 0、`tool.failed` 恰 1 且 `Error.Type == "outcome_unknown"`、`tool.success` 为 0、`RunningAbandonedTools() == 1`；随后释放工具，等计数归零后再断言 `tool.failed` 仍为 1、`tool.success` 仍为 0、`ToolExchanges` 仍为 `error/outcome_unknown`。该测试在 P1-2 未实现时（旧 `running` 断言）本来是红的，翻转后即绿。
+- 新增 `tool_cancel_contract_test.go`（全部 `t.Parallel()` 外部包测试）：
+  - `TestCooperativeInterruptKeepsAbortedTypeInsideGrace`：cooperative 工具落 `aborted` 而非 `outcome_unknown`，`RunningAbandonedTools()` 始终为 0。
+  - `TestLateToolSuccessNeverOverwritesOutcomeUnknown`（对抗用例）：straggler 释放后返回**非空成功 `Result`**（含哨兵 payload），断言 durable `tool.success` 仍为 0、`tool.failed` 仍为 1、重放 `ex.Content` 只含 `outcome_unknown` 告警文本而不含迟到 payload（与 `buildProviderMessages` 同源验证下次模型上下文看不到迟到结果）。
+  - `TestUncooperativeToolDuringModelFailureClosesWithinGrace`：非重试模型错误在工具已进入 `Run` 后到达（夹具用 `<-entered` 排序保证工具确实先进入 `Run`，修正了初版夹具里模型先报错导致工具走 pre-cancelled 的路径），`execution.failed` 和 `outcome_unknown` `tool.failed` 在 release 前各落一次。
+  - `TestUncooperativeToolTraceAndMetricsInvariants`：开启 telemetry 的未知关闭路径跑 `assertSingleRootConservedTrace(..., "interrupted")` 全部不变量通过，root `artemis.outcome_unknown_tools == "1"`，`tool.call` span 有 `error_type=outcome_unknown`，metric 有 `artemis_tool_cleanup_duration_seconds_count{outcome="outcome_unknown"} 1`。
+- 内部测试 `tool_cancel_grace_internal_test.go`：钉住默认 250ms 与 `<=0` 归一；直接调用 `stepTools.wait()` 测取消分支，证明 `wait()` 在 `Run` 未退出前按宽限返回且槽位 `closedUnknown`、无 open tool、计数在 release 后归零。
+- 聚焦 `-race` 组合（上述全部 + 既有 `ToolDecline`/`ControlDecline`/`ExecutionPanic`/`ToolConcur` 等）通过（11.733s）；`internal/agent` **全包 `-race`** 通过（`agent_full_race_exit=0`，`ok ... 79.900s`），证明既有工具并发、decline、子代理、取消测试在 cooperative 路径上零回归。
+
+**`BenchmarkRuntimeCancellation` 前后正式对比**：
+
+- 同机同参数（`20x` 固定轮数 × `count=5`，无 `-race`，预编译二进制，跑前 CPU `82.96%` 空闲/忙碌 **17.04%**）。旧值取自 Phase 1 `/tmp/artemis-p1-bench-cancel.txt`，新值取自 `/tmp/artemis-p2-2-bench-cancel.txt`（二进制 SHA-256 `6e0648d9422f08fd7dcb8d614532da974a76c435c069e5efc7a345e86d3f3745`，50 条基准行 `cancel_bench_rc=0` 无 FAIL）。下表为各格 5 轮 median（ms）。**uncooperative 计时口径说明**：旧代码终态要等 `Run` 返回，所以旧 `measure()` 只计时 `cancel_delivery` 就把 release 放到计时窗外，`exec_terminal` 列只能为 `—`；P1-2 后终态在宽限内自带落盘，因此新 `measure()` 用 `r.sub.Recv(ctx)` **事件驱动**等到 tool 终态 + execution 终态落库后才停表（release 与 straggler 回收仍留在计时窗外由 `cleanup` 做），并同时报告 `exec_terminal`/`tool_terminal`/`cancel_delivery` 三组指标——不是同一指标变慢了 7000 倍，而是从「只测信号送达」变成了「实测终态落盘时间」。
+
+| 模式 | telemetry | ns/op(ms) 前→后 | exec 终态 p50(ms) 前→后 | tool 终态 p50(ms) 前→后 | ack p50(ms) 前→后 | cancel_delivery p50(ms) 前→后 |
+|---|---|---|---|---|---|---|---|
+| cooperative-tool | off | 0.478 → 0.616 | 0.479 → 0.593 | 0.112 → 0.170 | 0.030 → 0.048 | — → — |
+| cooperative-tool | on | 0.475 → 0.651 | 0.478 → 0.614 | 0.108 → 0.182 | 0.029 → 0.046 | — → — |
+| uncooperative-tool | off | 0.033 → 253.185 | — → 253.300 | — → 252.500 | 0.030 → 0.058 | 0.032 → 0.062 |
+| uncooperative-tool | on | 0.034 → 253.584 | — → 253.600 | — → 252.600 | 0.029 → 0.053 | 0.032 → 0.055 |
+| permission-wait | off | 0.457 → 0.454 | 0.458 → 0.454 | 0.103 → 0.103 | 0.029 → 0.029 | — → — |
+| permission-wait | on | 0.499 → 0.483 | 0.484 → 0.475 | 0.112 → 0.113 | 0.029 → 0.029 | — → — |
+| shell-process | off | 23.631 → 23.583 | 23.650 → 23.560 | 23.110 → 23.030 | 0.038 → 0.038 | — → — |
+| shell-process | on | 23.640 → 23.628 | 23.600 → 23.590 | 23.060 → 23.040 | 0.038 → 0.037 | — → — |
+| ab-switch | off | 2.017 → 1.894 | — → — | — → — | 0.028 → 0.027 | — → — |
+| ab-switch | on | 2.158 → 1.957 | — → — | — → — | 0.028 → 0.027 | — → — |
+
+**基准结论**：
+
+- **P1-2 目标达成**：`uncooperative-tool` 的 `exec_terminal_p50_ms` 从不可达的 `—` 变为 **`253.300ms`（off）/ `253.600ms`（on）**，`tool_terminal_p50_ms` 为 `252.5/252.6ms`——在 250ms 默认宽限 + ~3ms SQLite 落库开销内完成 execution 终态（远小于 daemon ~10s 关闭预算，也远小于不合作工具自身的无限挂起）。
+- **cooperative / 外部进程 / 权限等待不受影响**：`shell-process` exec 终态 p50 `23.65 → 23.56ms`（off）/`23.60 → 23.59ms`（on）——真实进程组回收时间完全没变，说明 250ms 宽限从不误伤正常终止；`permission-wait` `0.458 → 0.454ms`（off）/`0.484 → 0.475ms`（on）保持亚毫秒；`ab-switch` A→B 代际切换 `ns/op` `2.017 → 1.894ms` / `2.158 → 1.957ms` 正常。三处区分时点（`ack` ~0.03–0.06ms、`exec_terminal`、straggler 实际回收）清晰分离。
+- **如实记录的小增量**：`cooperative-tool` exec 终态 p50 从 `0.479 → 0.593ms`（off）/`0.478 → 0.614ms`（on），约 **+0.11ms/次取消**——来自每次取消创建的 1 个 `time.Timer`、每 slot 的 mutex 临界区提交与 done 信道通知（原先是无锁裸字段 + `wg.Wait()`）。绝对增量约 110µs，换来所有路径的有界保证；后台未引入常驻 goroutine。
+
+**跨平台编译与全量门禁**：`make check-cross` 实测 **`check_cross_exit=0`**（darwin/arm64、linux/amd64、windows/amd64 三目标 vet + 测试交叉编译全过；日志 `/tmp/artemis-p2-2-check-cross.log`）。`make check` 全量终验（跑前 CPU `9.45% user, 6.74% sys` = 忙碌 **16.19%**，<30%）日志 `/tmp/artemis-p2-2-make-check.log`：**`make_check_exit=0`**，`--- FAIL`/`^FAIL` 行数 **0**，全仓 `lint` **`0 issues.`**，`gen-check`/`fmt-check`/`designlint`/`build`/i18n/`snapshot-check` 全过，七个分片测试输出全部 `ok`（`ui`/`mobileui` 13s，`daemon`/`state`/`sdk_server` 71s，`internal_agent` 89s，`rest` 85s），墙钟 **117.8s**（结束于本地时间 `2026-12-29T07:57:23`）。

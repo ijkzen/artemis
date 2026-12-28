@@ -52,20 +52,32 @@ func TestCancellationBenchmarkFixturesSettleExactlyOnce(t *testing.T) {
 						t.Errorf("permission-blocked tool Run executed %d times, want 0 (never ran before ask reply)", run.toolRuns.Load())
 					}
 				case "uncooperative-tool":
-					// Before releasing Run, current P1-2 behavior keeps execution running.
+					// P1-2: measure() already waited for bounded terminal BEFORE release.
 					exec, err := run.store.LatestExecution(ctx, run.session.ID)
-					if err != nil || exec.Status != protocol.ExecutionStatusRunning {
-						t.Fatalf("uncooperative before release execution = %+v err=%v, want running (current P1-2)", exec, err)
+					if err != nil || exec.Status != protocol.ExecutionStatusInterrupted || exec.Reason != protocol.InterruptReasonUser {
+						t.Fatalf("uncooperative before release execution = %+v err=%v, want interrupted/user before release", exec, err)
+					}
+					if res.execTerminalMS <= 0 || res.execTerminalMS > 2000 {
+						t.Errorf("uncooperative exec_terminal_ms = %.3f, want >0 and well under 2s", res.execTerminalMS)
+					}
+					if open, err := run.store.OpenToolCalls(ctx, run.session.ID); err != nil || len(open) != 0 {
+						t.Fatalf("uncooperative open tools before release = %v err=%v, want none", open, err)
+					}
+					if run.rt.RunningAbandonedTools() != 1 {
+						t.Errorf("RunningAbandonedTools before release = %d, want 1 straggler tracked", run.rt.RunningAbandonedTools())
+					}
+					failure := toolFailure(t, run.store, run.session.ID, "uncoop_cancel")
+					if failure == nil || failure.Error.Type != "outcome_unknown" {
+						t.Fatalf("uncooperative tool failure = %+v, want outcome_unknown", failure)
 					}
 					run.release()
-					run.awaitNextTerminal(t)
-					exec, err = run.store.LatestExecution(ctx, run.session.ID)
-					if err != nil || exec.Status != protocol.ExecutionStatusInterrupted || exec.Reason != protocol.InterruptReasonUser {
-						t.Errorf("after release execution = %+v err=%v, want interrupted/user", exec, err)
-					}
+					waitAbandonedDrained(t, run.rt, 5*time.Second)
 					events := readAllSessionEvents(t, run.store, run.session.ID)
 					if c := countEventType(events, protocol.EventToolFailed); c != 1 {
-						t.Errorf("after release tool.failed count = %d, want 1", c)
+						t.Errorf("after release tool.failed count = %d, want 1 (no late duplicate)", c)
+					}
+					if c := countEventType(events, protocol.EventToolSuccess); c != 0 {
+						t.Errorf("after release tool.success count = %d, want 0", c)
 					}
 					if c := countEventType(events, protocol.EventExecutionInterrupted); c != 1 {
 						t.Errorf("after release execution.interrupted count = %d, want 1", c)
@@ -91,18 +103,24 @@ func TestCancellationBenchmarkFixturesSettleExactlyOnce(t *testing.T) {
 	}
 }
 
-func (r *cancelBenchRun) awaitNextTerminal(t *testing.T) {
+// waitAbandonedDrained waits until Runtime's live abandoned-straggler gauge
+// reaches want (bounded timer-select, no sleep polling), then returns. Used by
+// tests after releasing uncooperative fixture tools so goroutine cleanup is
+// deterministic before test end.
+func waitAbandonedDrained(t *testing.T, rt interface{ RunningAbandonedTools() int64 }, timeout time.Duration) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	ticker := time.NewTicker(2 * time.Millisecond)
+	defer ticker.Stop()
 	for {
-		ev, ok := r.sub.Recv(ctx)
-		if !ok {
-			t.Fatal("subscription closed while waiting for released terminal")
-		}
-		switch ev.Type {
-		case protocol.EventExecutionInterrupted, protocol.EventExecutionSucceeded, protocol.EventExecutionFailed:
+		if rt.RunningAbandonedTools() == 0 {
 			return
+		}
+		select {
+		case <-ticker.C:
+		case <-timer.C:
+			t.Fatalf("timed out after %v waiting for RunningAbandonedTools to drain (still %d)", timeout, rt.RunningAbandonedTools())
 		}
 	}
 }

@@ -124,6 +124,7 @@ type cancelBenchRun struct {
 	itemA      string
 	releaseCh  chan struct{}
 	cancelSeen chan struct{}
+	cancelNano atomic.Int64 // UnixNano when tool Run observed ctx cancellation
 	relOnce    sync.Once
 	closeOnce  sync.Once
 	toolRuns   atomic.Int32
@@ -253,6 +254,7 @@ func prepareCancelBench(tb testing.TB, mode string, rec *telemetry.Recorder) *ca
 				run.toolRuns.Add(1)
 				once.Do(func() { close(entered) })
 				<-runCtx.Done()
+				run.cancelNano.Store(time.Now().UnixNano())
 				close(cancelled)
 				<-run.releaseCh
 				return nil, runCtx.Err()
@@ -371,15 +373,39 @@ func (r *cancelBenchRun) measure() (cancelBenchResult, error) {
 
 	case "uncooperative-tool":
 		t0 := time.Now()
+		t0Nano := t0.UnixNano()
 		ackStart := time.Now()
 		r.rt.Interrupt(r.session.ID)
 		res.ackMS = float64(time.Since(ackStart).Nanoseconds()) / 1e6
-		select {
-		case <-r.cancelSeen:
-			res.cancelDeliveryMS = float64(time.Since(t0).Nanoseconds()) / 1e6
-		case <-ctx.Done():
-			return res, errors.New("timed out waiting for uncooperative tool cancellation signal")
+
+		// P1-2 bounded terminal: measure until BOTH tool.failed and execution
+		// terminal are observed on the live subscription while Run is STILL
+		// blocked on releaseCh. release/cleanup runs outside the benchmark timer.
+		gotTool, gotExec := false, false
+		for !gotTool || !gotExec {
+			ev, ok := r.sub.Recv(ctx)
+			if !ok {
+				return res, errors.New("subscription closed before uncooperative bounded terminal")
+			}
+			nowMS := float64(time.Since(t0).Nanoseconds()) / 1e6
+			switch ev.Type {
+			case protocol.EventToolSuccess, protocol.EventToolFailed:
+				if !gotTool {
+					gotTool = true
+					res.toolTerminalMS = nowMS
+				}
+			case protocol.EventExecutionSucceeded, protocol.EventExecutionFailed, protocol.EventExecutionInterrupted:
+				if !gotExec {
+					gotExec = true
+					res.execTerminalMS = nowMS
+				}
+			}
 		}
+		cn := r.cancelNano.Load()
+		if cn == 0 {
+			return res, errors.New("bounded terminal committed before Run observed ctx cancellation")
+		}
+		res.cancelDeliveryMS = float64(cn-t0Nano) / 1e6
 		return res, nil
 
 	case "ab-switch":
@@ -503,6 +529,8 @@ func BenchmarkRuntimeCancellation(b *testing.B) {
 					reportP("exec_terminal", execS)
 				case "uncooperative-tool":
 					reportP("cancel_delivery", cancelS)
+					reportP("tool_terminal", toolS)
+					reportP("exec_terminal", execS)
 				case "ab-switch":
 					reportP("a_terminal", aS)
 					reportP("b_start", bStartS)

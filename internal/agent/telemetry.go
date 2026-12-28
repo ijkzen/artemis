@@ -47,6 +47,9 @@ type execTrace struct {
 	// contextLoads is first for 64-bit alignment on all platforms; atomic so any
 	// caller of loadConversation can increment it safely.
 	contextLoads atomic.Int64
+	// unknownTools counts tool calls in this execution closed as outcome_unknown
+	// after cancel grace (atomic, written by closeSlotOutcomeUnknown).
+	unknownTools atomic.Int64
 
 	rec       *telemetry.Recorder
 	sessionID string
@@ -165,6 +168,13 @@ func (t *execTrace) addContextLoad() {
 	t.contextLoads.Add(1)
 }
 
+func (t *execTrace) addUnknownTool() {
+	if t == nil {
+		return
+	}
+	t.unknownTools.Add(1)
+}
+
 func (t *execTrace) setExecutionID(id string) {
 	if t == nil {
 		return
@@ -281,6 +291,7 @@ func (t *execTrace) closeAt(now time.Time) {
 		telemetry.Int("artemis.retry_backoff_ms", retryBackoffMs),
 		telemetry.Int("artemis.unaccounted_ms", unaccountedMs),
 		telemetry.Int("artemis.context_loads", t.contextLoads.Load()),
+		telemetry.Int("artemis.outcome_unknown_tools", t.unknownTools.Load()),
 	}
 	if outcome == "failed" {
 		code := t.errorCode

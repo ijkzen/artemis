@@ -31,8 +31,15 @@ import (
 const (
 	DefaultInboxLimit        = state.DefaultInboxLimit
 	DefaultInactivityTimeout = 5 * time.Minute
-	DefaultMaxRetries        = 10
-	DefaultModel             = "default"
+	// DefaultToolCancelGrace is the bounded cleanup grace after cancellation
+	// before an unsettled tool call is closed as outcome_unknown. 250ms matches
+	// ZCode's STREAMING_TOOL_CANCEL_DRAIN_TIMEOUT_MS and leaves >10x headroom
+	// over measured cooperative (~0.5ms) and real shell termination (~24ms)
+	// baselines from Phase 1 RuntimeCancellation (Codex's 100ms relies on Go-less
+	// JoinHandle future drop and is intentionally not claimed here).
+	DefaultToolCancelGrace = 250 * time.Millisecond
+	DefaultMaxRetries      = 10
+	DefaultModel           = "default"
 	// DefaultMaxSubagentDepth is how many child levels are allowed: a root
 	// session (depth 0) may start a child, and that child may not start
 	// another.
@@ -112,6 +119,15 @@ type Options struct {
 	// before the read is treated as a retryable stall. Zero uses
 	// DefaultInactivityTimeout.
 	InactivityTimeout time.Duration
+	// ToolCancelGrace bounds how long a cancelled/interrupted attempt waits for
+	// started tool goroutines to commit their durable terminal fact after
+	// cancellation before closing still-unfinished calls as tool.failed with
+	// error type "outcome_unknown". The synthetic close never claims the tool's
+	// side effects stopped: late real results are discarded (never overwrite
+	// the durable outcome_unknown fact), and straggler goroutines stay tracked
+	// in Runtime.RunningAbandonedTools() until they exit. Zero or negative uses
+	// DefaultToolCancelGrace (250ms).
+	ToolCancelGrace time.Duration
 	// MaxRetries bounds how many times one step retries a failed or stalled
 	// provider request. Zero uses DefaultMaxRetries (10); a negative value
 	// disables retries.
@@ -321,6 +337,9 @@ func (o Options) withDefaults() Options {
 	if o.InactivityTimeout == 0 {
 		o.InactivityTimeout = DefaultInactivityTimeout
 	}
+	if o.ToolCancelGrace <= 0 {
+		o.ToolCancelGrace = DefaultToolCancelGrace
+	}
 	if o.MaxRetries == 0 {
 		o.MaxRetries = DefaultMaxRetries
 	} else if o.MaxRetries < 0 {
@@ -364,6 +383,11 @@ type Runtime struct {
 	cmds   chan any
 	mu     sync.Mutex
 	active map[string]*activeExecution
+	// abandonedTools counts tool goroutines closed as outcome_unknown after
+	// ToolCancelGrace whose underlying Run goroutine has not exited yet. Atomic
+	// and Runtime-scoped so stragglers stay visible even after their execution
+	// and stepTools values are gone. Normal tools never touch it.
+	abandonedTools atomic.Int64
 	// deleting reserves a session that the API is deleting, so a queued wake
 	// cannot start an execution for it mid-delete.
 	deleting map[string]bool
@@ -590,6 +614,19 @@ func (r *Runtime) pauseOnError(ctx context.Context, sessionID string) (state.Eve
 		Version: protocol.EventVersion1,
 		Data:    raw,
 	}, true
+}
+
+// RunningAbandonedTools returns the current number of tool goroutines whose
+// tool.called was closed durably as outcome_unknown after ToolCancelGrace
+// expired and whose goroutines have not exited yet. A non-zero value means
+// uncooperative Go code may still be running and its external side effects are
+// not guaranteed to have stopped; the count drops to 0 only as each straggler
+// goroutine actually exits. Default runtime without any stragglers reports 0.
+func (r *Runtime) RunningAbandonedTools() int64 {
+	if r == nil {
+		return 0
+	}
+	return r.abandonedTools.Load()
 }
 
 // Interrupt asks the session's running execution to stop and cascades to every

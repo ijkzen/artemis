@@ -760,7 +760,7 @@ func normalizeSpanAttr(key, value string) (string, bool) {
 		"artemis.compactions", "artemis.compaction_attempts", "artemis.attempts",
 		"artemis.prepare_ms", "artemis.permission_ms", "artemis.run_ms",
 		"artemis.ttft_ms", "artemis.first_provider_event_ms", "artemis.first_text_ms",
-		"artemis.stream_max_idle_ms", "artemis.backoff_ms":
+		"artemis.stream_max_idle_ms", "artemis.backoff_ms", "artemis.outcome_unknown_tools":
 		n, err := strconv.ParseInt(value, 10, 64)
 		if err != nil || n < 0 {
 			return "", false

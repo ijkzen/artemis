@@ -56,11 +56,11 @@ var providerAndRuntimeCodes = []string{
 }
 
 var (
-	outcomeNormalizer         = enumNormalizer("succeeded", "failed", "interrupted", "skipped", "aborted", "abandoned")
+	outcomeNormalizer         = enumNormalizer("succeeded", "failed", "interrupted", "skipped", "aborted", "abandoned", "outcome_unknown")
 	modelRoleNormalizer       = enumNormalizer("primary", "compaction")
 	triggerNormalizer         = enumNormalizer("auto", "manual", "overflow")
 	errorCodeNormalizer       = enumNormalizer(providerAndRuntimeCodes...)
-	errorTypeNormalizer       = enumNormalizer("aborted", "internal_error", "permission_denied", "permission_rejected", "policy_denied", "tool_error", "unknown_tool", "invalid_tool_input")
+	errorTypeNormalizer       = enumNormalizer("aborted", "internal_error", "permission_denied", "permission_rejected", "policy_denied", "tool_error", "unknown_tool", "invalid_tool_input", "outcome_unknown")
 	interruptReasonNormalizer = enumNormalizer("user", "shutdown", "superseded", "inactivity", "server_restarted")
 	finishReasonNormalizer    = enumNormalizer("stop", "tool_calls", "tool-call", "length", "max_tokens", "content_filter", "end_turn", "stop_sequence", "pause_turn", "error")
 	causeNormalizer           = enumNormalizer("initial", "retry", "continuation", "repetition_resend", "overflow_compaction", "summary", "nudge", "shrink", "text_fallback")
