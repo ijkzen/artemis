@@ -152,6 +152,9 @@ func (a *Adapter) request(req provider.Request) map[string]any {
 	if req.Options.TopP != nil {
 		body["top_p"] = *req.Options.TopP
 	}
+	if req.Options.ToolChoice != "" {
+		body["tool_choice"] = req.Options.ToolChoice
+	}
 	if req.Options.ReasoningEffort != "" {
 		body["reasoning_effort"] = req.Options.ReasoningEffort
 	} else if req.Options.Thinking == "off" {

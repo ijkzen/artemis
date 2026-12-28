@@ -179,3 +179,15 @@ type SessionRetry struct {
 	Attempt   int                  `json:"attempt"`
 	Decision  SessionRetryDecision `json:"decision"`
 }
+
+// SessionStop is the session.stop hook event (Artemis extension for
+// deterministic delivery gates, not an OpenCode V2 hook). It runs when a
+// non-read-only turn is about to finish cleanly. A hook sets Continue to a
+// non-empty feedback message to ask the model to continue working instead of
+// finishing; the runtime bounds total stop-hook continuations.
+type SessionStop struct {
+	SessionID string   `json:"sessionID"`
+	Agent     string   `json:"agent"`
+	Model     ModelRef `json:"model"`
+	Continue  *string  `json:"continue,omitempty"`
+}

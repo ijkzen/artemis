@@ -67,6 +67,8 @@ func startFinishTurn(t *testing.T, script func(int) []provider.Event) (*finishSc
 	runtime := agent.New(store, agent.Options{
 		Provider: prov,
 		Tools:    tools,
+		// Isolate P0-2 finish handling from P1-2 post-edit verification gate.
+		Harness: agent.HarnessOptions{VerifyEditGuard: boolPtr(false)},
 		SystemPrompt: func(context.Context, agent.TurnRequest) (*agent.TurnContext, error) {
 			return &agent.TurnContext{
 				System: "test finish system", Model: "p1/model-a", AgentID: "build",
@@ -263,6 +265,8 @@ func TestTurnFinishLengthTruncatedToolCallHasNoSideEffect(t *testing.T) {
 	runtime := agent.New(store, agent.Options{
 		Provider: prov,
 		Tools:    tools,
+		// Isolate P0-2 finish handling from P1-2 post-edit verification gate.
+		Harness: agent.HarnessOptions{VerifyEditGuard: boolPtr(false)},
 		SystemPrompt: func(context.Context, agent.TurnRequest) (*agent.TurnContext, error) {
 			return &agent.TurnContext{
 				System: "sys", Model: "p1/model-a", AgentID: "build",

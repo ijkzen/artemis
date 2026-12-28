@@ -136,6 +136,9 @@ func (a *Adapter) request(req provider.Request) map[string]any {
 	} else if req.Options.Thinking == "adaptive" {
 		body["thinking"] = map[string]any{"type": "adaptive", "display": "summarized"}
 	}
+	if req.Options.ToolChoice != "" {
+		body["tool_choice"] = map[string]any{"type": req.Options.ToolChoice}
+	}
 	if req.Options.ReasoningEffort != "" {
 		body["output_config"] = map[string]any{"effort": req.Options.ReasoningEffort}
 	}

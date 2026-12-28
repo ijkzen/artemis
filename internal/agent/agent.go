@@ -43,6 +43,46 @@ const (
 	stopDescendantTimeout = 5 * time.Second
 )
 
+// StopHookCommand is one deterministic external command run before a turn
+// finishes when Stop Hooks are configured. Non-zero exit feeds its bounded
+// output tail back to the model.
+type StopHookCommand struct {
+	Command   []string
+	TimeoutMs int64
+}
+
+// HarnessOptions configures optional agent-loop harness mechanisms (P1).
+// Pointer booleans that default true are disabled only when explicitly set
+// to false; aggressive mechanisms default off and opt in explicitly.
+type HarnessOptions struct {
+	// RepeatGuard (default true) warns on consecutive identical tool calls
+	// (threshold 3) and same call + same result repeats in 10 batches (>=2).
+	RepeatGuard *bool
+	// NoActionGuard (default true) nudges after 4 consecutive steps with no
+	// file mutation and no non-read shell command (max 2 per turn, mutating
+	// profiles only).
+	NoActionGuard *bool
+	// AnomalyWarningBudget caps injected anomaly reminders per turn (<=0 uses 3).
+	AnomalyWarningBudget int
+	// StreamLoopGuard (default false) aborts and resends degenerate repetitive
+	// streams or >=5 duplicate tool calls in one response (up to 2 resends).
+	StreamLoopGuard bool
+	// MaxSteps (default 0 = unlimited) caps steps per turn; the final step
+	// keeps tools in the schema list, sets tool_choice="none", and ends with
+	// an explicit step_limit outcome.
+	MaxSteps int
+	// VerifyEditGuard (default true) reminds a model once before finishing
+	// after editing files when no shell command ran since the last edit.
+	VerifyEditGuard *bool
+	// MaxVerifyNudges bounds verify reminders per execution (<=0 uses 1).
+	MaxVerifyNudges int
+	// StopHooks are deterministic external commands (default none). Wired from
+	// global config only; never enabled by default in benchmark/headless runs.
+	StopHooks []StopHookCommand
+	// MaxStopHookContinuations bounds stop-hook continuations per turn (<=0 uses 3).
+	MaxStopHookContinuations int
+}
+
 // Options configures a runtime.
 type Options struct {
 	// Provider opens model streams. Nil uses provider.Unavailable, so a
@@ -104,6 +144,10 @@ type Options struct {
 	// MaxSubagentFanOut bounds active child sessions per parent. Zero uses
 	// DefaultMaxSubagentFanOut.
 	MaxSubagentFanOut int
+	// Harness configures optional P1 loop guardrails and delivery gates.
+	// Zero value enables the gentle default-on guards and leaves aggressive
+	// guards / external stop commands disabled.
+	Harness HarnessOptions
 	// ContextWindow is an optional fallback context window in tokens. Zero
 	// leaves an unknown model window unknown (never auto-compacted).
 	ContextWindow int64
@@ -388,6 +432,14 @@ type activeExecution struct {
 	// stepOpen marks that the current step's step.started is durable and its
 	// step.ended has not been written yet. Only the execution goroutine touches it.
 	stepOpen bool
+	// maxStepsFinal marks the final allowed step of a MaxSteps-bounded turn.
+	// Only the execution goroutine reads/writes it.
+	maxStepsFinal bool
+	// editedUnverified tracks whether a successful edit/write/patch has not
+	// yet been followed by any shell command in this execution.
+	editedUnverified bool
+	// verifyNudges counts post-edit verification reminders in this execution.
+	verifyNudges int
 	// stepStart is the snapshot captured before the current step's model
 	// request, or nil when the session directory has no snapshots.
 	stepStart *snapshot.Artifact

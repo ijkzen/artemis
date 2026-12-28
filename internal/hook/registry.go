@@ -22,6 +22,7 @@ const (
 	HookWSSend        = "experimental.ws.send"
 	HookWSReceive     = "experimental.ws.receive"
 	HookRetry         = "retry"
+	HookStop          = "stop"
 	HookEvaluate      = "evaluate"
 	HookCreateBefore  = "create.before"
 	HookExecuteBefore = "execute.before"
@@ -244,6 +245,11 @@ func (r *Registry) OnSessionRetry(callback func(*SessionRetry), options ...Model
 	return registerEvent(r, hookKey{DomainSession, HookRetry}, callback, options)
 }
 
+// OnSessionStop registers a session.stop hook (Artemis delivery-gate extension).
+func (r *Registry) OnSessionStop(callback func(*SessionStop), options ...ModelHookOption) *Registration {
+	return registerEvent(r, hookKey{DomainSession, HookStop}, callback, options)
+}
+
 // Permission hooks.
 
 // OnPermissionEvaluate registers a permission.evaluate hook.
@@ -381,6 +387,14 @@ func (r *Registry) TriggerSessionRetry(event *SessionRetry) *SessionRetry {
 		return event
 	}
 	return runEvent(r, hookKey{DomainSession, HookRetry}, event, event.Model.ProviderID)
+}
+
+// TriggerSessionStop runs session.stop hooks (Artemis extension).
+func (r *Registry) TriggerSessionStop(event *SessionStop) *SessionStop {
+	if event == nil {
+		return event
+	}
+	return runEvent(r, hookKey{DomainSession, HookStop}, event, event.Model.ProviderID)
 }
 
 // TriggerPermissionEvaluate runs permission.evaluate hooks.

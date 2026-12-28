@@ -560,6 +560,7 @@ func (r *Runtime) runTurn(ctx context.Context, sessionID, workspaceID string, ex
 	turn TurnRequest, firstContext *TurnContext) error {
 	lengthContinuations := 0
 	emptyContinuations := 0
+	guard := newTurnHarnessGuard(r.opts.Harness)
 	for {
 		applied, moveErr := r.applyPendingMove(ctx, sessionID)
 		if moveErr != nil {
@@ -595,6 +596,7 @@ func (r *Runtime) runTurn(ctx context.Context, sessionID, workspaceID string, ex
 		execution.automationTurn = turn.SourceType == state.InboxSourceAutomation
 		execution.automationID = automationIDFromSource(turn.SourceType, turn.SourceID)
 
+		execution.maxStepsFinal = r.opts.Harness.MaxSteps > 0 && execution.step+1 >= int64(r.opts.Harness.MaxSteps)
 		step, err := r.runStep(ctx, sessionID, workspaceID, turn, execution)
 		// runStep joins every tool it started before returning, so the end
 		// snapshot and step.ended wrap the whole step's tool side effects. Move
@@ -610,10 +612,22 @@ func (r *Runtime) runTurn(ctx context.Context, sessionID, workspaceID string, ex
 		if err != nil {
 			return err
 		}
+		guardReminder := guard.observeStep(execution, step.outcomes)
+		if execution.maxStepsFinal {
+			// Final step of a MaxSteps-bounded turn: never pretend normal task
+			// success, and never continue another step past the cap.
+			return &turnFailure{code: "step_limit", message: fmt.Sprintf(
+				"maximum agent steps reached (%d); tools disabled for final summary", r.opts.Harness.MaxSteps)}
+		}
 		// A step with tool calls runs another step now that every call is
 		// terminal. An ordinary failed call is fed back as its tool result;
 		// a control decline returns errInterrupted above and never loops.
 		if len(step.calls) > 0 {
+			if guardReminder != "" {
+				if err := r.persistTurnNudge(ctx, sessionID, guardReminder, "Model anomaly and progress reminder"); err != nil {
+					return &turnFailure{code: "internal_error", message: "cannot persist guardrail reminder"}
+				}
+			}
 			continue
 		}
 
@@ -642,8 +656,84 @@ func (r *Runtime) runTurn(ctx context.Context, sessionID, workspaceID string, ex
 			}
 			continue
 		}
+		// Clean, non-empty, unfiltered completion. Apply delivery gates before
+		// accepting finish (P1-2): post-edit verification reminder (at most
+		// MaxVerifyNudges per execution) and optional Stop Hooks.
+		if optBool(r.opts.Harness.VerifyEditGuard, true) && execution.editedUnverified &&
+			execution.verifyNudges < maxVerifyNudges(r.opts.Harness) && canProfileVerifyShell(execution) {
+			execution.verifyNudges++
+			execution.editedUnverified = false
+			if err := r.persistTurnNudge(ctx, sessionID, verifyAfterEditPrompt, "Post-edit verification reminder"); err != nil {
+				return &turnFailure{code: "internal_error", message: "cannot persist verification reminder"}
+			}
+			continue
+		}
+		if guard.stopHookContinuations < maxStopHookContinuations(r.opts.Harness) && r.hasAnyStopHooks(execution) {
+			feedback, cont := r.runStopHooksOnce(ctx, sessionID, workspaceID, execution)
+			if ctx.Err() != nil {
+				return errInterrupted
+			}
+			if cont {
+				if feedback == "" {
+					feedback = continuationPrompt
+				}
+				guard.stopHookContinuations++
+				if err := r.persistTurnNudge(ctx, sessionID, feedback, "Stop hook continuation"); err != nil {
+					return &turnFailure{code: "internal_error", message: "cannot persist stop-hook feedback"}
+				}
+				continue
+			}
+		}
 		return nil
 	}
+}
+
+// hasAnyStopHooks reports whether an in-process session.stop hook or external
+// command Stop Hooks are configured for this execution.
+func (r *Runtime) hasAnyStopHooks(execution *activeExecution) bool {
+	if len(r.opts.Harness.StopHooks) > 0 {
+		return true
+	}
+	if r.opts.Hooks == nil {
+		return false
+	}
+	model := execution.model
+	if model == "" {
+		model = r.opts.Model
+	}
+	ref := modelRef(model)
+	return r.opts.Hooks.Has(hook.DomainSession, hook.HookStop, ref.ProviderID)
+}
+
+// runStopHooksOnce triggers in-process session.stop hooks and, when they do
+// not request continuation, configured external command Stop Hooks. Returns
+// (feedback, shouldContinue).
+func (r *Runtime) runStopHooksOnce(ctx context.Context, sessionID, workspaceID string, execution *activeExecution) (string, bool) {
+	if r.opts.Hooks != nil {
+		model := execution.model
+		if model == "" {
+			model = r.opts.Model
+		}
+		ref := modelRef(model)
+		if r.opts.Hooks.Has(hook.DomainSession, hook.HookStop, ref.ProviderID) {
+			event := &hook.SessionStop{
+				SessionID: sessionID,
+				Agent:     executionAgentID(execution),
+				Model:     ref,
+			}
+			r.opts.Hooks.TriggerSessionStop(event)
+			if event.Continue != nil && strings.TrimSpace(*event.Continue) != "" {
+				return strings.TrimSpace(*event.Continue), true
+			}
+		}
+	}
+	if len(r.opts.Harness.StopHooks) > 0 {
+		feedback, failed := r.runExternalStopHooks(ctx, sessionID, workspaceID, execution, r.opts.Harness.StopHooks)
+		if failed {
+			return feedback, true
+		}
+	}
+	return "", false
 }
 
 // persistTurnNudge writes a runtime continuation reminder as a durable user
@@ -667,6 +757,7 @@ type stepResult struct {
 	calls        []provider.ToolCall
 	text         string
 	finishReason string
+	outcomes     []toolCallOutcome
 }
 
 // maxHookDelayMs is the largest millisecond delay representable as a positive
@@ -741,7 +832,9 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, tu
 	finishReason := ""
 	reminder := r.todoReminder(ctx, sessionID)
 	attempts := 0
+	repetitionResends := 0
 	overflowCompacted := false
+	var stepOutcomes []toolCallOutcome
 	for {
 		attempt := request
 		if reminder != "" {
@@ -773,6 +866,13 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, tu
 		}
 		r.applySessionContextHook(sessionID, execution, &outgoing)
 		r.applyModelRequestHook(sessionID, executionAgentID(execution), hook.RequestKindPrimary, &outgoing)
+		if execution.maxStepsFinal {
+			// Keep Tools byte-identical for cache prefix; only forbid calls and
+			// append OpenCode's closing prompt (P1-1 #5).
+			outgoing.Options.ToolChoice = "none"
+			outgoing.Messages = append(append([]provider.Message(nil), outgoing.Messages...),
+				provider.Message{Role: provider.RoleAssistant, Text: maxStepsPrompt})
+		}
 		attemptTools := newStepTools(ctx, r, sessionID, workspaceID, execution)
 		err = func() error {
 			// Deferred stop cancels nothing that already finished on the
@@ -796,6 +896,7 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, tu
 		}()
 		if err == nil && !attemptTools.controlInterrupt() {
 			usage = r.normalizeUsage(ctx, workspaceID, execution.model, rawUsage)
+			stepOutcomes = attemptTools.outcomes()
 			break
 		}
 		if attemptTools.controlInterrupt() {
@@ -859,6 +960,11 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, tu
 		// (P1-5). Once retries are exhausted it still closes as inactivity.
 		canRetry := attempts < r.opts.MaxRetries
 		proposedRetry := (kind == retry || kind == failureInactivity) && canRetry && attemptTools.len() == 0 && len(calls) == 0
+		if code == provider.CodeRepetitionLoop {
+			// Degenerate stream resends have their own tight budget (2), separate
+			// from transport retries (ZCode repetitionLoopMaxResends).
+			proposedRetry = proposedRetry && repetitionResends < maxRepetitionResends
+		}
 		delay := r.retryDelay(attempts+1, err)
 		decisionRetry := proposedRetry
 		hookApplies := canRetry && attemptTools.len() == 0 && len(calls) == 0 && kind != failureInterrupted &&
@@ -895,6 +1001,26 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, tu
 			if !sleep(ctx, delay) {
 				r.closeOpenMessage(ctx, sessionID, messageID, text.String(), r.normalizeUsage(ctx, workspaceID, execution.model, rawUsage), &reasoning)
 				return nil, errInterrupted
+			}
+			if code == provider.CodeRepetitionLoop {
+				// Discard degenerate partial output from context and reissue the
+				// same request from the prior anchor (ZCode streaming-recovery).
+				repetitionResends++
+				emptyTrace := reasoningTrace{}
+				r.closeOpenMessage(ctx, sessionID, messageID, "", nil, &emptyTrace)
+				messageID = protocol.NewID(protocol.PrefixMessage)
+				if _, err := r.appendEvents(ctx, sessionID,
+					eventInput(protocol.EventMessageStarted, &protocol.MessageStartedData{MessageID: messageID, Step: step}),
+				); err != nil {
+					return nil, &turnFailure{code: "internal_error", message: "cannot record the message"}
+				}
+				r.setStreaming(sessionID, messageID, "")
+				text.Reset()
+				rawUsage = nil
+				usage = nil
+				reasoning = reasoningTrace{}
+				finishReason = ""
+				continue
 			}
 			// Before any output the same message is retried. After partial
 			// output — text or reasoning — the message is completed and a new
@@ -948,7 +1074,7 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, tu
 	if err := r.completeMessage(ctx, sessionID, messageID, text.String(), usage, &reasoning); err != nil {
 		return nil, &turnFailure{code: "internal_error", message: "cannot record the message"}
 	}
-	return &stepResult{calls: calls, text: text.String(), finishReason: finishReason}, nil
+	return &stepResult{calls: calls, text: text.String(), finishReason: finishReason, outcomes: stepOutcomes}, nil
 }
 
 const maxRetryAfterHonored = 15 * time.Minute
@@ -1147,6 +1273,10 @@ func (r *Runtime) closeOpenMessage(ctx context.Context, sessionID, messageID, te
 // runStep retries (bounded by MaxRetries) before closing as inactivity.
 func (r *Runtime) readStream(ctx context.Context, sessionID, workspaceID, messageID string, stream provider.Stream, text *strings.Builder, usage **provider.Usage, calls *[]provider.ToolCall, reasoning *reasoningTrace, finishReason *string, tools *stepTools) error {
 	defer func() { _ = stream.Close() }()
+	var det *streamLoopDetector
+	if r.opts.Harness.StreamLoopGuard {
+		det = newStreamLoopDetector()
+	}
 	for {
 		readCtx, cancel := context.WithTimeout(ctx, r.opts.InactivityTimeout)
 		event, err := stream.Next(readCtx)
@@ -1175,10 +1305,16 @@ func (r *Runtime) readStream(ctx context.Context, sessionID, workspaceID, messag
 			if event.Text == "" {
 				continue
 			}
+			if det.observeDelta("text", event.Text) {
+				return &provider.Error{Code: provider.CodeRepetitionLoop, Message: "Model output degenerated into a repetition loop in text; discarding partial stream.", Retryable: true}
+			}
 			text.WriteString(event.Text)
 			r.appendStreamingText(sessionID, messageID, event.Text)
 			r.publishDelta(sessionID, workspaceID, messageID, event.Text)
 		case *provider.ReasoningDelta:
+			if det.observeDelta("reasoning", event.Text) {
+				return &provider.Error{Code: provider.CodeRepetitionLoop, Message: "Model output degenerated into a repetition loop in reasoning; discarding partial stream.", Retryable: true}
+			}
 			reasoning.append(event, time.Now())
 			if event.Text != "" {
 				r.appendStreamingReasoning(sessionID, messageID, event.Text)
@@ -1188,8 +1324,21 @@ func (r *Runtime) readStream(ctx context.Context, sessionID, workspaceID, messag
 			copied := *event
 			*usage = &copied
 		case *provider.ToolCalls:
-			if len(event.Calls) == 0 {
+			if len(event.Calls) == 0 || tools.disableAll {
+				// tools.disableAll (maxSteps final step): never execute tools.
 				continue
+			}
+			if det != nil {
+				looped := false
+				for _, call := range event.Calls {
+					if det.observeToolCall(call.Name, canonicalToolInput(call.Input)) {
+						looped = true
+						break
+					}
+				}
+				if looped {
+					return &provider.Error{Code: provider.CodeRepetitionLoop, Message: "Model emitted repeated identical tool calls in one response; discarding batch.", Retryable: true}
+				}
 			}
 			if err := tools.start(messageID, event.Calls); err != nil {
 				return err

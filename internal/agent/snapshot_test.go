@@ -162,6 +162,7 @@ func TestStepsRecordStartAndEndSnapshotsWithoutTouchingTheUserRepository(t *test
 	)
 	runtime := startRuntime(t, store, model, func(opts *agent.Options) {
 		opts.Snapshots = newSnapshotManager(t)
+		opts.Harness.VerifyEditGuard = boolPtr(false)
 	})
 	promptSession(t, store, runtime, session, "create a file")
 	execution := waitTerminalExecution(t, store, session.ID)
@@ -291,6 +292,7 @@ func TestLegacyStagedRevertDoesNotBlockExecutionMoveOrCompaction(t *testing.T) {
 	runtime := startRuntime(t, store, model, func(opts *agent.Options) {
 		opts.Snapshots = newSnapshotManager(t)
 		opts.CompactionKeepTokens = 5
+		opts.Harness.VerifyEditGuard = boolPtr(false)
 	})
 
 	promptSession(t, store, runtime, session, "write after.txt")

@@ -166,6 +166,9 @@ type RequestOptions struct {
 	// reject it at selection time.
 	Thinking             string
 	ThinkingBudgetTokens int64
+	// ToolChoice, when non-empty (e.g. "none"), overrides tool selection for
+	// this request without removing Tools from the payload (maxSteps).
+	ToolChoice string
 	// Headers overlay the provider's configured headers. Auth still wins.
 	Headers map[string]string
 	// Body overlays the provider's configured request body on the ordinary
@@ -290,6 +293,7 @@ const (
 	CodeQuota            = "quota_exceeded"
 	CodeUnsupported      = "unsupported"
 	CodeIncompleteStream = "incomplete_stream"
+	CodeRepetitionLoop   = "model_repetition_loop"
 )
 
 // Error is a typed provider failure. Retryable reports whether the same
