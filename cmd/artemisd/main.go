@@ -25,12 +25,15 @@ func main() {
 	os.Exit(run(os.Args[1:]))
 }
 
-// run dispatches the maintenance commands and otherwise serves. `db`,
-// `import`, and `relay init` are the subcommands; the bare invocation keeps
-// its historical meaning.
+// run dispatches the maintenance and headless run commands and otherwise
+// serves. `db`, `import`, `relay init`, `update`, and `run` are the
+// subcommands; the bare invocation keeps its historical meaning.
 func run(args []string) int {
 	if len(args) > 0 && args[0] == "db" {
 		return runDB(args[1:])
+	}
+	if len(args) > 0 && args[0] == "run" {
+		return runHeadless(args[1:])
 	}
 	if len(args) > 0 && args[0] == "import" {
 		return runImport(args[1:])

@@ -12,6 +12,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"sort"
 	"strings"
@@ -328,7 +329,10 @@ func (r *Registry) adapter(revision string, configured config.Provider, protocol
 	var err error
 	switch protocol {
 	case provider.ProtocolOpenAIChat:
-		adapter, err = openaichat.New(openaichat.Config{Wire: wireConfig})
+		adapter, err = openaichat.New(openaichat.Config{
+			Wire:           wireConfig,
+			ReasoningField: chatReasoningField(configured),
+		})
 	case provider.ProtocolOpenAIResponses:
 		adapter, err = openairesponses.New(openairesponses.Config{Wire: wireConfig})
 	case provider.ProtocolAnthropicMessages:
@@ -360,7 +364,35 @@ func cacheKey(revision, providerID string, auth authResult, configured config.Pr
 	digest.Write([]byte(configured.BaseURL))
 	digest.Write([]byte{0})
 	digest.Write([]byte(protocol))
+	digest.Write([]byte{0})
+	digest.Write([]byte(chatReasoningField(configured)))
 	return hex.EncodeToString(digest.Sum(nil))
+}
+
+// chatReasoningField resolves the openai-chat reasoning replay field. An
+// explicit provider reasoningField (including "") always wins; otherwise
+// compatible OpenAI-style servers default to reasoning_content while official
+// OpenAI and Azure OpenAI Chat endpoints default to no replay.
+func chatReasoningField(configured config.Provider) string {
+	if configured.ReasoningField != nil {
+		return *configured.ReasoningField
+	}
+	if officialChatEndpoint(configured.BaseURL) || (configured.BaseURL == "" && configured.ID == "openai") {
+		return ""
+	}
+	return "reasoning_content"
+}
+
+func officialChatEndpoint(baseURL string) bool {
+	if baseURL == "" {
+		return false
+	}
+	u, err := url.Parse(baseURL)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return host == "api.openai.com" || strings.HasSuffix(host, ".openai.azure.com")
 }
 
 // splitReference splits provider/model#variant. The model may contain "/".

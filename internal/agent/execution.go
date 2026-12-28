@@ -31,6 +31,18 @@ var (
 // a retry after partial output.
 const continuationPrompt = "The previous response was interrupted. Continue it from where it stopped."
 
+// Output-token-limit and empty-completion recovery bounds per turn. They are
+// deliberately small and per-turn totals so a misbehaving model can never loop
+// unboundedly on continuation nudges.
+const (
+	maxOutputLengthContinuations = 3
+	maxEmptyTurnContinuations    = 2
+)
+
+const outputLimitContinuationPrompt = "Output token limit hit. Resume directly — no apology, no recap of what you were doing. Pick up where the cut happened and break remaining work into smaller pieces; keep tool arguments compact."
+
+const emptyCompletionNudgePrompt = "Your previous response contained no answer text and made no tool calls. Do not return thinking only: either call a tool to make progress on the task, or write your final answer concisely now."
+
 // maxFailureDetail bounds the provider text stored in an execution.failed
 // event. Provider errors are sanitized by the adapters; the runtime enforces
 // the size and single-line shape so a durable event cannot carry a wall of
@@ -531,7 +543,8 @@ func (r *Runtime) appendEvents(ctx context.Context, sessionID string, inputs ...
 }
 
 // runTurn handles the model loop for one admitted item. It runs steps until
-// the model emits no tool calls.
+// a clean final answer arrives, recovering bounded output-length cuts and
+// empty completions via durable continuation notices before failing explicitly.
 //
 // Every step re-resolves its context from turn (reusing firstContext for the
 // turn's first step, which execute already resolved and recorded on
@@ -544,6 +557,8 @@ func (r *Runtime) appendEvents(ctx context.Context, sessionID string, inputs ...
 // step, and a compaction that lands mid-turn applies to every later step.
 func (r *Runtime) runTurn(ctx context.Context, sessionID, workspaceID string, execution *activeExecution,
 	turn TurnRequest, firstContext *TurnContext) error {
+	lengthContinuations := 0
+	emptyContinuations := 0
 	for {
 		applied, moveErr := r.applyPendingMove(ctx, sessionID)
 		if moveErr != nil {
@@ -597,16 +612,60 @@ func (r *Runtime) runTurn(ctx context.Context, sessionID, workspaceID string, ex
 		// A step with tool calls runs another step now that every call is
 		// terminal. An ordinary failed call is fed back as its tool result;
 		// a control decline returns errInterrupted above and never loops.
-		if len(step.calls) == 0 {
-			return nil
+		if len(step.calls) > 0 {
+			continue
 		}
+
+		// No tool calls: never silently mark a truncated, filtered, or empty
+		// completion as a clean finished answer.
+		switch step.finishReason {
+		case "content_filter":
+			return &turnFailure{code: "content_filtered", message: "provider filtered the model output before completion"}
+		case "length", "max_tokens":
+			if lengthContinuations >= maxOutputLengthContinuations {
+				return &turnFailure{code: "output_token_limit", message: "model reached the output token limit repeatedly without finishing"}
+			}
+			lengthContinuations++
+			if err := r.persistTurnNudge(ctx, sessionID, outputLimitContinuationPrompt, "Output token limit continuation"); err != nil {
+				return &turnFailure{code: "internal_error", message: "cannot persist output-limit continuation prompt"}
+			}
+			continue
+		}
+		if strings.TrimSpace(step.text) == "" {
+			if emptyContinuations >= maxEmptyTurnContinuations {
+				return &turnFailure{code: "empty_completion", message: "model returned no answer text and no tool calls repeatedly"}
+			}
+			emptyContinuations++
+			if err := r.persistTurnNudge(ctx, sessionID, emptyCompletionNudgePrompt, "Empty response nudge"); err != nil {
+				return &turnFailure{code: "internal_error", message: "cannot persist empty-response nudge"}
+			}
+			continue
+		}
+		return nil
 	}
 }
 
+// persistTurnNudge writes a runtime continuation reminder as a durable user
+// message with the synthetic notice marker. Because it is a durable event, the
+// next providerRequest rebuild and any restart recovery both retain it and
+// keep assistant/tool/user alternation well formed.
+func (r *Runtime) persistTurnNudge(ctx context.Context, sessionID, text, description string) error {
+	_, err := r.appendEvents(ctx, sessionID, eventInput(protocol.EventMessageCreated, &protocol.MessageCreatedData{
+		MessageID:   protocol.NewID(protocol.PrefixMessage),
+		Role:        protocol.MessageRoleUser,
+		Text:        text,
+		Notice:      protocol.MessageNoticeSynthetic,
+		Description: description,
+	}))
+	return err
+}
+
 // stepResult is one completed step: the tool calls the model emitted and has
-// already executed to a terminal fact.
+// already executed to a terminal fact, plus the assistant text and finish reason.
 type stepResult struct {
-	calls []provider.ToolCall
+	calls        []provider.ToolCall
+	text         string
+	finishReason string
 }
 
 // maxHookDelayMs is the largest millisecond delay representable as a positive
@@ -678,6 +737,7 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, tu
 	var rawUsage *provider.Usage
 	var calls []provider.ToolCall
 	var reasoning reasoningTrace
+	finishReason := ""
 	reminder := r.todoReminder(ctx, sessionID)
 	attempts := 0
 	overflowCompacted := false
@@ -723,7 +783,7 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, tu
 			defer attemptTools.stop()
 			stream, streamErr := r.providerStream(attemptTools.ctx, sessionID, executionAgentID(execution), hook.RequestKindPrimary, outgoing)
 			if streamErr == nil {
-				streamErr = r.readStream(attemptTools.ctx, sessionID, workspaceID, messageID, stream, &text, &rawUsage, &calls, &reasoning, attemptTools)
+				streamErr = r.readStream(attemptTools.ctx, sessionID, workspaceID, messageID, stream, &text, &rawUsage, &calls, &reasoning, &finishReason, attemptTools)
 			}
 			if streamErr != nil {
 				return streamErr
@@ -856,6 +916,7 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, tu
 				rawUsage = nil
 				usage = nil
 				reasoning = reasoningTrace{}
+				finishReason = ""
 			}
 			continue
 		}
@@ -875,7 +936,7 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, tu
 	if err := r.completeMessage(ctx, sessionID, messageID, text.String(), usage, &reasoning); err != nil {
 		return nil, &turnFailure{code: "internal_error", message: "cannot record the message"}
 	}
-	return &stepResult{calls: calls}, nil
+	return &stepResult{calls: calls, text: text.String(), finishReason: finishReason}, nil
 }
 
 // retryDelay is the wait before attempt: the configured jittered backoff,
@@ -1048,7 +1109,7 @@ func (r *Runtime) closeOpenMessage(ctx context.Context, sessionID, messageID, te
 // to tools as each ToolCalls event arrives rather than at Finish. A read that
 // produces nothing for the inactivity timeout ends the execution, not the
 // step: a stalled provider is never silently retried.
-func (r *Runtime) readStream(ctx context.Context, sessionID, workspaceID, messageID string, stream provider.Stream, text *strings.Builder, usage **provider.Usage, calls *[]provider.ToolCall, reasoning *reasoningTrace, tools *stepTools) error {
+func (r *Runtime) readStream(ctx context.Context, sessionID, workspaceID, messageID string, stream provider.Stream, text *strings.Builder, usage **provider.Usage, calls *[]provider.ToolCall, reasoning *reasoningTrace, finishReason *string, tools *stepTools) error {
 	defer func() { _ = stream.Close() }()
 	for {
 		readCtx, cancel := context.WithTimeout(ctx, r.opts.InactivityTimeout)
@@ -1099,6 +1160,7 @@ func (r *Runtime) readStream(ctx context.Context, sessionID, workspaceID, messag
 			}
 			*calls = append(*calls, event.Calls...)
 		case *provider.Finish:
+			*finishReason = strings.ToLower(strings.TrimSpace(event.Reason))
 			return nil
 		}
 	}

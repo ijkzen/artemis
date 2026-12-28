@@ -1,0 +1,281 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+)
+
+// All tests in this file run sequentially (no t.Parallel) and call runHeadless
+// synchronously because captureStdout redirects the process-wide os.Stdout.
+
+// Invariant: artemisd run executes a real tool call in --workdir, applies the
+// requested provider/model#variant settings on the upstream wire request, and
+// reports outcome succeeded with exit code 0 without human approval.
+func TestHeadlessRunWritesWorkspaceFileAndAppliesVariant(t *testing.T) {
+	var mu sync.Mutex
+	var bodies []map[string]any
+	calls := 0
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/chat/completions" {
+			http.Error(w, "unexpected path "+r.URL.Path, http.StatusNotFound)
+			return
+		}
+		raw, _ := io.ReadAll(r.Body)
+		var body map[string]any
+		if err := json.Unmarshal(raw, &body); err != nil {
+			http.Error(w, "bad json", http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		bodies = append(bodies, body)
+		callIndex := calls
+		calls++
+		mu.Unlock()
+
+		if callIndex == 0 {
+			writeSSEChunks(t, w, []map[string]any{
+				{"id": "c1", "object": "chat.completion.chunk", "created": 1, "model": "wire-model", "choices": []any{
+					map[string]any{"index": 0, "delta": map[string]any{"tool_calls": []any{
+						map[string]any{"index": 0, "id": "call_w", "type": "function", "function": map[string]any{
+							"name": "write", "arguments": `{"path":"result.txt","content":"benchmark payload"}`,
+						}},
+					}}, "finish_reason": nil},
+				}},
+				{"id": "c1", "object": "chat.completion.chunk", "created": 1, "model": "wire-model", "choices": []any{
+					map[string]any{"index": 0, "delta": map[string]any{}, "finish_reason": "tool_calls"},
+				}, "usage": map[string]any{"prompt_tokens": 30, "completion_tokens": 12, "total_tokens": 42}},
+			})
+			return
+		}
+		writeSSEChunks(t, w, textChunks("Created result.txt"))
+	}))
+	defer srv.Close()
+
+	workdir := t.TempDir()
+	stateDir := t.TempDir()
+	cfgPath := writeHeadlessConfig(t, srv.URL+"/v1")
+
+	code, out := captureStdout(t, func() int {
+		return runHeadless([]string{
+			"--workdir", workdir,
+			"--state-dir", stateDir,
+			"--config", cfgPath,
+			"--model", "localtest/wire-model#max",
+			"--prompt", "Write the payload file.",
+			"--json",
+		})
+	})
+
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0; stdout=%s", code, out)
+	}
+	var report headlessReport
+	if err := json.Unmarshal([]byte(out), &report); err != nil {
+		t.Fatalf("decode JSON report: %v; raw=%s", err, out)
+	}
+	if report.Outcome != "succeeded" {
+		t.Fatalf("outcome = %q (code=%s detail=%s err=%s), want succeeded", report.Outcome, report.Code, report.Detail, report.Error)
+	}
+	if !strings.Contains(report.Text, "Created result.txt") {
+		t.Errorf("report text = %q, want final assistant text", report.Text)
+	}
+
+	data, err := os.ReadFile(filepath.Join(workdir, "result.txt"))
+	if err != nil {
+		t.Fatalf("read tool output file: %v", err)
+	}
+	if string(data) != "benchmark payload" {
+		t.Errorf("result.txt = %q, want %q", string(data), "benchmark payload")
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(bodies) < 2 {
+		t.Fatalf("upstream requests = %d, want at least 2 (tool call roundtrip)", len(bodies))
+	}
+	for i, body := range bodies {
+		if body["model"] != "wire-model" {
+			t.Errorf("request %d model = %v, want wire-model", i, body["model"])
+		}
+		if body["reasoning_effort"] != "max" {
+			t.Errorf("request %d reasoning_effort = %v, want max from #max variant", i, body["reasoning_effort"])
+		}
+	}
+}
+
+// Invariant: a question tool call during `artemisd run` can neither block
+// forever on a dialog nor interrupt the turn as a user decline.
+func TestHeadlessRunQuestionCallCannotBlockOrInterruptTurn(t *testing.T) {
+	calls := 0
+	var mu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		idx := calls
+		calls++
+		mu.Unlock()
+		if idx == 0 {
+			writeSSEChunks(t, w, []map[string]any{
+				{"id": "c1", "object": "chat.completion.chunk", "created": 1, "model": "wire-model", "choices": []any{
+					map[string]any{"index": 0, "delta": map[string]any{"tool_calls": []any{
+						map[string]any{"index": 0, "id": "call_q", "type": "function", "function": map[string]any{
+							"name":      "question",
+							"arguments": `{"questions":[{"header":"Choice","question":"Which?","options":[{"label":"A"},{"label":"B"}]}]}`,
+						}},
+					}}, "finish_reason": nil},
+				}},
+				{"id": "c1", "object": "chat.completion.chunk", "created": 1, "model": "wire-model", "choices": []any{
+					map[string]any{"index": 0, "delta": map[string]any{}, "finish_reason": "tool_calls"},
+				}},
+			})
+			return
+		}
+		writeSSEChunks(t, w, textChunks("Proceeded without human input"))
+	}))
+	defer srv.Close()
+
+	workdir := t.TempDir()
+	stateDir := t.TempDir()
+	cfgPath := writeHeadlessConfig(t, srv.URL+"/v1")
+
+	code, out := captureStdout(t, func() int {
+		return runHeadless([]string{
+			"--workdir", workdir,
+			"--state-dir", stateDir,
+			"--config", cfgPath,
+			"--model", "localtest/wire-model#max",
+			"--prompt", "Ask a question if needed, then finish.",
+			"--json",
+		})
+	})
+
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0; out=%s", code, out)
+	}
+	var report headlessReport
+	if err := json.Unmarshal([]byte(out), &report); err != nil {
+		t.Fatalf("decode report: %v", err)
+	}
+	if report.Outcome != "succeeded" {
+		t.Fatalf("outcome = %q (code=%s detail=%s), want succeeded", report.Outcome, report.Code, report.Detail)
+	}
+}
+
+// Invariant: when the provider rejects the request and the turn ends failed,
+// artemisd run exits 1 and still emits the structured outcome for logs.
+func TestHeadlessRunFailedModelTurnReturnsExitOne(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, `{"error":{"message":"model rejected","type":"invalid_request_error","code":"model_not_found"}}`)
+	}))
+	defer srv.Close()
+
+	workdir := t.TempDir()
+	stateDir := t.TempDir()
+	cfgPath := writeHeadlessConfig(t, srv.URL+"/v1")
+
+	code, out := captureStdout(t, func() int {
+		return runHeadless([]string{
+			"--workdir", workdir,
+			"--state-dir", stateDir,
+			"--config", cfgPath,
+			"--model", "localtest/wire-model#max",
+			"--prompt", "Run something.",
+			"--json",
+		})
+	})
+
+	if code != headlessExitTurnFailed {
+		t.Fatalf("exit code = %d, want %d; out=%s", code, headlessExitTurnFailed, out)
+	}
+	var report headlessReport
+	if err := json.Unmarshal([]byte(out), &report); err != nil {
+		t.Fatalf("decode report: %v; raw=%s", err, out)
+	}
+	if report.Outcome != "failed" {
+		t.Errorf("report outcome = %q, want failed (%+v)", report.Outcome, report)
+	}
+}
+
+// Invariant: invalid flag combinations are rejected with usage exit code 2
+// before any daemon or state directory is opened.
+func TestHeadlessRunFlagValidation(t *testing.T) {
+	cases := [][]string{
+		{},
+		{"--prompt", "a", "--prompt-file", "b"},
+		{"--prompt", "   "},
+		{"--prompt-file", filepath.Join(t.TempDir(), "missing.txt")},
+		{"--prompt", "ok", "--workdir", filepath.Join(t.TempDir(), "missing-dir")},
+		{"--prompt", "ok", "--log-level", "not-a-level"},
+		{"--prompt", "ok", "extra-positional"},
+	}
+	for i, args := range cases {
+		code, _ := captureStdout(t, func() int { return runHeadless(args) })
+		if code != headlessExitUsage {
+			t.Errorf("case %d (%v) exit = %d, want %d", i, args, code, headlessExitUsage)
+		}
+	}
+}
+
+func writeHeadlessConfig(t *testing.T, baseURL string) string {
+	t.Helper()
+	cfg := fmt.Sprintf(`{
+  "providers": {
+    "localtest": {
+      "protocol": "openai-chat",
+      "baseURL": %q,
+      "auth": {"type": "none"},
+      "models": {
+        "wire-model": {
+          "modelID": "wire-model",
+          "tools": true,
+          "limit": {"context": 200000, "output": 32000},
+          "variants": [{"id": "max", "settings": {"reasoningEffort": "max"}}]
+        }
+      }
+    }
+  }
+}`, baseURL)
+	path := filepath.Join(t.TempDir(), "artemis.jsonc")
+	if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func writeSSEChunks(t *testing.T, w http.ResponseWriter, chunks []map[string]any) {
+	t.Helper()
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.WriteHeader(http.StatusOK)
+	for _, chunk := range chunks {
+		raw, err := json.Marshal(chunk)
+		if err != nil {
+			t.Errorf("marshal SSE chunk: %v", err)
+			return
+		}
+		if _, err := fmt.Fprintf(w, "data: %s\n\n", raw); err != nil {
+			return
+		}
+	}
+	_, _ = io.WriteString(w, "data: [DONE]\n\n")
+}
+
+func textChunks(text string) []map[string]any {
+	return []map[string]any{
+		{"id": "c1", "object": "chat.completion.chunk", "created": 1, "model": "wire-model", "choices": []any{
+			map[string]any{"index": 0, "delta": map[string]any{"content": text}, "finish_reason": nil},
+		}},
+		{"id": "c1", "object": "chat.completion.chunk", "created": 1, "model": "wire-model", "choices": []any{
+			map[string]any{"index": 0, "delta": map[string]any{}, "finish_reason": "stop"},
+		}, "usage": map[string]any{"prompt_tokens": 20, "completion_tokens": 5, "total_tokens": 25}},
+	}
+}

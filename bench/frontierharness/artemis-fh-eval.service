@@ -1,0 +1,36 @@
+[Unit]
+Description=Artemis FrontierHarness Eval supervised Harbor job
+After=docker.service network-online.target
+Wants=docker.service
+
+[Service]
+Type=simple
+User=debian
+Group=debian
+WorkingDirectory=/home/debian/fh-eval
+# secrets.env holds UPSTREAM_API_KEY (0600, owner debian); it is consumed only by
+# the root LiteLLM proxy inside each trial container.
+EnvironmentFile=/home/debian/fh-eval/secrets.env
+Environment=PYTHONPATH=/home/debian/fh-eval/adapters
+Environment=PYTHONUNBUFFERED=1
+# BuildKit (docker compose build) reads HTTP_PROXY/HTTPS_PROXY from the buildx
+# CLIENT environment to fetch auth.docker.io tokens and image metadata; dockerd's
+# own proxy only covers `docker pull`. Without these, base image metadata fetches
+# dial Cloudflare directly from the VM and get reset by GFW.
+Environment=HTTP_PROXY=http://192.168.64.1:7897
+Environment=HTTPS_PROXY=http://192.168.64.1:7897
+Environment=NO_PROXY=localhost,127.0.0.1,gateway.ijkzen.cn
+ExecStart=/home/debian/fh-eval/venv/bin/python -B /home/debian/fh-eval/adapters/run_job.py \
+    --job-json /home/debian/fh-eval/config/full-job.json \
+    --job-dir /home/debian/fh-eval/jobs/fh-full-62x4 \
+    --harbor-bin /home/debian/fh-eval/venv/bin/harbor \
+    --pythonpath /home/debian/fh-eval/adapters
+# Outer safety net: run_job.py already loops `harbor job resume` on non-zero exit;
+# systemd also restarts the supervisor itself if it is killed.
+Restart=on-failure
+RestartSec=120
+TimeoutStopSec=180
+KillMode=mixed
+
+[Install]
+WantedBy=multi-user.target

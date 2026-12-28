@@ -247,6 +247,11 @@ type Provider struct {
 	// Provider and model compaction settings are not typed fields here: a
 	// provider compaction declaration never routes to a native /compact call.
 	Models map[string]any `json:"models,omitempty"`
+	// ReasoningField sets the JSON field used to replay prior assistant
+	// reasoning in openai-chat requests (e.g. "reasoning_content"). nil uses
+	// the default: "reasoning_content" on compatible endpoints and "" (no
+	// replay) on official OpenAI / Azure OpenAI. An explicit "" disables replay.
+	ReasoningField *string `json:"reasoningField,omitempty"`
 	// Project marks a provider contributed by project config. Such a provider
 	// may not consume global credentials, including catalog env names and the
 	// credential store; it must declare auth type none to be available.

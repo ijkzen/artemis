@@ -221,6 +221,12 @@ func (s *stream) flush() {
 			if strings.TrimSpace(input) == "" {
 				input = "{}"
 			}
+			// On an output-length cut, arguments can be truncated mid-string.
+			// Never hand invalid JSON to the runtime as an executable tool call:
+			// a dropped call with finish_reason=length lets the loop resume cleanly.
+			if s.finish == "length" && !json.Valid([]byte(input)) {
+				continue
+			}
 			calls = append(calls, provider.ToolCall{ID: state.id, Name: state.name, Input: input})
 		}
 		if len(calls) > 0 {

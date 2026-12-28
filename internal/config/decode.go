@@ -214,6 +214,14 @@ func decodeProviders(value any, ctx *diagnosticContext) map[string]Provider {
 		provider.Body = cloneMapOrNil(entry["body"])
 		provider.Proxy, _ = asString(entry["proxy"])
 		provider.Disabled = decodeDisabled(entry, joinPath("providers", id), ctx)
+		if raw, exists := entry["reasoningField"]; exists && raw != nil {
+			text, ok := asString(raw)
+			if !ok {
+				ctx.add(SeverityError, CodeInvalidType, joinPath(joinPath("providers", id), "reasoningField"), "reasoningField must be a string")
+			} else {
+				provider.ReasoningField = &text
+			}
+		}
 		if auth, ok := asMap(entry["auth"]); ok {
 			authType, _ := asString(auth["type"])
 			provider.Auth.Type = AuthType(strings.ToLower(authType))
