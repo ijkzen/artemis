@@ -1,9 +1,9 @@
 # Artemis Agent Runtime 缺陷与量化改进调研
 
 - 日期：2026-12-28
-- Artemis 基线：`75b4ab6aa6c8d39efc778b02745ca19908fcab5f`（当前 `main`）
+- Artemis 基线：`75b4ab6aa6c8d39efc778b02745ca19908fcab5f`（本次审查起点；P0-1 修复提交为 `34e54ba`）
 - 范围：`internal/agent` 的准入、turn/step 循环、取消、工具并发、compaction、崩溃恢复、后台任务，以及支撑它们的 `internal/state`、provider stream、`jobs` 和 headless 观测出口。
-- 边界：本次是只读产品源码审查 + 一个隔离的最小 bug 复现 + 现有 runtime 测试；**没有修改产品代码，没有跑多会话压力测试，也没有测得延迟/吞吐提升数字**。文中“目标”均是后续验收建议，不是已取得的收益。
+- 边界：初始审查是只读产品源码审查 + 一个隔离的最小 bug 复现 + 现有 runtime 测试；随后完成的 P0-1 产品修复和 Phase 0 故障注入夹具已纳入本文。除 P0-1 外，Phase 0 没有改变 P1/P2 产品行为；**没有跑多会话压力测试，也没有测得延迟/吞吐提升数字**。文中“目标”均是后续验收建议，不是已取得的收益。
 - 与既有报告的关系：[harness-improvement.md](harness-improvement.md) 主要解决固定模型下的任务质量、harness 和 A/B；本文聚焦常驻 Server runtime 的正确性、可用性、资源治理和性能工程，不重复已修复的 finish reason、重试、shell 截断等问题。
 
 ## 0. 结论先行
@@ -16,13 +16,13 @@ Artemis 不是“缺少现代 runtime 基础设施”：它已经具备单会话
 |---|---|---|---|
 | P0 | execute panic 丢失部分正文；保留正文后 recover 又会因 nil `reasoningTrace` 二次 panic | **已由真实 execute 测试分阶段复现并修复** | panic 时正文持久化与进程级 panic 隔离 |
 | P1 | 默认 auto 且跳过压缩的普通 step 读取两遍全量历史，实际压缩 step 读取三遍；compaction 后仍按全历史扫描 | 源码确定 | 长会话 SQL、JSON decode、分配与 GC 随历史持续增长 |
-| P1 | 工具停止是 `cancel()` 后无超时 `Wait()`；通用 Tool 没有强制 deadline | 源码确定；需故障注入定级 | 不响应 context 的工具会让 actor 和终态事件长期卡住；优雅 Shutdown 最终会超时并留下未知状态 |
-| P1 | provider 在工具已开始后断流，即使错误可重试也固定失败，不能从已提交 tool result 续跑 | 源码与现有测试确定 | 弱网下把已完成的工具工作变成整轮失败 |
+| P1 | 工具停止是 `cancel()` 后无超时 `Wait()`；通用 Tool 没有强制 deadline | 源码 + Phase 0 故障注入确定；Shutdown/资源影响需测量 | 不响应 context 的工具会让 actor 和终态事件长期卡住；优雅 Shutdown 最终会超时并留下未知状态 |
+| P1 | provider 在工具已开始后断流，即使错误可重试也固定失败，不能从已提交 tool result 续跑 | Phase 0 committed-result 故障注入已复现 | 弱网下把已完成的工具工作变成 execution 失败 |
 | P1 | `limits.executionsProvider=4` 没有生产消费者；缺 turn/agent-tree 总预算与跨会话、前台工具的统一资源包络 | 死配置源码确定；严重度需压测 | 配置承诺与实际行为脱节；多会话/子代理/工具可放大 provider、进程、内存与成本压力 |
 | P1（先导） | 没有 turn 阶段耗时分解、按 attempt 指标和 runtime 性能基准 | 源码确定 | 无法可靠回答“慢在模型、SQLite、工具、审批还是重试”，也无法证明优化收益 |
 | P2 | 单调度 goroutine 同步做多次 SQLite 查询，所有会话共享队头阻塞 | 源码确定；需压测定级 | 一个慢存储调用拖延无关会话的 wake/done/resume |
 | P2 | 所有流中工具一律并发，没有 read-only/concurrent-safe 能力和工具级并发上限 | 源码与现有测试确定 | mutation 与 shell/verification 可交错；高扇出缺乏背压 |
-| P2 | interrupt 只有 session ID，没有 expected execution/turn ID | API 与调用链确定 | 网络延迟下旧 Stop 可能误停刚开始的新 execution |
+| P2 | interrupt 只有 session ID，没有 expected execution/turn ID | Phase 0 真实延迟 HTTP 请求已复现 | 网络延迟下旧 Stop 可能误停刚开始的新 execution |
 | P2 | SIGKILL 丢失当前 streaming 正文/reasoning；工具副作用恢复仍是 at-least-once | 源码明确 | 崩溃后部分内容丢失，非幂等副作用结果存在不确定性 |
 | P2 | 若干按 session 缓存的锁/标记不随删除回收 | 源码确定 | 大量短生命周期会话造成缓慢、单调的内存驻留 |
 | P2 | 每个非空 text/reasoning delta 都立即生成一个 transient event，无时间/字节合批 | 源码确定 | 高 token 速率下放大 JSON、锁、SSE 和客户端渲染开销 |
@@ -132,13 +132,15 @@ OpenCode 的 `session/history.ts:31-56,81-108` 已从最新 completed compaction
 
 ### P1-2：工具取消等待没有上限，Shutdown 只能超时退出
 
-**状态：源码确定；需要“不配合工具”故障注入确认影响面。**
+**状态：Phase 0 不合作工具夹具已建立并复现“cancel 后终态等待 Run 返回”；产品行为尚未修改。**
 
 - `stepTools.stop()` 只有 `cancel()` + `wg.Wait()`，没有 deadline：`internal/agent/tools.go:324-331`。
 - 通用 `tool.Runtime.Execute` 最终直接 `plan.Run(ctx)`：`internal/tool/tool.go:660-678`；接口没有强制“必须响应 ctx”或独立的执行超时。
 - actor 必须等 runStep 中所有工具 joined 后才写终态；`Runtime.Shutdown` 虽会等 actor，但自身可被调用方 ctx 打断（`internal/agent/agent.go:855-887`）。daemon 又把优雅关闭封顶为约 10s（`internal/daemon/daemon.go:1171-1208`），所以真实后果不是 Shutdown 调用永久阻塞，而是**到时返回错误、执行/工具终态未落盘，残留 actor/工具继续与后续 DB 关闭竞争**。
 
 内置 shell 和 MCP 各自有超时/进程清理，这是优点；但它们不能证明未来内置工具、hook、文件 IO 或异常分支都会及时响应 context。一个不合作的 `Run` 就足以让 session 永远 active，并让终态不落盘。
+
+`TestInterruptUncooperativeToolWaitsForRunReturn` 通过公共 `Runtime.Interrupt` 和 durable projection 建立了可重复闸门：工具进入 Run、收到 `ctx.Done()` 后仍被测试扣住满 **500ms**，此时 execution 保持 running 且 open tool call 为 1；测试释放 Run 后，execution 才进入 interrupted/user，并最终各有一个 tool.failed 和 execution.interrupted，同时没有 tool.success、execution.succeeded/failed。250ms 是参考 Codex 100ms 与 ZCode 250ms 后选定的**初始夹具目标**，500ms 观察窗为目标保留定时器/调度余量，二者都不是已修改的生产默认值；Phase 1 仍需测量并确认最终预算。目标实现若承诺在该 grace 内进入 terminal/unknown，会在当前现状断言上变红；测试清理闸门保证失败时不会永久挂住，也没有把不合作 goroutine 误报为已回收。
 
 **建议**：
 
@@ -153,13 +155,15 @@ OpenCode 的 `session/history.ts:31-56,81-108` 已从最新 completed compaction
 
 ### P1-3：工具开始后断流即失败，缺少“从已提交结果继续”的恢复层
 
-**状态：源码与现有测试确定。**
+**状态：Phase 0 已补“committed tool success 后 retryable 断流”夹具；当前 execution 失败，committed-result 续跑尚未实现。**
 
 Artemis 会在 provider stream 尚未 Finish 时启动工具（`internal/agent/execution.go:1269-1349`）。一旦任何 call 开始，错误路径明确禁止 retry/compaction（`execution.go:911-962`），目的是避免原请求重放导致工具重复执行。这是正确的风险意识，但当前实现把所有可恢复断流也直接变成 terminal failure。
 
 `internal/agent/tool_concurrency_test.go:597-677` 更把“工具开始后，即使 rate-limit retryable 也只调用 provider 一次、execution failed”锁成现有行为。
 
 Artemis 当前出错路径已经会停止并 join 工具、让每个 call 写入 success/failed，再关闭 assistant message（`internal/agent/execution.go:876-920,1062-1071`）；因此**首次结果配对落盘已经存在，缺的是在同一 turn/claim 内利用这些已配对结果发后续 provider 请求**。下一轮用户输入本就能重建这些结果。
+
+新增 `TestRetryableStreamFailureAfterCommittedToolResultStopsExecution` 等到实时订阅观察到 durable `tool.success` 后才注入 retryable rate-limit 断流，避免把“Run 已返回”误当成“结果已提交”。工具使用真实内建 `read`，测试 wrapper 只增加 Run 计数并保留具体 Read 类型；第二个 provider call 只有在请求保留原 user 消息、尾部 assistant call 的 ID/name/input 正确、RoleTool 的 call ID 配对且正文包含已提交读取结果时才返回成功，否则返回错误。另有 `TestCommittedReadContinuationRejectsUnpairedRecoveryRequest` 反例自测，防止这个恢复校验器空转。当前实测只调用 provider 一次、read 只运行一次、execution 为 failed/rate_limited，tool.called/tool.success 各一次且没有 orphan call。未来 P1-3 的验收应把同一夹具翻转为两次 provider 调用和 execution succeeded，同时继续保持旧工具运行次数为 1；丢弃或错配 committed result 的错误续跑无法得到恢复成功响应。
 
 ZCode 的参考路径不是简单重放原请求：先收齐/合成已接受工具的 result，提交配对历史，再从最新已提交 tool result 开新流（`apps/zcode-cli/packages/core/src/runtime/methods/streaming-tool-coordinator.ts:78-126,213-255,438-453`、`turn-tools.ts:88-119`）。但它的流中执行只准安全只读工具，且对超时未落定者保留 `unknown_execution_state`；不能把这套机制直接外推成“mutation/shell 恢复也必然无重复副作用”。
 
@@ -256,11 +260,13 @@ invoke_agent / execution
 
 ### P2-3：Stop 没有目标代际，可能误停新 execution
 
-**状态：API 形状与竞态窗口确定；建议用精确竞态测试决定兼容方案。**
+**状态：Phase 0 已建立确定性的 A→B 陈旧 Stop 夹具并复现误停 B；API 与产品行为尚未修改。**
 
 当前 OpenAPI 的 interrupt 只有 path session ID（`api/openapi.yaml:1271-1287`），生成的 `InterruptSessionParams` 也只有 ID（`protocol/oas_parameters_gen.go:5560-5573`），SDK 同样只传 sessionID（`sdk/resources.go:386-395`）。Server 收到后直接停止“当时的当前 execution”。
 
 如果客户端显示 execution A 时点击 Stop，请求到达前 A 已结束、B 已开始，旧请求会停止 B。ZCode 用 `expectedForegroundExecutionId` 对 mismatch 返回 noop，专门隔离这类陈旧操作（`session-flow.ts:305-372`）。
+
+`TestDelayedInterruptForCompletedExecutionStopsSuccessor` 在 SDK/真实 HTTP handler 边界注入：A 仍 running 时创建带 `expectedExecutionId=A` 的 POST /interrupt，transport 确认收到请求后才允许 A succeeded；随后启动并保持 B running，最后释放该请求。当前 server 尚不识别这个 prospective 字段，实测响应 202 且 B 进入 interrupted/user，因此夹具真实覆盖了“请求创建于 A、送达于 B”的陈旧因果链，而非事后调用普通 Stop。未来 targeted mismatch 实现应把该夹具翻转为 B 继续运行；独立 `TestLegacyHTTPInterruptWithoutExecutionGenerationStopsSuccessor` 复用同一 A→B 延迟传输闸门，但通过现有 SDK 发送无 body、无 expected ID 的真实请求，必须始终保持当前 session-wide 结果，不能跟着翻转。
 
 **建议**：wire 变更从 OpenAPI 开始，增加可选 expected execution/turn ID；匹配才停止，mismatch 返回明确 noop/conflict；旧客户端不传时保留当前 session-wide 语义。同步处理后代树的目标归属，避免父代际变化后误停新子树。
 
@@ -343,8 +349,8 @@ invoke_agent / execution
 
 ### Phase 0：立即正确性修复
 
-- 修 P0-1，并补 execute 真 panic、nil trace、账本恰好一次测试。
-- 将 P1-2 的不合作工具、P2-3 的陈旧 Stop、P1-3 的工具后断流先写成可失败 fixture，明确当前行为与目标行为。
+- **已完成**：修 P0-1，并补 execute 真 panic、nil trace、账本恰好一次测试。
+- **已完成**：将 P1-2 的不合作工具、P2-3 的陈旧 Stop、P1-3 的工具后断流写成确定性故障注入 fixture，逐项记录当前行为与后续目标行为，并用临时目标断言完成红色反证；这些夹具不改变 P1/P2 产品行为，也不表示对应改进已经落地。
 
 ### Phase 1：只加观测和基准，不改调度默认值
 
@@ -376,7 +382,9 @@ invoke_agent / execution
 
 ## 7. 本次实际验证记录
 
-- **P0 修复验证**：临时 overlay 先证明 nil `completeMessage` 会 panic；随后真实 execute 测试在基线上因 partial text 未落盘而失败，在只移动 streaming 清理的中间版本上复现 recover 二次 nil panic，最终修复后通过所有事件/投影断言。临时 overlay 已删除。
+- **P0 修复验证**：临时 overlay 先证明 nil `completeMessage` 会 panic；随后真实 execute 测试在基线上因 partial text 未落盘而失败，在只移动 streaming 清理的中间版本上复现 recover 二次 nil panic，最终修复后通过所有事件/投影断言。临时 overlay 已删除。P0-1 已提交为 `34e54ba`。
+- **Phase 0 目标反证**：分别临时翻转三个目标断言并运行真实夹具：不合作工具在 250ms 后仍为 running；committed read 后断流仍只有 1 次 provider 调用；带 `expectedExecutionId=A` 的延迟 HTTP Stop 送达后 B 为 interrupted/user 而非 running。三次均按预期红色失败，随后已恢复当前行为断言并重新验证绿色。它们分别证明当前没有 250ms 内有界终态、没有第二次 provider 调用、targeted Stop 仍误停 B；P1-3 的红色运行尚未走到续跑分支，continuation 请求校验器由独立 synthetic 正/反例覆盖，真实 runtime 续跑与请求校验的串联仍留待 P1-3 实现后验收。
+- **Phase 0 绿色回归**：agent 侧对不合作工具、committed-result 断流、continuation validator 反例、execute panic、既有 provider failure 执行 `GODEBUG=goindex=0 go test -race -shuffle=on -count=10 ./internal/agent -run '^(TestCommittedReadContinuationRejectsUnpairedRecoveryRequest|TestInterruptUncooperativeToolWaitsForRunReturn|TestRetryableStreamFailureAfterCommittedToolResultStopsExecution|TestExecutionPanicFlushesPartialAndSettlesLedgerExactlyOnce|TestProviderFailureCancelsToolsWithoutRetry)$'`，通过（16.684s）；SDK 侧执行 `GODEBUG=goindex=0 go test -race -shuffle=on -count=10 ./sdk/server -run '^(TestDelayedInterruptForCompletedExecutionStopsSuccessor|TestLegacyHTTPInterruptWithoutExecutionGenerationStopsSuccessor|TestInterruptFlushesPartialOutputAndClosesTheExecution)$'`，通过（14.261s）。这些是当前行为 characterization，后续目标行为落地时只翻转各段指定的 targeted/bounded/continuation 断言，legacy 兼容断言保持不变。
 - `GODEBUG=goindex=0 go test -race -count=1 ./internal/agent -run '^TestSchedulerRunsBeyondRetiredGlobalAndWorkspaceQuotas$'`：通过（2.826s），确认当前 scheduler 允许 12 个 session 同时进入 fake provider。
 - `GODEBUG=goindex=0 go test -race -count=1 ./internal/agent`：通过（60.374s）。说明上述缺口未被当前 agent 包回归测试捕获，不代表已验证修复。
 - `GODEBUG=goindex=0 GORACE=atexit_sleep_ms=0 go test -race -count=1 ./sdk/server -run '^TestDaemonSIGKILLCrashRestartAutoResumes$'`：通过（2.372s）。该测试证明恢复主路径可用，但不断言崩溃前 partial text 保留。
