@@ -572,4 +572,62 @@
 - Python `bench/frontierharness` 单测 **17/17 通过**（新增 `harness_config` 可选透传测试）。
 - 完整 **`make check` 通过（`exit=0`，lint `0 issues`，全分片 `-race` 绿）**；运行前按规则测得 CPU 忙碌约 17.5%（<30%）。
 
+---
 
+## 附：全 P1 vs 全 P0 固定模型配对 A/B 记录（2026-12-28，job `fh-fullp1-ab`）
+
+- **对比双方**：同二进制 `artemisd-fullp0`（6 项 P0，label `artemis-fullp0`）vs 全 P1 新二进制 `artemisd-fullp1`（P0 + P1-1～P1-5 温和默认开、激进默认关，label `artemis-fullp1`；两边 `harness` 配置均不设、跑各自默认）。固定 `deepseek-v4.1-flash` + `reasoning_effort="max"`、loopback 代理（`max_tokens=131072`、无代理重试）、900s agent 超时、同 job 内按 attempt 交错。
+- **任务集（11 题 × 2 尝试 × 2 变体 = 44 trial）**：用户要求“再快一点”后，剔除在前轮 `fh-fullp0-ab` 已确认两边 4/4 全部 15m 超时 0 分的 `adaptive-rejection-sampler`（模型/预算上限题，吃掉约 60 分钟纯超时槽位）；其余 11 题与 `fh-fullp0-ab` 完全相同。汇报时 `adaptive` 不计入通过率分母，单独说明。
+- **提速与验证器网络排障记录（重要可复现性上下文）**：
+  - 跑批在并发 2 / 4 小批次尝试中（均 0 完成 trial）发现 **10/22 已完成 trial 的验证器 `test.sh` 因走 `192.168.64.1:7897` 下载 Debian 包 / GitHub uv 失败（502 Bad Gateway、curl/uvx not found）而未判卷**：模型实际已做对的题（如 `e2e4` mate-in-1、自检通过的证书、正确 flag `flag{gc0d3_iz_ch4LLenGiNg}`）被记成 `reward=0.0`。剔除验证器坏档后真实通过率当时为 Full P0 4/5、Full P1 6/7。故主动停止受污染跑批（留档在 VM `jobs/fh-fullp1-ab-poisoned-verifier-proxy` 和 `jobs/fh-fullp1-ab-aborted-*`）。
+  - 根因：Mac 代理对 loopback `127.0.0.1:7897` 健康，对 bridge 来源 `192.168.64.1:7897` 返回 502；容器代理 env 实际取自 `/home/debian/.docker/config.json` `proxies.default`（优先级高于 daemon.json 与 systemd env）。
+  - 修法：Mac 起 TCP 转发 `0.0.0.0:17897 → 127.0.0.1:7897`，四层代理配置统一指向 `http://192.168.64.1:17897` 并实测容器内 `HTTP_PROXY`；并在 `proxy_env.py` `_start_proxy` 中对称写入 `Acquire::Retries "8"`（提交 `407179e`），让 apt 自动重试零星 `.deb` 502。
+  - 提速并发提到 **6**（4核/4GiB 规格未变），主批 **44/44 在 52 分 43 秒**跑完（`rc=0`，比 `fh-fullp0-ab` 并发 2 的 2h51m 快约 2.4×，且少 4 个纯超时 trial）。主批仍有 4 个 trial 因 6 路并发同时 apt 下载时单包 502 未判卷（已备份到 VM `/home/debian/fh-eval/verifier-broken-backup-20261228`），随后按对称规则只补跑验证器未执行的 trial（4 个 + 其中 1 个再次遇单包 502 后在加 `Acquire::Retries` 下再补 1 个），最终 job 目录内 **44/44 全部真实执行 verifier 测试、`ver_broken=0`、Harbor `rc=0`**。补跑严格恢复原 attempt 槽位配对。
+
+### 最终干净结果（每边 22 trial，verifier 全部真实跑过）
+
+| 指标 | Full P0（仅 6 项 P0） | Full P1（P0 + P1 温和默认开） | 差异 / 检验 |
+|---|---:|---:|---|
+| 通过率（pass / scored） | **22/22（100%）** | **20/22（90.9%）** | Wilson 95% CI 分别为 [85.1%, 100%]、[72.2%, 97.5%] |
+| Pass@2（11 题至少过一次） | **11/11（100%）** | **11/11（100%）** | McNemar 0:0（p=1.0） |
+| Harbor Mean / Pass@2（job `result.json`） | **1.0 / 1.0** | **0.9091 / 1.0** | 单遍全过两边相同 |
+| 同 attempt 序号配对（22 对全出分） | — | 胜 **0** / 平 **20** / 负 **2** | 精确符号检验 **p = 0.50**（无统计显著差异，点估计为负） |
+| 按题平均 reward 对比（11 题） | — | 胜 **0** / 平 **9** / 负 **2** | 符号检验 p = 0.50 |
+| `empty_succeeded` | 0 | 0 | 两边均清零 |
+| `AgentTimeoutError` | 1（`sqlite-with-gcov` a2，已解出得 1.0） | 1（`sqlite-with-gcov` a1，已解出得 1.0） | 打平 |
+| 验证器基建失败（最终 job 内） | **0** | **0** | 清零 |
+| 429 / rate-limit / 配额错误（`model-proxy.log` 计数） | **0** | **0** | 全程无配额风暴 |
+| 代理侧瞬态失败记录（均被 harness 重试恢复、未造成失败收尾） | 10（约 ~2% 请求） | 8（约 ~2% 请求） | 重试韧性生效 |
+| **平均 agent 耗时（全部 trial）** | **4.46 min**（中位 3.31m） | **4.25 min**（中位 **3.18m**） | 均值 -4.7%，中位 -3.9% |
+| **通过 trial 平均耗时** | 4.46 min | **3.97 min** | -11.0% |
+| **平均输出 token / trial** | **18,815** | **18,464** | **-1.9%**（基本持平） |
+| **平均 reasoning token / trial** | 14,694 | 14,045 | -4.4% |
+| 平均 LLM 请求数 / trial | 14.5 | 15.2 | +4.8%（验证提醒等额外多推了少量步骤） |
+| 前缀缓存命中率（cached / input） | 93.3% | **94.6%** | 缓存保持极高命中（无缓存退化） |
+
+### 逐题奖励与耗时（a1 / a2）
+
+| 题目 | Full P0（奖励，耗时） | Full P1（奖励，耗时） |
+|---|---|---|
+| `cancel-async-tasks` | 1.0 (3.5m) / 1.0 (3.2m) | 1.0 (6.5m) / **0.0 (5.9m)** |
+| `chess-best-move` | 1.0 (7.1m) / 1.0 (4.4m) | 1.0 (3.1m) / 1.0 (5.0m) |
+| `fix-code-vulnerability` | 1.0 (0.5m) / 1.0 (0.8m) | 1.0 (0.6m) / 1.0 (0.9m) |
+| `gcode-to-text` | 1.0 (10.0m) / 1.0 (11.8m) | 1.0 (6.5m) / **0.0 (8.1m)** |
+| `log-summary-date-ranges` | 1.0 (0.5m) / 1.0 (0.5m) | 1.0 (0.3m) / 1.0 (0.8m) |
+| `openssl-selfsigned-cert` | 1.0 (1.3m) / 1.0 (0.7m) | 1.0 (0.8m) / 1.0 (1.0m) |
+| `polyglot-c-py` | 1.0 (1.8m) / 1.0 (3.8m) | 1.0 (12.9m) / 1.0 (3.3m) |
+| `pypi-server` | 1.0 (3.8m) / 1.0 (3.1m) | 1.0 (2.0m) / 1.0 (2.0m) |
+| `regex-log` | 1.0 (4.1m) / 1.0 (3.9m) | 1.0 (4.9m) / 1.0 (5.3m) |
+| `sqlite-db-truncate` | 1.0 (1.9m) / 1.0 (2.3m) | 1.0 (1.3m) / 1.0 (2.0m) |
+| `sqlite-with-gcov` | 1.0 (14.2m) / 1.0 (15.0m，超时但已解出) | 1.0 (15.0m，超时但已解出) / 1.0 (**5.5m**) |
+
+### 两个干净败局的机制归因与结论解读
+
+1. **`cancel-async-tasks` a2（真实测试失败）**：pytest 跑通（5 过 1 挂），挂在 `test_tasks_cancel_below_max_concurrent`（并发取消边界实现 bug）。Agent 最终回复 456 字符，声称“已用真实并发、外部取消与 SIGINT 测试验证通过”——**模型自测脚本本身漏了边界 case**，不是“没跑 shell”（它的确跑了 shell 自测，所以 P1-2“改后零 shell 验证”门控按设计未拦截——门控管“完全不跑验证”，管不了“自测覆盖不足”）。
+2. **`gcode-to-text` a2（模型视觉解码近失误）**：写成 `flag{gcod3_iz_ch4LLenGiNg}`（把 `0` 认成 `o`），与之前轮次同类的 1 字符视觉误读。Full P0 本轮两次 10m/11.8m 猜对，Full P1 一次 6.5m 猜对、一次 8.1m 猜错（1 字符之差）。注意补跑中 Full P1 `gcode-to-text` a1 在 6.5m 也写出了完全正确的 flag。
+
+**总体判断（诚实版）**：
+- **通过率与效率在这 11 题 × n=2 上均未见 P1 相对 Full P0 的可归因净提升**：配对 0 胜 2 负（符号 p=0.50，统计不显著但方向为负/持平）；耗时仅小幅下降（-4% 均值），token 降 2% 左右，请求数微升 4.8%（P1 的额外提醒带来少量额外步骤）。
+- **强天花板效应 + 高模型抽样方差**是主因：同一个 Full P0 二进制在 `fh-fullp0-ab`（12 题含 `adaptive`）中拿到 19/24（79.2%），本轮在相同任务的其他 11 题上却拿到 **22/22（100%）**——证明 `deepseek-v4.1-flash`（`reasoning_effort=max`）在该子集单题 n=2 下抽样波动很大，且 **Full P0 本身已接近这些题的能力天花板（Pass@2 两边都是 11/11 = 100%）**。接近满分天花板时，任何“减少低级失误”类 P1 机制都没有通过率空间可涨，反而 nudge 有极低概率干扰模型原本正确的解题路径（例如多推一步验证或重复提醒改变上下文）。
+- **这不否定 P1 的工程价值，但否定了“在 Full P0 之上再加温和提醒默认开就能涨通过率”的假设**：P1 的确定性修复（10 次抖动重试 + Retry-After 正向抖动、TPM 限流不再误判上下文超长、inactivity 先重试、断流续跑持久化重启不丢、overflow 与 `auto=false` 解耦、shell 首行退出码/首尾截断、edit 前缀剥离与定位提示、读写防撕裂锁、compaction 保留段不丢原文）都有测试先行行为测试证明其机制正确，属于**韧性/抗异常底座**；而本次 0 429、少量瞬态流失败全部自愈恢复、缓存命中 93→95%，说明其安全性无副作用，只是在这组简单题上没有表现增益。
+- **后续建议**：若要用数据判断 P1 是否值得保留默认开启，应换**有通过率头部空间的中高难度子集**（Full P0 通过率 ~40–60% 的题、含长链路 shell/调试题），按 n≥4–5 配对种子，并做**单开关消融**（例如只开 P1-3 shell ACI + P1-5 韧性、关闭所有 prompt 类 nudge 开关对比温和提醒包），区分“韧性底座收益”与“nudge 干扰”。本轮数据已如实保留在 `debian_vm:/home/debian/fh-eval/jobs/fh-fullp1-ab`。
