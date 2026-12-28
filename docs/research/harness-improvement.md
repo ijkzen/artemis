@@ -458,4 +458,58 @@
 - **P0-4**：重写内置 `build`（验证交付契约、最小改动、shell 无持久 cwd/workdir、并行调用、todo、子代理边界、防失败重试与诚实收尾）与 `general` 提示词；`explore` 权限白名单与 prompt 保留 V2 对齐测试钉住的结构。
 - **P0-5**：`titleOutputLimit` 设为 **768**（既 >256 满足 `sdk/server` 标题思考余量约束，又 <1024 被外部 side-call 代理豁免）并给 title 请求设 `Options.ReasoningEffort: "low"`；后台标题沿用运行时取消 ctx，`Shutdown` 取消即退出（配挂死标题流关闭测试）。
 - **P0-6**：`tool.Options`/`tool.Env` 下发 `ShellDefaultTimeoutMs`、`ShellMaxTimeoutMs`、`ToolOutputMaxLines`、`ToolOutputMaxBytes` 并在 `daemon.go` 接入全局 `shell.*`/`toolOutput.*` 与 `shell.path`（`shell.path` 走原 `ShellPath` 字段），子代理 `MaxSubagentDepth`/`MaxSubagentFanOut` 接入 `limits.subagentDepth`/`subagentFanOut` 且不覆盖显式注入的 `agent.Options`。`daemon.Start` 行为测试验证自定义 `shell.path` wrapper 真被调用、`timeout > maxTimeoutMs` 被拒且不执行命令、`maxLines` 触发截断落盘提示。
-- 全量 `make check` 通过（`exit=0`）。以上改动仍保留在本地 `main`（未 push）。
+- 全量 `make check` 通过（`exit=0`）。以上改动已提交到本地 `main`（`f165059`，未 push）。
+
+---
+
+## 附：全 6 项 P0 合并效果配对 A/B 记录（2026-12-28）
+
+- **位置与运行方式**：`debian_vm`（4 核 / 4 GiB，不扩容）本机 Docker，Harbor job `fh-fullp0-ab`（`/home/debian/fh-eval/jobs/fh-fullp0-ab`），systemd 一次性单元 `artemis-fh-fullp0-ab.service`。
+- **设计**：12 题（`adaptive-rejection-sampler`, `cancel-async-tasks`, `chess-best-move`, `fix-code-vulnerability`, `gcode-to-text`, `log-summary-date-ranges`, `openssl-selfsigned-cert`, `polyglot-c-py`, `pypi-server`, `regex-log`, `sqlite-db-truncate`, `sqlite-with-gcov`）× 2 次尝试 × 2 变体（`artemis-base` 为 `b9f17c5` 旧二进制 vs `artemis-fullp0` 为全 6 项 P0 新二进制）= **48 trial**，同 job 内按 attempt 交错、并发 2，agent 超时上限 900s（15m）。固定模型 `deepseek-v4.1-flash`、`reasoning_effort="max"`、loopback LiteLLM 代理（`max_tokens=131072`、无代理侧重试）。
+- **完成情况**：**48/48 trial 完成**，Harbor `rc=0`，systemd `NRestarts=0`（`ExecMainStatus=0`），总墙钟 **2h 51m 0s**，无 OOM / 内存压力。全程 **0 次 429 / rate-limit / quota / allowance 报错**（48 份 `model-proxy.log` 计数均为 0）。
+
+### 总体指标对比（每边各 24 个计划 trial）
+
+| 指标 | Base（`b9f17c5`） | Full P0（6 项全上） | 变化 |
+|---|---:|---:|---|
+| Harbor 官方 Mean（总 reward / 24 计划数） | **0.7917** | **0.8333** | +0.0417（+1 trial 通过） |
+| 通过数 / 24 计划 trial | **19/24（79.2%）** | **20/24（83.3%）** | +1 trial |
+| 通过率 / 有 reward 的 scored trial | **19/23（82.6%）** | **20/24（83.3%）** | 基本持平 |
+| 非超时且非环境故障 trial 的通过率（clean） | **18/19（94.7%）** | **20/22（90.9%）** | 噪声内波动（样本小） |
+| Pass@2（Harbor，12 题至少过一次的比例） | **11/12（91.7%）** | **10/12（83.3%）** | 差 1 题（`gcode-to-text`） |
+| 同 attempt 序号配对（23 对双方都出分） | — | 胜 **1** / 平 **21** / 负 **1** | 精确符号检验 p = **1.0**（无显著差异） |
+| `empty_succeeded`（空文本假成功） | **1**（`pypi-server` a1） | **0** | 清零 |
+| `AgentTimeoutError`（15m 超时） | **4**（涉 3 题） | **2**（仅 `adaptive-rejection-sampler`） | **-50%** |
+| agent 启动前环境故障（`RuntimeError` reward=None） | 1（`polyglot-c-py` a1 `docker compose build` 失败） | 0 | 对称基础设施噪声，与 harness 无关 |
+| 代理侧 LLM 失败记录数 | 1（5s 失败，Artemis 自身重试恢复并跑完） | **0**（325 次请求 0 失败） | 改善 |
+| **平均 agent 墙钟耗时（全部 trial）** | **7.04 min**（中位 5.28m） | **4.54 min**（中位 **3.12m**） | **均值 -35.5%，中位 -40.9%** |
+| **通过 trial 的平均耗时** | **5.70 min** | **3.26 min** | **-42.8%** |
+| **平均输出 token / trial** | **39,242**（中位 23,454） | **25,930**（中位 **14,198**） | **-33.9%** |
+| 通过 trial 的平均输出 token / trial | 37,219 | **15,183** | **-59.2%** |
+| **平均 reasoning token / trial** | **33,880** | **20,785** | **-38.7%** |
+| 平均 LLM 请求数 / trial | 17.7（425 次） | 13.5（325 次） | **-23.5%** |
+| 缓存命中 token / 输入 token（整体比值） | **93.5%** | **91.3%** | 前缀缓存保持高命中 |
+| 平均输入 token / trial | 338,373 | 382,201 | +12.9%（回放 reasoning 计入 prompt，但 >91% 走缓存读） |
+
+### 逐题奖励与耗时（a1 / a2）
+
+| 题目 | Base a1 / a2（耗时） | Full P0 a1 / a2（耗时） |
+|---|---|---|
+| `adaptive-rejection-sampler` | 0.0 / 0.0（15m / 15m，均超时） | 0.0 / 0.0（15m / 15m，均超时） |
+| `cancel-async-tasks` | 1.0 / 1.0（2m / 15m，a2 超时但已解出） | 1.0 / 1.0（3m / 6m，零超时） |
+| `chess-best-move` | **0.0** / 1.0（8.6m / 5m） | **1.0 / 1.0**（4m / 4m） |
+| `fix-code-vulnerability` | 1.0 / 1.0（1m / 3m） | 1.0 / 1.0（1m / 1m） |
+| `gcode-to-text` | 0.0 / **1.0**（15m 超时未写出文件 / 9m） | **0.0 / 0.0**（5m / 9m，均正常完成但差 1 字符） |
+| `log-summary-date-ranges` | 1.0 / 1.0（<1m / <1m） | 1.0 / 1.0（<1m / <1m） |
+| `openssl-selfsigned-cert` | 1.0 / 1.0（4m / 3m） | 1.0 / 1.0（2m / 2m） |
+| `polyglot-c-py` | None（构建失败）/ 1.0（- / 6m） | 1.0 / 1.0（4m / 3m） |
+| `pypi-server` | 1.0 / 1.0（3.3m / 5m；a1 为空文本 succeeded） | 1.0 / 1.0（3m / 2m） |
+| `regex-log` | 1.0 / 1.0（12m / 8m） | 1.0 / 1.0（5m / 3m） |
+| `sqlite-db-truncate` | 1.0 / 1.0（3m / 4m） | 1.0 / 1.0（1m / 1m） |
+| `sqlite-with-gcov` | 1.0 / 1.0（14m / 10m） | 1.0 / 1.0（11m / 10m） |
+
+### 失败归因与结论
+- **`adaptive-rejection-sampler` 两边 0/4 全超时**：15 分钟预算内 `deepseek-v4.1-flash` 在两边都无法解出该统计采样题，属于当前模型能力/预算边界，而非 harness 退化。
+- **`gcode-to-text` 是模型视觉解码近似失误，不是 harness 回归**：Full P0 两次都在 5m/9m 正常结束并写出了 `/app/out.txt`，但 G-code 图形解码出的 flag 分别只差 1 个字符（`flag{gc0dd3_...}` 多一个 `d`；`flag{gcod3_...}` 把数字 `0` 认成字母 `o`）。Base 自身 a1 也失败（且 15m 超时连文件都没写出，靠 a2 才拿到 1.0），说明该题对该模型本身有约 50% 的随机成功率。
+- **全 6 项 P0 的核心收益在确定性、效率与token经济性上得到复现并扩大验证**：思考回放 + 前缀稳定 + 收尾恢复 + title 降耗合并后，超时减半（4→2）、空回复假成功清零（1→0）、平均耗时降 35.5%（中位降 40.9%）、输出/reasoning token 降 34~39%、LLM 请求数降 23.5%，同时保持 >91% 的前缀缓存命中率且未触发任何 429/配额限流。
+- **通过率在这 12 题 × 2 次样本上无统计显著变化**（19/24 → 20/24，配对符号检验 p=1.0）：符合预期——这 6 项 P0 修的是失忆、空回合假成功、缓存击穿和配置失效等确定性损耗，不直接提升模型解难题的上限。若要继续抬通过率，下一步应做 **P1**（防重复/no-action 护栏、改后未验证提醒、compaction 保留段截断修复、inactivity/重试策略），并按 `n≥3–5` 配对种子 + 更长超时分层验证。
