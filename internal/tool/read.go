@@ -214,7 +214,7 @@ func readTarget(ctx context.Context, env *Env, target *pathjail.Target, display 
 	}
 
 	if opened.IsDir() {
-		result, err := readDirectory(ctx, file, target, display, in)
+		result, err := readDirectory(ctx, env, file, target, display, in)
 		if err == nil {
 			loadReadInstructions(ctx, env, target, true)
 		}
@@ -346,14 +346,15 @@ func readFile(ctx context.Context, env *Env, file *os.File, info os.FileInfo, ta
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		return nil, readError(display, err)
 	}
-	offset, limit := 1, maxReadLines
+	maxLines, maxBytes := outputCaps(env)
+	offset, limit := 1, maxLines
 	if in.Offset != nil {
 		offset = *in.Offset
 	}
 	if in.Limit != nil && *in.Limit < limit {
 		limit = *in.Limit
 	}
-	page, err := readTextPage(ctx, file, offset, limit)
+	page, err := readTextPage(ctx, file, offset, limit, maxBytes)
 	if err != nil {
 		var rangeErr *offsetError
 		if errors.As(err, &rangeErr) {
@@ -408,7 +409,7 @@ func readFile(ctx context.Context, env *Env, file *os.File, info os.FileInfo, ta
 
 // readDirectory returns one page of a directory listing. Directories sort
 // before files; a symlink is listed as a link and never followed.
-func readDirectory(ctx context.Context, file *os.File, target *pathjail.Target, display string, in readInput) (*Result, error) {
+func readDirectory(ctx context.Context, env *Env, file *os.File, target *pathjail.Target, display string, in readInput) (*Result, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -436,7 +437,8 @@ func readDirectory(ctx context.Context, file *os.File, target *pathjail.Target, 
 		return entries[i].name < entries[j].name
 	})
 
-	offset, limit := 1, maxReadLines
+	maxLines, maxBytes := outputCaps(env)
+	offset, limit := 1, maxLines
 	if in.Offset != nil {
 		offset = *in.Offset
 	}
@@ -476,7 +478,7 @@ func readDirectory(ctx context.Context, file *os.File, target *pathjail.Target, 
 		if len(lines) >= limit {
 			break
 		}
-		if len(lines) > 0 && pageBytes+len(line)+1 > maxReadBytes {
+		if len(lines) > 0 && pageBytes+len(line)+1 > maxBytes {
 			break
 		}
 		lines = append(lines, line)
@@ -626,7 +628,7 @@ func (e *offsetError) Error() string {
 // readTextPage returns the requested window and stops after the page plus one
 // line, which is all it needs to know that more content follows. A page that
 // starts past EOF scans only until EOF, because the error reports the total.
-func readTextPage(ctx context.Context, r io.Reader, offset, limit int) (textPage, error) {
+func readTextPage(ctx context.Context, r io.Reader, offset, limit, maxBytes int) (textPage, error) {
 	scanner := newLineScanner(r)
 	var page textPage
 	page.start = offset
@@ -651,7 +653,7 @@ func readTextPage(ctx context.Context, r io.Reader, offset, limit int) (textPage
 		}
 		clamped := shelltext.ClampLine(line, longer)
 		size := len(clamped) + 12 // "N: " prefix and newline, generously
-		if len(page.lines) >= limit || (len(page.lines) > 0 && pageBytes+size > maxReadBytes) {
+		if len(page.lines) >= limit || (len(page.lines) > 0 && pageBytes+size > maxBytes) {
 			// This line exists but does not fit: more content follows.
 			page.truncated = true
 			page.next = page.end + 1

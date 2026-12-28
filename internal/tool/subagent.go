@@ -272,10 +272,11 @@ func subagentResult(payload subagentPayload, outcome *SubagentOutcome, env *Env)
 		// cannot fail.
 		panic("tool: encode subagent metadata: " + err.Error())
 	}
+	maxLines, maxBytes := outputCaps(env)
 	outputPath := ""
 	if env != nil && env.ToolOutputDir != "" && env.CallID != "" {
 		body := strings.TrimRight(outcome.Text, "\n")
-		if bounded := boundResultText(body); bounded.Truncated {
+		if bounded := boundResultText(body, maxLines, maxBytes); bounded.Truncated {
 			outputPath = spillToolOutput(env.ToolOutputDir, env.CallID, body)
 		}
 	}
@@ -293,7 +294,7 @@ func subagentResult(payload subagentPayload, outcome *SubagentOutcome, env *Env)
 		panic("tool: encode subagent output: " + err.Error())
 	}
 	return &Result{
-		Content:  []protocol.ToolContentPart{{Type: "text", Text: SubagentResultText(payload.Description, outcome, outputPath)}},
+		Content:  []protocol.ToolContentPart{{Type: "text", Text: subagentResultTextWithCaps(payload.Description, outcome, outputPath, maxLines, maxBytes)}},
 		Metadata: metadata,
 		Output:   output,
 	}
@@ -305,6 +306,10 @@ func subagentResult(payload subagentPayload, outcome *SubagentOutcome, env *Env)
 // tool-output file holding a truncated child message; empty means the full
 // message can be read from the child session.
 func SubagentResultText(description string, outcome *SubagentOutcome, outputPath string) string {
+	return subagentResultTextWithCaps(description, outcome, outputPath, maxResultLines, maxResultBytes)
+}
+
+func subagentResultTextWithCaps(description string, outcome *SubagentOutcome, outputPath string, maxLines, maxBytes int) string {
 	var text strings.Builder
 	fmt.Fprintf(&text, "<subagent id=\"%s\" state=\"%s\" description=\"%s\">\n",
 		escapeSubagentAttr(outcome.SessionID), escapeSubagentAttr(outcome.State),
@@ -313,27 +318,27 @@ func SubagentResultText(description string, outcome *SubagentOutcome, outputPath
 	case SubagentStateStarted:
 		text.WriteString("The subagent is running in the background. Its result will arrive as a session message.\n")
 	case SubagentStateFailed:
-		writeSubagentBody(&text, outcome, outputPath)
+		writeSubagentBody(&text, outcome, outputPath, maxLines, maxBytes)
 		fmt.Fprintf(&text, "The subagent failed: %s: %s\n",
 			escapeSubagentText(outcome.Code), escapeSubagentText(outcome.Message))
 	case SubagentStateInterrupted:
-		writeSubagentBody(&text, outcome, outputPath)
+		writeSubagentBody(&text, outcome, outputPath, maxLines, maxBytes)
 		fmt.Fprintf(&text, "The subagent was interrupted (%s).\n", escapeSubagentText(outcome.Message))
 	default:
-		writeSubagentBody(&text, outcome, outputPath)
+		writeSubagentBody(&text, outcome, outputPath, maxLines, maxBytes)
 	}
 	text.WriteString("</subagent>\n")
 	return text.String()
 }
 
 // writeSubagentBody appends the bounded final message of a finished child.
-func writeSubagentBody(text *strings.Builder, outcome *SubagentOutcome, outputPath string) {
+func writeSubagentBody(text *strings.Builder, outcome *SubagentOutcome, outputPath string, maxLines, maxBytes int) {
 	body := strings.TrimRight(outcome.Text, "\n")
 	if body == "" {
 		text.WriteString("(The subagent finished without a final message.)\n")
 		return
 	}
-	bounded := boundResultText(body)
+	bounded := boundResultText(body, maxLines, maxBytes)
 	if bounded.Truncated {
 		if outputPath != "" {
 			text.WriteString(truncatedNotice(bounded, outputPath))

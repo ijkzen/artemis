@@ -645,20 +645,26 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 	})
 	automationDispatcher := &automationDispatcher{store: store, logger: logger}
 	automationService := automation.New(store, automationDispatcher, automation.Options{Logger: logger})
+	globalSettings := configManager.Global().Settings
 	tools := tool.NewRuntime(tool.Options{
-		Gate:         gate,
-		Logger:       logger,
-		Attachments:  attachmentStore{store: store},
-		SearchBinDir: searchBinDir,
-		Jobs:         jobsManager,
-		Questions:    questions,
-		Todos:        store,
-		Automations:  automationService,
-		Hooks:        hooks,
-		Dynamic:      mcpTools{manager: mcpManager, credentials: credentials},
+		Gate:                  gate,
+		Logger:                logger,
+		Attachments:           attachmentStore{store: store},
+		SearchBinDir:          searchBinDir,
+		ShellPath:             globalSettings.Shell.Path,
+		ShellDefaultTimeoutMs: globalSettings.Shell.DefaultTimeoutMs,
+		ShellMaxTimeoutMs:     globalSettings.Shell.MaxTimeoutMs,
+		ToolOutputMaxLines:    globalSettings.ToolOutput.MaxLines,
+		ToolOutputMaxBytes:    globalSettings.ToolOutput.MaxBytes,
+		Jobs:                  jobsManager,
+		Questions:             questions,
+		Todos:                 store,
+		Automations:           automationService,
+		Hooks:                 hooks,
+		Dynamic:               mcpTools{manager: mcpManager, credentials: credentials},
 	})
 
-	agentOpts := opts.Agent
+	agentOpts := applyAgentLimitSettings(opts.Agent, globalSettings)
 	agentOpts.Logger = logger
 	agentOpts.Tools = tools
 	agentOpts.PlanDir = definition.PlanDirectory(opts.Home)
@@ -1333,4 +1339,16 @@ func escapeAttr(value string) string {
 		"<", "&lt;",
 		">", "&gt;",
 	).Replace(value)
+}
+
+// applyAgentLimitSettings maps configured subagent limits into agent options
+// without overwriting explicit caller-injected agent options.
+func applyAgentLimitSettings(opts agent.Options, settings config.Settings) agent.Options {
+	if opts.MaxSubagentDepth <= 0 {
+		opts.MaxSubagentDepth = settings.Limits.SubagentDepth
+	}
+	if opts.MaxSubagentFanOut <= 0 {
+		opts.MaxSubagentFanOut = settings.Limits.SubagentFanOut
+	}
+	return opts
 }

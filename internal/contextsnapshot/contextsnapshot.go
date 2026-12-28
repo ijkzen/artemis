@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"sync"
 
 	commandpkg "github.com/ijkzen/artemis/internal/command"
 	"github.com/ijkzen/artemis/internal/config"
@@ -74,6 +75,10 @@ type ModelSelection struct {
 // Manager resolves turn contexts.
 type Manager struct {
 	opts Options
+	// sessionNonces caches one random untrusted-tag nonce per session ID so the
+	// system prefix stays byte-identical across steps of a live session (prompt
+	// cache friendly). Nonces are never exposed in child environments.
+	sessionNonces sync.Map
 }
 
 // New returns a manager.
@@ -240,6 +245,7 @@ func (m *Manager) Resolve(ctx context.Context, req ResolveRequest) (*Snapshot, e
 		Skills:       catalog,
 		AgentID:      agent.ID,
 		Model:        model,
+		Nonce:        m.sessionNonce(req.SessionID),
 	})
 	diagnostics := append([]config.Diagnostic(nil), set.Diagnostics...)
 	diagnostics = append(diagnostics, prefix.Diagnostics...)
@@ -550,4 +556,10 @@ func enabledMCPNames(settings config.Settings) []string {
 	}
 	sort.Strings(names)
 	return names
+}
+
+func (m *Manager) sessionNonce(sessionID string) string {
+	candidate := instruction.NewNonce()
+	actual, _ := m.sessionNonces.LoadOrStore(sessionID, candidate)
+	return actual.(string)
 }

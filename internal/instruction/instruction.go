@@ -107,6 +107,11 @@ type Options struct {
 	Model   string
 	// Now supplies the environment date. Nil uses time.Now.
 	Now func() time.Time
+	// Nonce tags untrusted instruction wrappers. Callers building the prefix
+	// repeatedly for one session pass a session-pinned value so the system
+	// prefix stays byte-identical across steps and prompt caches stay valid;
+	// empty generates one per Build call.
+	Nonce string
 }
 
 // Prefix is one assembled system prefix.
@@ -121,6 +126,10 @@ type Prefix struct {
 func Build(ctx context.Context, opts Options) *Prefix {
 	if opts.Now == nil {
 		opts.Now = time.Now
+	}
+	tagNonce := opts.Nonce
+	if tagNonce == "" {
+		tagNonce = NewNonce()
 	}
 	prefix := &Prefix{}
 	seen := map[[32]byte]bool{}
@@ -146,13 +155,13 @@ func Build(ctx context.Context, opts Options) *Prefix {
 		if perFile {
 			body, part.Truncated = truncateAtLine(body, MaxFileBytes)
 		}
-		part.Text = wrap(untrusted, body)
+		part.Text = wrap(untrusted, body, tagNonce)
 		used := len(prefix.Text)
 		rendered := render(part)
 		if used+len(rendered) > budget {
 			header := headerFor(part)
 			remaining := budget - used - len(header) - 2 // blank separator
-			part.Text, part.Truncated = fitText(untrusted, body, remaining)
+			part.Text, part.Truncated = fitText(untrusted, body, remaining, tagNonce)
 			if strings.TrimSpace(part.Text) == "" {
 				return
 			}
@@ -195,7 +204,7 @@ func Build(ctx context.Context, opts Options) *Prefix {
 	environmentText = render(environment)
 	if len(prefix.Text)+len(environmentText) > MaxTotalBytes {
 		remaining := MaxTotalBytes - len(prefix.Text) - len(headerFor(environment)) - 2
-		environment.Text, environment.Truncated = fitText(false, environment.Text, remaining)
+		environment.Text, environment.Truncated = fitText(false, environment.Text, remaining, tagNonce)
 		environmentText = render(environment)
 	}
 	if strings.TrimSpace(environment.Text) != "" {
@@ -454,17 +463,20 @@ func render(part Part) string {
 	return headerFor(part) + "\n" + part.Text + "\n\n"
 }
 
-// wrap marks untrusted content with a per-turn nonce. The nonce appears in the
-// tag name, so content cannot forge the closing delimiter.
-func wrap(untrusted bool, body string) string {
+// wrap marks untrusted content with a session-stable nonce. The nonce appears
+// in the tag name, so content written before the session cannot forge the tag.
+func wrap(untrusted bool, body, nonceVal string) string {
 	if !untrusted {
 		return body
 	}
-	tag := "untrusted-" + nonce()
+	tag := "untrusted-" + nonceVal
 	return "<" + tag + ">\n" + body + "\n</" + tag + ">"
 }
 
-func nonce() string {
+// NewNonce returns a fresh random untrusted-tag token (8 random bytes hex).
+// It is unpredictable to content already on disk, so callers can pin it per
+// session without exposing any secret through child environments.
+func NewNonce() string {
 	var buffer [8]byte
 	if _, err := rand.Read(buffer[:]); err != nil {
 		return "fallback"
@@ -473,7 +485,7 @@ func nonce() string {
 }
 
 // fitText fits body (wrapped or not) into limit bytes at a line boundary.
-func fitText(untrusted bool, body string, limit int) (string, bool) {
+func fitText(untrusted bool, body string, limit int, nonceVal string) (string, bool) {
 	if limit <= 0 {
 		return "", true
 	}
@@ -488,9 +500,9 @@ func fitText(untrusted bool, body string, limit int) (string, bool) {
 	}
 	truncated, cut := truncateAtLine(body, content)
 	if cut {
-		return wrap(untrusted, truncated), true
+		return wrap(untrusted, truncated, nonceVal), true
 	}
-	return wrap(untrusted, truncated), false
+	return wrap(untrusted, truncated, nonceVal), false
 }
 
 // truncateAtLine cuts text to at most limit bytes at the last newline, leaving

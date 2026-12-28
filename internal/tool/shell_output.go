@@ -81,8 +81,9 @@ type boundedText struct {
 	Truncated bool
 }
 
-// boundResultText keeps the first 2,000 lines and 50 KiB of one tool result.
-func boundResultText(text string) boundedText {
+// boundResultText keeps the first maxLines lines and maxBytes bytes of one
+// tool result. Non-positive limits fall back to package defaults.
+func boundResultText(text string, maxLines, maxBytes int) boundedText {
 	out := boundedText{Total: countLines(text)}
 	if text == "" {
 		return out
@@ -101,7 +102,7 @@ func boundResultText(text string) boundedText {
 			line = text[offset : offset+end+1]
 			next = offset + end + 1
 		}
-		if lines >= maxResultLines || (lines > 0 && bytesWritten+len(line) > maxResultBytes) {
+		if lines >= maxLines || (lines > 0 && bytesWritten+len(line) > maxBytes) {
 			out.Truncated = true
 			break
 		}
@@ -146,4 +147,38 @@ func spillToolOutput(dir, callID, text string) string {
 		return ""
 	}
 	return path
+}
+
+// outputCaps resolves the effective inline tool output caps for env.
+func outputCaps(env *Env) (int, int) {
+	maxLines, maxBytes := maxResultLines, maxResultBytes
+	if env != nil {
+		if env.ToolOutputMaxLines > 0 {
+			maxLines = int(env.ToolOutputMaxLines)
+		}
+		if env.ToolOutputMaxBytes > 0 {
+			maxBytes = int(env.ToolOutputMaxBytes)
+		}
+	}
+	if maxLines <= 0 {
+		maxLines = maxResultLines
+	}
+	if maxBytes <= 0 {
+		maxBytes = maxResultBytes
+	}
+	return maxLines, maxBytes
+}
+
+// shellTimeoutLimits resolves default and maximum shell timeouts for env.
+func shellTimeoutLimits(env *Env) (int64, int64) {
+	defMs, maxMs := int64(shellDefaultTimeout), int64(shellMaxTimeout)
+	if env != nil {
+		if env.ShellDefaultTimeoutMs > 0 {
+			defMs = env.ShellDefaultTimeoutMs
+		}
+		if env.ShellMaxTimeoutMs > 0 {
+			maxMs = env.ShellMaxTimeoutMs
+		}
+	}
+	return defMs, maxMs
 }

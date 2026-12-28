@@ -14,9 +14,13 @@ import (
 )
 
 const (
-	maxTitleBytes      = 4096
-	maxTitleRunes      = 256
-	titleOutputLimit   = 2048
+	maxTitleBytes = 4096
+	maxTitleRunes = 256
+	// Title budget leaves modest headroom above 256 tokens for short reasoning
+	// before the title text (paired with low reasoning effort below), while
+	// staying below 1024 so external side-call proxies do not treat it as a main
+	// turn and grant a huge thinking/output budget.
+	titleOutputLimit   = 768
 	maxTitleInputRunes = 1200
 )
 
@@ -80,6 +84,7 @@ func (r *Runtime) generateTitle(ctx context.Context, sessionID, workspaceID stri
 			{Role: provider.RoleUser, Text: input},
 		},
 		MaxOutputTokens: titleOutputLimit,
+		Options:         provider.RequestOptions{ReasoningEffort: "low"},
 	}
 	if r.opts.Hooks != nil {
 		ref := modelRef(model)

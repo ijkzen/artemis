@@ -58,7 +58,7 @@ func ReadLazyContent(path string) (body string, ok bool) {
 	}
 	trimmed := strings.TrimRight(string(data), "\r\n")
 	trimmed, _ = truncateAtLine(trimmed, MaxFileBytes)
-	return wrap(true, trimmed), true
+	return wrap(true, trimmed, NewNonce()), true
 }
 
 func withinRoot(root, dir string) bool {

@@ -177,6 +177,14 @@ type Env struct {
 	SearchBinDir string
 	// ShellPath overrides shell discovery. Empty discovers bash then sh.
 	ShellPath string
+	// ShellDefaultTimeoutMs is the foreground default timeout in ms (<=0 uses 120000).
+	ShellDefaultTimeoutMs int64
+	// ShellMaxTimeoutMs caps shell timeouts in ms (<=0 uses 600000).
+	ShellMaxTimeoutMs int64
+	// ToolOutputMaxLines caps inline tool result lines (<=0 uses 2000).
+	ToolOutputMaxLines int64
+	// ToolOutputMaxBytes caps inline tool result bytes (<=0 uses 51200).
+	ToolOutputMaxBytes int64
 	// Jobs starts background shell runs. Nil makes a background call fail.
 	Jobs JobStarter
 	// Questions asks the user and blocks. Nil makes a question call fail
@@ -314,6 +322,14 @@ type Options struct {
 	SearchBinDir string
 	// ShellPath overrides shell discovery.
 	ShellPath string
+	// ShellDefaultTimeoutMs overrides the shell default timeout (<=0 uses default).
+	ShellDefaultTimeoutMs int64
+	// ShellMaxTimeoutMs overrides the shell maximum timeout (<=0 uses default).
+	ShellMaxTimeoutMs int64
+	// ToolOutputMaxLines overrides the inline output line cap (<=0 uses default).
+	ToolOutputMaxLines int64
+	// ToolOutputMaxBytes overrides the inline output byte cap (<=0 uses default).
+	ToolOutputMaxBytes int64
 	// Jobs starts background shell runs. Nil makes a background call fail.
 	Jobs JobStarter
 	// Questions asks the user and blocks. Nil makes a question call fail
@@ -333,7 +349,7 @@ type Options struct {
 type Runtime struct {
 	// builtins are the static tools keyed by name.
 	builtins map[string]Tool
-	// definitions is the sorted advertised static set.
+	// definitions is the sorted advertised set.
 	definitions []provider.ToolDefinition
 	dynamic     DynamicTools
 	gate        Authorizer
@@ -342,6 +358,10 @@ type Runtime struct {
 	attachments AttachmentStore
 	searchBin   string
 	shellPath   string
+	shellDefMs  int64
+	shellMaxMs  int64
+	outMaxLines int64
+	outMaxBytes int64
 	jobs        JobStarter
 	questions   QuestionAsker
 	todos       TodoStore
@@ -365,6 +385,10 @@ func NewRuntime(opts Options) *Runtime {
 		attachments: opts.Attachments,
 		searchBin:   opts.SearchBinDir,
 		shellPath:   opts.ShellPath,
+		shellDefMs:  opts.ShellDefaultTimeoutMs,
+		shellMaxMs:  opts.ShellMaxTimeoutMs,
+		outMaxLines: opts.ToolOutputMaxLines,
+		outMaxBytes: opts.ToolOutputMaxBytes,
 		jobs:        opts.Jobs,
 		questions:   opts.Questions,
 		todos:       opts.Todos,
@@ -490,6 +514,18 @@ func (r *Runtime) Execute(ctx context.Context, env *Env, call Call) (*Result, *F
 	}
 	if filled.ShellPath == "" {
 		filled.ShellPath = r.shellPath
+	}
+	if filled.ShellDefaultTimeoutMs <= 0 {
+		filled.ShellDefaultTimeoutMs = r.shellDefMs
+	}
+	if filled.ShellMaxTimeoutMs <= 0 {
+		filled.ShellMaxTimeoutMs = r.shellMaxMs
+	}
+	if filled.ToolOutputMaxLines <= 0 {
+		filled.ToolOutputMaxLines = r.outMaxLines
+	}
+	if filled.ToolOutputMaxBytes <= 0 {
+		filled.ToolOutputMaxBytes = r.outMaxBytes
 	}
 	if filled.Jobs == nil {
 		filled.Jobs = r.jobs

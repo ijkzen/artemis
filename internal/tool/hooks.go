@@ -240,9 +240,10 @@ type shellInvocation struct {
 // and child environment; an external working directory it selects is
 // authorized by the ordinary external_directory check.
 func prepareShellInvocation(env *Env, shell ShellSpec, workdir *pathjail.Target, in shellInput) (shellInvocation, *Error) {
+	defTimeoutMs, maxTimeoutMs := shellTimeoutLimits(env)
 	timeoutMs := int64(0)
 	if !in.Background {
-		timeoutMs = shellDefaultTimeout
+		timeoutMs = defTimeoutMs
 	}
 	if in.Timeout != nil {
 		timeoutMs = *in.Timeout
@@ -300,10 +301,10 @@ func prepareShellInvocation(env *Env, shell ShellSpec, workdir *pathjail.Target,
 	}
 	if event.Timeout != float64(invocation.timeoutMs) {
 		if math.IsNaN(event.Timeout) || math.IsInf(event.Timeout, 0) || event.Timeout < 0 ||
-			event.Timeout > shellMaxTimeout {
+			event.Timeout > float64(maxTimeoutMs) {
 			return shellInvocation{}, &Error{
 				Type:    "invalid_tool_input",
-				Message: fmt.Sprintf("Invalid input for tool shell: timeout must be between 0 and %d ms.", shellMaxTimeout),
+				Message: fmt.Sprintf("Invalid input for tool shell: timeout must be between 0 and %d ms.", maxTimeoutMs),
 			}
 		}
 		invocation.timeoutMs = int64(math.Ceil(event.Timeout))

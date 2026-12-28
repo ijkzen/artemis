@@ -82,7 +82,7 @@ type shellPayload struct {
 }
 
 // parseShellInput decodes and validates the strict input shape.
-func parseShellInput(input json.RawMessage) (shellInput, *Error) {
+func parseShellInput(input json.RawMessage, maxTimeoutMs int64) (shellInput, *Error) {
 	var in shellInput
 	if len(input) == 0 {
 		return in, invalidInput("shell", "input must be a JSON object")
@@ -122,10 +122,10 @@ func parseShellInput(input json.RawMessage) (shellInput, *Error) {
 		if *in.Timeout < 0 {
 			return in, invalidInput("shell", "timeout must not be negative")
 		}
-		if *in.Timeout > shellMaxTimeout {
+		if *in.Timeout > maxTimeoutMs {
 			return in, &Error{
 				Type:    "timeout_exceeds_max",
-				Message: fmt.Sprintf("The timeout exceeds the %d ms maximum.", shellMaxTimeout),
+				Message: fmt.Sprintf("The timeout exceeds the %d ms maximum.", maxTimeoutMs),
 			}
 		}
 	}
@@ -135,7 +135,8 @@ func parseShellInput(input json.RawMessage) (shellInput, *Error) {
 // Prepare implements Tool. It resolves the shell and workdir, scans the
 // command, and builds every permission check before anything runs.
 func (sh *Shell) Prepare(input json.RawMessage, env *Env) (*Plan, error) {
-	in, inputErr := parseShellInput(input)
+	_, maxTimeoutMs := shellTimeoutLimits(env)
+	in, inputErr := parseShellInput(input, maxTimeoutMs)
 	if inputErr != nil {
 		return nil, inputErr
 	}
@@ -653,7 +654,8 @@ func runManagedForeground(ctx context.Context, env *Env, invocation shellInvocat
 	if output == "" {
 		output = "Command completed with no output."
 	}
-	bounded := boundResultText(output)
+	maxLines, maxBytes := outputCaps(env)
+	bounded := boundResultText(output, maxLines, maxBytes)
 	outputPath := ""
 	if bounded.Truncated {
 		outputPath = spillToolOutput(env.ToolOutputDir, env.CallID, output)
@@ -787,7 +789,8 @@ func runDirectForeground(ctx context.Context, env *Env, invocation shellInvocati
 	if output == "" {
 		output = "Command completed with no output."
 	}
-	bounded := boundResultText(output)
+	maxLines, maxBytes := outputCaps(env)
+	bounded := boundResultText(output, maxLines, maxBytes)
 	outputPath := ""
 	if bounded.Truncated {
 		outputPath = spillToolOutput(env.ToolOutputDir, env.CallID, output)

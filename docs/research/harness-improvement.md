@@ -452,3 +452,10 @@
 - `adaptive-rejection-sampler`：Base `[0.0 超时, 0.0 空文本 succeeded]` → P0 `[0.0 超时, 1.0（虽超时但已解出、最终回复 987 字符）]`。
 
 **结论**：根因假设得到同模型同环境直接验证——接上 `openai-chat` 思考回放直接消除了推理失忆和大思考重算（主回合思考量减半、大思考爆发降为 1/4），`finish_reason` 与空回合处理清零了空回复假成功；效率和超时显著改善，通过率在同向样本上小升（仍需 n≥3–5 更大样本确认通过率差异）。复用工具：`bench/frontierharness/build_ab_job.py` 与 `compare_ab.py` 可用于后续 P1/P2 每项开关的同模型配对消融。
+
+### 后续状态补充：剩余 4 项 P0 也已落地（第二笔提交）
+- **P0-3**：`instruction.Options.Nonce` 支持调用方传入固定 tag token，`contextsnapshot.Manager` 按 `sessionID` 用 `sync.Map` 缓存一个会话级随机 nonce（不暴露给子进程环境），同会话跨 step 的 system prefix 字节一致；单测与 `daemon.Start` HTTP 抓包测试（带 `AGENTS.md` 的工作区）均验证 system 不变，变异测试改回空 nonce 即红。
+- **P0-4**：重写内置 `build`（验证交付契约、最小改动、shell 无持久 cwd/workdir、并行调用、todo、子代理边界、防失败重试与诚实收尾）与 `general` 提示词；`explore` 权限白名单与 prompt 保留 V2 对齐测试钉住的结构。
+- **P0-5**：`titleOutputLimit` 设为 **768**（既 >256 满足 `sdk/server` 标题思考余量约束，又 <1024 被外部 side-call 代理豁免）并给 title 请求设 `Options.ReasoningEffort: "low"`；后台标题沿用运行时取消 ctx，`Shutdown` 取消即退出（配挂死标题流关闭测试）。
+- **P0-6**：`tool.Options`/`tool.Env` 下发 `ShellDefaultTimeoutMs`、`ShellMaxTimeoutMs`、`ToolOutputMaxLines`、`ToolOutputMaxBytes` 并在 `daemon.go` 接入全局 `shell.*`/`toolOutput.*` 与 `shell.path`（`shell.path` 走原 `ShellPath` 字段），子代理 `MaxSubagentDepth`/`MaxSubagentFanOut` 接入 `limits.subagentDepth`/`subagentFanOut` 且不覆盖显式注入的 `agent.Options`。`daemon.Start` 行为测试验证自定义 `shell.path` wrapper 真被调用、`timeout > maxTimeoutMs` 被拒且不执行命令、`maxLines` 触发截断落盘提示。
+- 全量 `make check` 通过（`exit=0`）。以上改动仍保留在本地 `main`（未 push）。
