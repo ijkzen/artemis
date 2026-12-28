@@ -78,6 +78,10 @@ class StudySettings(CustomLogger):
         # Streaming completions deliver their final aggregated response here.
         _write_usage(response_obj, start_time, end_time, kwargs)
 
+    async def async_log_failure_event(self, kwargs, response_obj, start_time, end_time):
+        # Observational only: records failures without changing requests/retries.
+        _write_failure(response_obj, start_time, end_time, kwargs)
+
 
 def _write_usage(response_obj, start_time, end_time, kwargs):
     try:
@@ -96,6 +100,26 @@ def _write_usage(response_obj, start_time, end_time, kwargs):
             ),
             "model": kwargs.get("model"),
             "usage": data,
+        }
+        with open(USAGE_LOG, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record, default=str) + "\\n")
+    except Exception:
+        pass
+
+
+def _write_failure(response_obj, start_time, end_time, kwargs):
+    try:
+        record = {
+            "ts": time.time(),
+            "failure": True,
+            "error_type": type(response_obj).__name__ if response_obj is not None else "unknown",
+            "duration_ms": (
+                (end_time - start_time).total_seconds() * 1000
+                if start_time is not None and end_time is not None
+                else None
+            ),
+            "model": kwargs.get("model"),
+            "usage": {},
         }
         with open(USAGE_LOG, "a", encoding="utf-8") as fh:
             fh.write(json.dumps(record, default=str) + "\\n")
