@@ -565,12 +565,12 @@ func countNamedSpans(spans []telemetry.SpanRecord, name, attrKey, attrVal string
 	return n
 }
 
-// P1-1's exact current loadConversation counts (2 on auto skip, 3 on actual
-// compaction) and compaction-under-context.build span hierarchy are pinned.
+// P1-1 step-1 loadConversation counts after optimization (1 on auto skip, 2 on
+// actual compaction) and compaction-under-context.build span hierarchy are pinned.
 func TestCompactionTraceHierarchyAndP1ContextLoadBaseline(t *testing.T) {
 	t.Parallel()
 
-	t.Run("auto skip loads conversation twice", func(t *testing.T) {
+	t.Run("auto skip loads conversation once", func(t *testing.T) {
 		t.Parallel()
 		store, session := newCompactionSession(t)
 		seedCompactionTurn(t, store, session.ID, "old question", strings.Repeat("short ", 50))
@@ -590,8 +590,8 @@ func TestCompactionTraceHierarchyAndP1ContextLoadBaseline(t *testing.T) {
 			t.Fatalf("execution status = %s, want succeeded", exec.Status)
 		}
 		ta := assertSingleRootConservedTrace(t, col, store, session, "succeeded")
-		if loads := attrInt(t, ta.root, "artemis.context_loads"); loads != 2 {
-			t.Errorf("auto-skip loadConversation count = %d, want 2 (P1-1 current baseline; target 1)", loads)
+		if loads := attrInt(t, ta.root, "artemis.context_loads"); loads != 1 {
+			t.Errorf("auto-skip loadConversation count = %d, want 1 (P1-1 step-1 target reached)", loads)
 		}
 		if n := countNamedSpans(ta.spans, "compaction", "", ""); n != 0 {
 			t.Errorf("skipped auto compaction emitted %d compaction spans, want 0 (only attempted compactions open spans)", n)
@@ -615,7 +615,7 @@ func TestCompactionTraceHierarchyAndP1ContextLoadBaseline(t *testing.T) {
 		}
 	})
 
-	t.Run("auto compact loads three times and nests compaction under context.build", func(t *testing.T) {
+	t.Run("auto compact loads twice and nests compaction under context.build", func(t *testing.T) {
 		t.Parallel()
 		store, session := newCompactionSession(t)
 		longAnswer := strings.Repeat("context ", 5_000) // ~10k tokens, crosses 5k ceiling
@@ -640,8 +640,8 @@ func TestCompactionTraceHierarchyAndP1ContextLoadBaseline(t *testing.T) {
 			t.Fatalf("execution = %+v, want succeeded after compaction", exec)
 		}
 		ta := assertSingleRootConservedTrace(t, col, store, session, "succeeded")
-		if loads := attrInt(t, ta.root, "artemis.context_loads"); loads != 3 {
-			t.Errorf("auto-compact loadConversation count = %d, want 3 (P1-1 current baseline; step-1 target 2)", loads)
+		if loads := attrInt(t, ta.root, "artemis.context_loads"); loads != 2 {
+			t.Errorf("auto-compact loadConversation count = %d, want 2 (P1-1 step-1 target reached, down from 3)", loads)
 		}
 		var compactionSpan *telemetry.SpanRecord
 		byID := map[string]telemetry.SpanRecord{}

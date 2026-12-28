@@ -451,11 +451,15 @@ func (s *Store) ListCompactions(ctx context.Context, sessionID string) ([]Compac
 // LatestCompaction returns the session's newest completed compaction. Running
 // and failed attempts never bound model context.
 func (s *Store) LatestCompaction(ctx context.Context, sessionID string) (*Compaction, error) {
+	return s.latestCompaction(ctx, s.Read, sessionID)
+}
+
+func (s *Store) latestCompaction(ctx context.Context, q queryRower, sessionID string) (*Compaction, error) {
 	if s.SchemaVersion < compactionSchemaVersion {
-		return scanLegacyCompaction(s.Read.QueryRowContext(ctx, compactionSelectLegacy+`
+		return scanLegacyCompaction(q.QueryRowContext(ctx, compactionSelectLegacy+`
 			WHERE session_id = ? ORDER BY created_ms DESC, id DESC LIMIT 1`, sessionID))
 	}
-	return scanCompaction(s.Read.QueryRowContext(ctx, compactionSelect+`
+	return scanCompaction(q.QueryRowContext(ctx, compactionSelect+`
 		WHERE session_id = ? AND status = 'completed'
 		ORDER BY start_seq DESC, created_ms DESC, id DESC LIMIT 1`, sessionID))
 }

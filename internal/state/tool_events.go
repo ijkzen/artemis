@@ -52,11 +52,24 @@ type ToolExchange struct {
 // terminal result when one is recorded. A call with an empty Status is open:
 // crash recovery closes those with server_restarted before serving.
 func (s *Store) ToolExchanges(ctx context.Context, sessionID string) ([]ToolExchange, error) {
-	rows, err := s.Read.QueryContext(ctx, `
+	return toolExchanges(ctx, s.Read, sessionID, 0)
+}
+
+// toolExchanges reads tool events on q. When afterSeq > 0, only events with
+// seq > afterSeq are scanned; callers using a checkpoint creation boundary
+// must only keep exchanges belonging to messages after that boundary (tail
+// assistant tool.called/success/failed events all follow message.started).
+func toolExchanges(ctx context.Context, q queryContexter, sessionID string, afterSeq int64) ([]ToolExchange, error) {
+	query := `
 		SELECT type, version, data_json FROM events
-		WHERE session_id = ? AND type IN (?, ?, ?)
-		ORDER BY seq`, sessionID,
-		protocol.EventToolCalled, protocol.EventToolSuccess, protocol.EventToolFailed)
+		WHERE session_id = ? AND type IN (?, ?, ?)`
+	args := []any{sessionID, protocol.EventToolCalled, protocol.EventToolSuccess, protocol.EventToolFailed}
+	if afterSeq > 0 {
+		query += ` AND seq > ?`
+		args = append(args, afterSeq)
+	}
+	query += ` ORDER BY seq`
+	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("state: read tool exchanges: %w", err)
 	}

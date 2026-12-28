@@ -133,12 +133,21 @@ func (s *Store) activeInstructionPathsLegacy(ctx context.Context, sessionID stri
 // MessageCreationSeqs maps message IDs to the sequence of their opening
 // durable event (message.created for users, message.started for assistants).
 func (s *Store) MessageCreationSeqs(ctx context.Context, sessionID string) (map[string]int64, error) {
-	rows, err := s.Read.QueryContext(ctx, `
+	return messageCreationSeqs(ctx, s.Read, sessionID, 0)
+}
+
+func messageCreationSeqs(ctx context.Context, q queryContexter, sessionID string, afterSeq int64) (map[string]int64, error) {
+	query := `
 		SELECT json_extract(data_json, '$.messageID') AS id, MIN(seq)
 		FROM events
-		WHERE session_id = ? AND type IN (?, ?)
-		GROUP BY json_extract(data_json, '$.messageID')`,
-		sessionID, protocol.EventMessageCreated, protocol.EventMessageStarted)
+		WHERE session_id = ? AND type IN (?, ?)`
+	args := []any{sessionID, protocol.EventMessageCreated, protocol.EventMessageStarted}
+	if afterSeq > 0 {
+		query += ` AND seq > ?`
+		args = append(args, afterSeq)
+	}
+	query += ` GROUP BY json_extract(data_json, '$.messageID')`
+	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("state: read message creation sequences: %w", err)
 	}
@@ -160,10 +169,19 @@ func (s *Store) MessageCreationSeqs(ctx context.Context, sessionID string) (map[
 // MessageNotices maps message IDs to their creation notice (synthetic, restart,
 // or empty for ordinary user prompts).
 func (s *Store) MessageNotices(ctx context.Context, sessionID string) (map[string]string, error) {
-	rows, err := s.Read.QueryContext(ctx, `
+	return messageNotices(ctx, s.Read, sessionID, 0)
+}
+
+func messageNotices(ctx context.Context, q queryContexter, sessionID string, afterSeq int64) (map[string]string, error) {
+	query := `
 		SELECT json_extract(data_json, '$.messageID'), COALESCE(json_extract(data_json, '$.notice'), '')
-		FROM events WHERE session_id = ? AND type = ?`,
-		sessionID, protocol.EventMessageCreated)
+		FROM events WHERE session_id = ? AND type = ?`
+	args := []any{sessionID, protocol.EventMessageCreated}
+	if afterSeq > 0 {
+		query += ` AND seq > ?`
+		args = append(args, afterSeq)
+	}
+	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("state: read message notices: %w", err)
 	}

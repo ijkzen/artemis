@@ -857,7 +857,8 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, tu
 	// snapshot: the boundary is clean and the request rebuilds from the durable
 	// checkpoint. An unknown context window skips auto and only overflow fires.
 	target := r.compactionTargetFor(ctx, sessionID, workspaceID, execution)
-	_, compactErr := r.compactAndRebuild(ctx, target, protocol.CompactionTriggerAuto)
+	request, _, compactErr := r.compactAndRebuild(ctx, target, protocol.CompactionTriggerAuto)
+	var err error
 	if ctx.Err() != nil {
 		return nil, errInterrupted
 	}
@@ -876,13 +877,18 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, tu
 		r.log.Error("agent: compact at the context ceiling", "session", sessionID, "error", compactErr)
 		return nil, &turnFailure{code: "compaction_failed", message: "cannot compact the conversation"}
 	}
-
-	request, _, err := r.providerRequest(ctx, sessionID)
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, errInterrupted
+	if request == nil {
+		// Fallback only when compactAndRebuild did not hand back a reusable
+		// request (non-nil request is already provided on success, routine
+		// skip, and nothing-to-compact paths).
+		var loadErr error
+		request, _, loadErr = r.providerRequest(ctx, sessionID)
+		if loadErr != nil {
+			if ctx.Err() != nil {
+				return nil, errInterrupted
+			}
+			return nil, &turnFailure{code: "internal_error", message: "cannot read the conversation"}
 		}
-		return nil, &turnFailure{code: "internal_error", message: "cannot read the conversation"}
 	}
 	execution.step++
 	step := execution.step
@@ -1102,7 +1108,7 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, tu
 			text.Len() == 0 && len(calls) == 0 && reasoning.length() == 0 && !overflowCompacted {
 			overflowCompacted = true
 			overflowTarget := r.compactionTargetFor(ctx, sessionID, workspaceID, execution)
-			rebuilt, compactErr := r.compactAndRebuild(ctx, overflowTarget, protocol.CompactionTriggerOverflow)
+			rebuilt, _, compactErr := r.compactAndRebuild(ctx, overflowTarget, protocol.CompactionTriggerOverflow)
 			if ctx.Err() != nil {
 				r.closeOpenMessage(ctx, sessionID, messageID, text.String(), r.normalizeUsage(ctx, workspaceID, execution.model, rawUsage), &reasoning)
 				return nil, errInterrupted

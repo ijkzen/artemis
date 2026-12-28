@@ -97,7 +97,7 @@ Go 中任何 goroutine 的未捕获 panic 都会终止进程。title/background 
 
 ### P1-1：每个 step 重复全量重建，compaction 没有降低存储扫描成本
 
-**状态：源码确定；Phase 1 已补 `loadConversation` 次数指标/根 span 属性（`artemis.agent.context_load.duration`、`artemis.context_loads`）和 `RuntimeContextBuild` 稳态基准，并已把当前 2/3 次全量读取与 checkpoint 后仍全量扫描的基线测出并钉死（见 §7）；P1-1 优化本身未实施。**
+**状态：已修复（Phase 2 子项 1 完成，ADR-0031）**。Phase 2 已把 auto-skip 的 `loadConversation` 从 2 次降到 1 次、完整压缩步从 3 次降到 2 次（复用一致 snapshot 与已重建请求），并将 checkpoint 边界下推到单只读事务内的 SQL 查询（legacy `structured` 行走全量兼容分支）。实测 `auto-skip` 在 10k checkpoint 后历史的 mean 耗时降低 **97.8%**、SQL 行数从 `50,103` 降到恒定 **52**、`allocs/op` 从 ~50.2 万降到 ~1,030；无 checkpoint 的 `auto-skip` 加载次数与扫描量精确减半、耗时 -46.7%。完整前后对比表与 `make check exit=0` 见 **§8.1**；下文「原始缺口/诊断」保留作历史基线。
 
 **P1-1 基线说明（Phase 1 实测）**：上述 2 次/3 次 `loadConversation` 已由 `TestCompactionTraceHierarchyAndP1ContextLoadBaseline` 和 `artemis.context_loads` 根 span 属性断言钉死，`BenchmarkRuntimeContextBuild` 实测的 SQL 扫描行数与上下文构建耗时见 §7 的 Phase 1 基线表；其中 `checkpoint=after` 固定 20 条活跃尾部消息但扫描行数仍随 checkpoint 前旧历史增长，直接量化了“compaction 限制 token 未限制 SQLite 扫描”的当前行为。
 
@@ -365,7 +365,7 @@ invoke_agent（gen_ai.operation.name=invoke_agent，每个 execution 唯一 root
 **Phase 1 最小落地范围与上表关系**：第 5 节 Phase 1 只要求四个最小套件（`RuntimeContextBuild`、`RuntimeScheduling`、`RuntimeCancellation`、`RuntimeCrashMatrix`），本轮已全部落地；上表中另外四个套件（`RuntimeToolScheduling`、`RuntimeStreamRecovery`、`RuntimeDeltaFanout`、`RuntimeSessionChurn`）对应 P2-2/P1-3/P2-6/P2-5 的行为改动验收，留待相应修复阶段实施，避免在只加观测阶段为未落地的策略预写空基准。落地参数有两处与上表示例值不同，均已在 ADR-0030 记录理由：
 
 1. `RuntimeScheduling` 的 store fault 落在 `inbox_items` SQL 查询延迟 `0/5/20ms` 而非 `0/50/200ms`：实测 8 个 session 一轮会触发约 45 条 `inbox_items` 查询，50/200ms 逐条延迟串行叠加到约 2.3s/9.2s 每轮（正式参数确定前的初步试跑 `b.N=1` 实测为 2.33s 和 9.17s/op），主要反映“查询次数 × 固定延迟”而非调度器竞争行为；0/5/20ms 保留毫秒级存储抖动对调度延迟的影响且基准可在合理时间收敛。SQL tap 的 `delayNS` 支持任意时长，后续压测仍可自行加大。
-2. `RuntimeContextBuild` 在单一 store 上用**零写入稳态路径**测量 `context-load`（1 次 `providerRequest`，即 `auto` 关闭时的加载）与 `auto-skip`（`compactAndRebuild` 跳过 + `providerRequest`，实测 `context_loads/op` 为 1 与 2），历史规模取 100/1k/10k 条消息，checkpoint 维度为 `none`/`after`（真实手动 checkpoint + 固定 20 条 checkpoint 后消息）。`auto-compact` 全量压缩步本身会写 checkpoint 导致状态跨轮漂移，其每次 step 3 次 `loadConversation`（对比 `auto` 关闭 1 次、skip 2 次）由专门的 `context_loads` 不变量测试精确断言，避免基准为追求稳态而测假路径。
+2. `RuntimeContextBuild` 在单一 store 上用**零写入稳态路径**测量 `context-load`（1 次 `providerRequest`，即 `auto` 关闭时的加载）与 `auto-skip`（`compactAndRebuild` 跳过 + `providerRequest`，Phase 1 基线时实测 `context_loads/op` 为 1 与 2；Phase 2 P1-1 后为 1 与 1，见 §8.1），历史规模取 100/1k/10k 条消息，checkpoint 维度为 `none`/`after`（真实手动 checkpoint + 固定 20 条 checkpoint 后消息）。`auto-compact` 全量压缩步本身会写 checkpoint 导致状态跨轮漂移，其每次 step 3 次 `loadConversation`（对比 `auto` 关闭 1 次、skip 2 次）由专门的 `context_loads` 不变量测试精确断言，避免基准为追求稳态而测假路径。
 
 ### 4.3 实验纪律
 
@@ -391,7 +391,7 @@ invoke_agent（gen_ai.operation.name=invoke_agent，每个 execution 唯一 root
 
 ### Phase 2：确定性强、可独立验收的优化
 
-- P1-1 先将“auto 开启且未压缩”路径的两次读取降为一次，实际压缩路径通过复用已重建 request 从三次降为两次；再做带 legacy 兼容分支的 active-boundary 查询，两步分开 benchmark。
+- **已完成 P1-1**：先将 auto 未压缩路径读取 2→1、实际压缩路径复用已重建 request 3→2，再将 checkpoint active boundary 下推到单只读事务的 SQL 查询（带 legacy 兼容分支）；两步归因拆分与前后基准对比见 §8.1 与 ADR-0031。
 - P1-2 建立统一工具取消/deadline/unknown-outcome 契约。
 - P1-3 只对明确安全且已 settle 的工具实现 committed-result 恢复；runtime 主动重复调用旧工具保持 0，mutation/unknown 走单独策略。
 - P2-5 补缓存生命周期；P2-6 以 fake-provider 数据选择合批参数。
@@ -646,3 +646,53 @@ Overhead 基准第一版在同一个 session 上连跑 2,000 轮且未设置 `Co
 - 结果：**`make_check_exit=0`**，日志 `--- FAIL` / `^FAIL` 行数为 **0**，`panic` 行数为 0；本地时间窗 `2026-12-29T06:02:58`–`06:04:47`（墙钟 **108.1s**，分片+测试缓存生效下包含本轮全部新增测试）。
 - 覆盖的 `== target ==` 段落全部跑完：`test-fast`（输出分片全 `ok`：`__internal_ui (30s)`、`__internal_mobileui (30s)`、`__internal_daemon (89s)`、`__internal_state (89s)`、`__sdk_server (89s)`、`__internal_agent (108s)`、`rest (103s)`）、`snapshot-check`、`gen-check`（零生成代码漂移）、`fmt-check`、`vet`、`test-i18n`、`designlint`、`build`（`bin/artemisd`、`bin/artemis`、`bin/artemis-relay` 全部构建成功）、`mygo-i18n-check`（`1,332 messages in en, zh-Hans`，本轮零新增用户可见 UI 文案）、`lint`（全仓 `./cmd/... ./internal/... ./protocol/... ./sdk/... ./examples/...` 结果 **`0 issues.`**）。
 - 结论：在默认 `agent.Options.Telemetry == nil` 下，全仓现有测试、竞态检测、设计规范、i18n、生成代码与 lint 闸门零回归；Phase 1 所有新增夹具不变量测试与观测回归测试均随 `make check` 在 `-race` 下执行通过。本轮**未运行真实模型任务 A/B**（Phase 1 不改运行默认值，任务质量 A/B 无对象可比较，如实声明）。
+
+## 8. Phase 2 逐项实施与量化验收记录
+
+> 范围与节奏（2026-12-29 用户拍板）：按报告 §5 依次完成整个 Phase 2 五项（P1-1 → P1-2 → P1-3 → P2-5 → P2-6），**每个子项独立通过聚焦测试、基准对比与 `make check` 后直提 `main`（不建分支、不 push）**。Phase 1 的 §7 实测数字保持历史基线原貌；Phase 2 各项前后对比记录在本节。
+
+### 8.1 子项 1：P1-1 上下文加载去重与 active-boundary 存储下推
+
+**设计文档**：[ADR-0031](../adr/0031-conversation-snapshot-consistency-and-boundary-reads.md)（含 OpenCode `session/history.ts:78-135` 边界 SQL + 单事务加载、Codex/ZCode 常驻内存历史取舍、以及 Artemis 因外部 `AdmitPrompt`/`LoadInstructions` 可随时追加 `message.created` 而不采用内存真相源的论证）。`GLOSSARY.md` 新增 **Conversation snapshot** 词条并区分文件树 **Session snapshot**。
+
+**落地的两层改动**：
+
+1. **Step 1 复用同一次一致 snapshot / 请求（`2→1` 与 `3→2`）**：`runCompactionWithSnapshot` 把 `compactionMutex` 内加载的 snapshot 传给 `compactAndRebuild`——routine skip 直接用该 snapshot `requestForSnapshot` 构建请求（`auto-skip` 的 `loadConversation` 从 **2 次降为 1 次**；`auto` 关闭时在 `runCompaction` 门槛前跳过，由 `compactAndRebuildInner` 自己做 1 次 `providerRequest`，保持 1 次）；实际压缩时 `runStep` 复用 `compactAndRebuildInner` 在 `CompleteCompaction` 后已重建的请求（完整压缩步从 **3 次降为 2 次**，不再丢弃已重建请求后第三次重读）。`ErrNothingToCompact` 复用 pre-fail snapshot（`status='failed'` 行不会成为 `LatestCompaction`）。`overflow` 分支原本就已复用 `rebuilt`，保持不变。
+2. **Step 2 单只读事务 + checkpoint 边界 SQL 下推（legacy 兼容分支）**：`loadConversation` 改走新增的 `state.Store.ReadConversation`——在 reader 池（`query_only(1)`）上**开启一个只读事务**，`LatestCompaction` 与其余 5 条查询全部在同一事务内执行（`s.Read` 后台连接不再有跨查询撕裂快照），返回后 `Rollback` 释放 WAL 读标记。最新 completed compaction 为 `checkpoint` 且边界 seq > 0 时，messages（按 opening 事件 `seq > boundarySeq` 子查询）、attachments、tool events（扫 `seq > boundarySeq` 后按返回消息 ID 过滤；tail assistant 的 `tool.called`/`success`/`failed` 全部在其 `message.started` 之后故必在窗口内）、creation seqs、notices 全部在 SQL 过滤；Go 侧 `activeHistoryAfter` 等谓词原样保留做第二道过滤。非 checkpoint 的 legacy `structured` 行或边界 ≤0 走同事务内的全量兼容分支，保住 `FirstKeptMessageID` 索引回退和 `effectiveRecent` 从旧消息序列化 `<recent-context>` 的行为。
+3. **边界与账本不变量**：不引入常驻内存会话历史缓存或 idle session map（ADR-0020）；无 OpenAPI/wire/迁移变更；`Telemetry == nil` 关闭路径 `ReadConversation` 只跑一次（`loadConversation` 的 telemetry 计时器仍只在 `r.opts.Telemetry != nil` 时注册）。请求一致语义：本步请求绑定到 compaction 判断时的单一一致快照，外部写者在快照与 provider 请求之间追加的消息在下一步请求可见（不会跨 5 张投影表撕裂本步视图）。
+
+**新增/更新的测试验收（均带 `-race` 实跑通过）**：
+
+- `internal/state` `TestReadConversationConsistentSnapshotAndBoundaryBranch`：验证 checkpoint 边界分支只返回边界后 10 条消息且 `Seqs` 全部 > 边界；在并发外部 `AdmitPrompt` 写协程持续写入下连读 40 次，每个返回 message 都有非零 `Seqs[m.ID]`（零跨查询撕裂）。
+- `internal/agent` `TestBoundaryLoadConversationMatchesFullLoadParity`：用两次真实 checkpoint 压缩 + 含附件/reasoning/工具成功与失败/合成 notice/外部 pending prompt 的历史，对比 `loadConversation`+`requestForSnapshot` 与「公开 store getters 全量加载参照快照」的 `requestForSnapshot` —— **JSON 字节完全相等、`activeHistory` 消息序列完全相同**，且 bounded 快照的消息数严格等于活跃 tail 数（远小于全表消息数）。legacy `structured` 且 `Recent=""` 行验证走全量分支（`BoundarySeq=0`）、请求与全量参照字节一致、且 `<recent-context>` 块含旧保留消息文本。
+- `TestBoundaryPushDownScalesIndependentOfPreCheckpointHistory`：checkpoint 后固定 20 条活跃消息，checkpoint 前旧历史从 **200 → 4,000（20 倍）** 时，两者各自与**本库全量参照**请求字节一致、活跃消息条数相同，且单步 SQL 结果行数 `large <= small + 2`（实测近乎相等）且 `< 2000`。
+- `TestContextBuildBenchmarkFixturesScalingAndLoadCounts` 更新为优化后目标：`auto` 关与 `auto-skip` 单步 `context_load` 计数 delta 均为 **1**，`checkpoint=after` 单步 SQL 行 `< 500`（10k 前基线是 `50,103`）。
+- 现有 `TestCompactionTraceHierarchyAndP1ContextLoadBaseline` 从记录现状的 2/3 翻转为目标 **1（auto skip）/ 2（auto compact）**，live 全链路 `-race` 测试通过；span 树变化（skip 时请求构建并入 `compactAndRebuild` 的单个 `context.build` span，少一个 `context.build` span，最小 turn 总 span 数 **15 → 14**）已同步更新 `overheadExpectedSpansPerTurn` 并在 ADR-0030 顶部加修订指针（Phase 1 基线数字不改）。
+
+**`BenchmarkRuntimeContextBuild` 前后正式对比**：
+
+- 同机（Apple M4 Pro / Go 1.27.4）、`GODEBUG=goindex=0`、无 `-race`、预编译二进制 `-benchtime=200ms -test.count=5`、跑前 CPU 空闲 `83.91%`（忙碌 **16.09%**，<30%）。旧值来自 Phase 1 正式基线日志 `/tmp/artemis-p1-bench-context.txt`，新值来自同一参数预编译二进制 `/tmp/artemis-agent-p2-1-bench.test`（SHA-256 `8f49d331dc88463e142b975ddfef5afe2ed1c7ad38eeaae447a9abb1f0c0bdd1`），原始行 120 条（24 格 × 5 轮）全部通过（`context_bench_rc=0`，无 FAIL）。下表为各格 5 轮 median。
+
+| mode | history | checkpoint | 加载次数/op 前→后(on) | SQL 查询/op 前→后(off) | SQL 行/op 前→后(off) | mean ns/op off 前→后(ms) | mean ns/op on 前→后(ms) |
+|---|---|---|---|---|---|---|---|
+| context-load | 100 | none | 1 → 1 | 6 → 8 | 250 → 251 | 0.397 → 0.475 | 0.367 → 0.493 |
+| context-load | 100 | after | 1 → 1 | 6 → 8 | 301 → 52 | 0.420 → 0.279 | 0.434 → 0.291 |
+| context-load | 1k | none | 1 → 1 | 6 → 8 | 2,500 → 2,501 | 2.963 → 3.515 | 3.068 → 3.603 |
+| context-load | 1k | after | 1 → 1 | 6 → 8 | 2,551 → 52 | 3.027 → 0.434 | 3.144 → 0.444 |
+| context-load | 10k | none | 1 → 1 | 6 → 8 | 25,000 → 25,001 | 30.848 → 36.410 | 31.824 → 33.572 |
+| context-load | 10k | after | 1 → 1 | 6 → 8 | 25,051 → 52 | 29.651 → 1.288 | 30.718 → 1.287 |
+| auto-skip | 100 | none | 2 → 1 | 15 → 9 | 501 → 251 | 0.748 → 0.478 | 0.777 → 0.493 |
+| auto-skip | 100 | after | 2 → 1 | 15 → 9 | 603 → 52 | 0.876 → 0.286 | 0.907 → 0.291 |
+| auto-skip | 1k | none | 2 → 1 | 15 → 9 | 5,001 → 2,501 | 6.098 → 3.292 | 6.306 → 3.383 |
+| auto-skip | 1k | after | 2 → 1 | 15 → 9 | 5,103 → 52 | 6.187 → 0.440 | 6.367 → 0.443 |
+| auto-skip | 10k | none | 2 → 1 | 15 → 9 | 50,001 → 25,001 | 61.906 → 32.989 | 63.844 → 34.162 |
+| auto-skip | 10k | after | 2 → 1 | 15 → 9 | 50,103 → 52 | 59.227 → 1.304 | 61.038 → 1.302 |
+
+**关键读数（全部来自上表原始日志实算）**：
+
+- **`auto-skip`（日常最常见路径）**：`context_loads/op` 12 格全部 **2 → 1**，SQL 查询数 **15 → 9**（`compactionTargetFor` 2 + `runCompaction` 一次 `ReadConversation` 6 + `ListPendingItems` 1 = 9；少了整整一次 6 查询的 `loadConversation`）。无 checkpoint（只能去重、不能下推边界）的 10k 场景：SQL 行 `50,001 → 25,001`（精确减半），`allocs/op` `510,576 → 260,398`（减半），`B/op` `61,167 → 35,452 KiB`（减半），mean 墙钟 off `61.91 → 32.99ms`（**-46.7%**）、on `63.84 → 34.16ms`（**-46.5%**）。
+- **`checkpoint=after`（有活跃 checkpoint 的后续每步）**：SQL 结果行数在 `100` / `1k` / `10k` 旧历史下全部收敛为 **恒定 52 行**（原 `301` / `2,551` / `25,051` 甚至 auto-skip 的 `50,103` 行）——**彻底脱离 checkpoint 前历史规模**。 **两步归因拆分（回应“两步分开 benchmark”的归因要求）**：`auto-skip/checkpoint=none` 因尚无 checkpoint 可下推，正好单独隔离体现 Step 1 的效果（加载 2→1、行数与分配精确减半、mean 耗时 -46.7%）；`checkpoint=after` 则叠加 Step 2 边界下推——Step 1 单独作用只会把 `50,103` 行减半到约 `25,051` 行，Step 2 再把它从 `25,051` 压到 `52` 行。10k 下 `auto-skip` mean 墙钟 off `59.23 → 1.30ms`（**-97.8%**）、on `61.04 → 1.30ms`（**-97.9%**），`allocs/op` 从 **~50.2 万次降到 ~1,030 次（-99.8%）**，`B/op` 从 **~44.4 MiB 降到 ~405 KiB（-99.1%）**。即使 `context-load`（auto 关但仍每步请求构建）在 `checkpoint=after` 10k 下也从 `29.65ms → 1.29ms`（**-95.7%**）。
+- **如实说明的口径变化与未优化格**：① 本节新基准的 `runOnce` 两个模式统一走真实 `runStep` 的完整 pre-step 路径（`compactionTargetFor` + `compactAndRebuild`）；Phase 1 旧 `context-load` 行曾绕过这两步直接调 `providerRequest`（漏算了生产 `runStep` 必走的 `GetSession` 2 条 SQL/`sessions` 1 行和 `compactionMutex`/gate 开销）。因此 `context-load` 行的 `SQL 查询` 普遍 `+2`、`SQL 行` 普遍 `+1`，这是**基准口径补齐真实生产路径**而非运行时新增了 2 条查询；同口径看旧代码在生产 `runStep` 上 `context-load` 本来就会多走 `GetSession`（真实 `runStep` 生产代码本次未在 `GetSession` 上改动）。② 无 checkpoint 的 `context-load`（纯全量读 1 次）：不能下推边界（还没有 checkpoint），但新增了 `ReadConversation` 单只读事务包装与补齐的 `compactAndRebuild` 路径，mean 墙钟 off 从 `0.397→0.475ms`（100 条）/`30.85→36.41ms`（10k）、on 从 `31.82→33.57ms`（10k，5 轮分布 off 新值 `[35.02..37.04]` 及一次 `32.50` vs 旧 `[30.31..30.96]`）。这是一次全量加载场景下的轻微事务/基准路径成本，如实记录不粉饰；有 checkpoint 的稳态路径（长会话主路径）则全部大幅改善。③ 压缩步的 `3→2` 没有做成 `3→1`（报告 §P1-1 明确把 3→1 留作需额外内存合成字节/hash 证明的未来工作）；但压缩后那次 `providerRequest` 重读本身也走了边界下推，因此压缩后的重建扫描也大幅降低。正式压缩步的 `context_loads=2` 已由 live 测试断言。
+- **回归验证与门禁**：聚焦 `-race` 新测试与更新测试全过；`internal/state` 全包 `-race`（`rc=0`）与 `state`/`agent` 聚焦 `golangci-lint`（`0 issues.`）通过；`TestOverheadBenchmarkFixtureKeepsTurnShapeFixed`（更新为 14 spans/turn）`-race` 复跑通过，Overhead 冒烟四档 `spans/op` 全部 `14.00`、`dropped_spans_per_turn` 为 `0`。
+
+**`make check` 全量终验**：跑前 CPU `9.25% user, 6.90% sys`（忙碌 **16.15%**，<30% 门槛），后台执行 `make check` 日志落盘并显式追加退出码（`/tmp/artemis-p2-1-make-check.log`）：**`make_check_exit=0`**，`--- FAIL`/`^FAIL` 行数 **0**，全仓 `lint` **`0 issues.`**，`gen-check`/`fmt-check`/`designlint`/`build`/i18n/`snapshot-check` 全过，`test-fast` 七个分片输出全部 `ok`（`ui`/`mobileui`/`daemon`/`state`/`sdk_server`/`internal_agent`/`rest`），墙钟 200.5s（本地时间窗结束于 `2026-12-29T07:38:24`）。日志：`/tmp/artemis-p2-1-make-check.log`。

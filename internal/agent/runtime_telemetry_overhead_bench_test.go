@@ -46,7 +46,11 @@ func (e *spanCountingExporter) ExportSpans(ctx context.Context, batch []telemetr
 // exporter encode allocations on the worker are included too) plus spans/op and
 // file_bytes/op (event/file volume). Run with prebuilt test binary + /usr/bin/time
 // for CPU-seconds and peak RSS numbers (documented in agent-runtime-review.md).
-const overheadExpectedSpansPerTurn = int64(15)
+// overheadExpectedSpansPerTurn is 14 after P1-1 (was 15 in Phase 1 ADR-0030):
+// pre-step auto-skip request build now shares compactAndRebuild's outer
+// context.build span instead of opening a second context.build span for
+// providerRequest (context_loads on auto-skip drops 2 -> 1, spans/turn 15 -> 14).
+const overheadExpectedSpansPerTurn = int64(14)
 
 // runOverheadFixtureTurn executes one fixed-shape turn on a brand-new session
 // and returns after its durable execution.succeeded event is observed.

@@ -346,6 +346,11 @@ type compactionContextItem struct {
 	message    *state.Message
 }
 
+// conversationSnapshot is one consistent point-in-time read cut (see
+// state.ReadConversation). For checkpoint compactions pre-boundary messages are
+// intentionally absent because activeHistory/effectiveRecent only consume the
+// checkpoint Summary/Recent and the tail after boundarySeq; legacy non-checkpoint
+// rows keep the full message set for effectiveRecent/FirstKept serialization.
 type conversationSnapshot struct {
 	messages  []state.Message
 	exchanges []state.ToolExchange
@@ -362,29 +367,17 @@ func (r *Runtime) loadConversation(ctx context.Context, sessionID string) (*conv
 			traceFromContext(ctx).addContextLoad()
 		}()
 	}
-	messages, err := r.store.ListMessages(ctx, sessionID)
+	read, err := r.store.ReadConversation(ctx, sessionID)
 	if err != nil {
 		return nil, err
 	}
-	exchanges, err := r.store.ToolExchanges(ctx, sessionID)
-	if err != nil {
-		return nil, err
-	}
-	latest, err := r.store.LatestCompaction(ctx, sessionID)
-	if errors.Is(err, state.ErrNotFound) {
-		latest = nil
-	} else if err != nil {
-		return nil, err
-	}
-	seqs, err := r.store.MessageCreationSeqs(ctx, sessionID)
-	if err != nil {
-		return nil, err
-	}
-	notices, err := r.store.MessageNotices(ctx, sessionID)
-	if err != nil {
-		return nil, err
-	}
-	return &conversationSnapshot{messages: messages, exchanges: exchanges, latest: latest, seqs: seqs, notices: notices}, nil
+	return &conversationSnapshot{
+		messages:  read.Messages,
+		exchanges: read.Exchanges,
+		latest:    read.Latest,
+		seqs:      read.Seqs,
+		notices:   read.Notices,
+	}, nil
 }
 
 // activeHistory mirrors SessionHistory.load: it starts with the newest
@@ -892,14 +885,23 @@ func (r *Runtime) publishCompacting(sessionID, workspaceID string, active bool, 
 		protocol.EventSessionCompacting, sessionID, workspaceID, protocol.EventVersion1, data))
 }
 
-func (r *Runtime) compactAndRebuild(ctx context.Context, target compactionTarget, trigger protocol.CompactionTrigger) ([]provider.Message, error) {
+// compactAndRebuild runs threshold/overflow compaction and returns the rebuilt
+// provider history. On actual compaction (compacted=true, err=nil) the request
+// rebuilt after CompleteCompaction is returned so the caller reuses it instead
+// of reloading a third time (P1-1 step 1: 3 -> 2 loads). On routine skip
+// (err=errCompactionSkipped, compacted=false) request is non-nil and is built
+// from the SAME snapshot runCompaction just evaluated inside its lock
+// (P1-1 step 1: 2 -> 1 loads), unless skip happened before loading any snapshot
+// (auto disabled), in which case compactAndRebuildInner does one providerRequest
+// load itself so callers always get a non-nil request on skip.
+func (r *Runtime) compactAndRebuild(ctx context.Context, target compactionTarget, trigger protocol.CompactionTrigger) ([]provider.Message, bool, error) {
 	if r.opts.Telemetry == nil || contextBuildActive(ctx) {
 		return r.compactAndRebuildInner(ctx, target, trigger)
 	}
 	return r.compactAndRebuildTraced(ctx, target, trigger)
 }
 
-func (r *Runtime) compactAndRebuildTraced(ctx context.Context, target compactionTarget, trigger protocol.CompactionTrigger) (_ []provider.Message, retErr error) {
+func (r *Runtime) compactAndRebuildTraced(ctx context.Context, target compactionTarget, trigger protocol.CompactionTrigger) (_ []provider.Message, _ bool, retErr error) {
 	cctx, h := startContextSpanTrace(r.opts.Telemetry, ctx)
 	defer func() {
 		if p := recover(); p != nil {
@@ -915,22 +917,44 @@ func (r *Runtime) compactAndRebuildTraced(ctx context.Context, target compaction
 	return r.compactAndRebuildInner(cctx, target, trigger)
 }
 
-func (r *Runtime) compactAndRebuildInner(ctx context.Context, target compactionTarget, trigger protocol.CompactionTrigger) ([]provider.Message, error) {
-	record, skipped, err := r.runCompaction(ctx, target.sessionID, target, trigger, "")
+func (r *Runtime) compactAndRebuildInner(ctx context.Context, target compactionTarget, trigger protocol.CompactionTrigger) ([]provider.Message, bool, error) {
+	var preSnapshot *conversationSnapshot
+	record, skipped, err := r.runCompactionWithSnapshot(ctx, target.sessionID, target, trigger, "", &preSnapshot)
 	if err != nil {
-		return nil, err
+		if errors.Is(err, ErrNothingToCompact) && preSnapshot != nil {
+			// Failed compaction row never becomes LatestCompaction (which only
+			// selects completed rows), so preSnapshot still has the exact latest
+			// boundary and unchanged messages.
+			return r.requestForSnapshot(ctx, preSnapshot), false, err
+		}
+		return nil, false, err
 	}
 	if skipped || record == nil {
-		return nil, errCompactionSkipped
+		if preSnapshot != nil {
+			return r.requestForSnapshot(ctx, preSnapshot), false, errCompactionSkipped
+		}
+		request, _, loadErr := r.providerRequest(ctx, target.sessionID)
+		if loadErr != nil {
+			return nil, false, fmt.Errorf("%w: %w", errConversationRebuild, loadErr)
+		}
+		return request, false, errCompactionSkipped
 	}
 	request, _, err := r.providerRequest(ctx, target.sessionID)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", errConversationRebuild, err)
+		return nil, false, fmt.Errorf("%w: %w", errConversationRebuild, err)
 	}
-	return request, nil
+	return request, true, nil
 }
 
 func (r *Runtime) runCompaction(ctx context.Context, sessionID string, target compactionTarget, trigger protocol.CompactionTrigger, controlID string) (retRecord *state.Compaction, retSkipped bool, retErr error) {
+	return r.runCompactionWithSnapshot(ctx, sessionID, target, trigger, controlID, nil)
+}
+
+// runCompactionWithSnapshot behaves identically to runCompaction and, when
+// snapshotOut is non-nil, stores the snapshot loaded inside the per-session
+// compaction lock (nil if skip/exit happened before any snapshot load). The
+// snapshot itself is never mutated by compaction split or pending trimming.
+func (r *Runtime) runCompactionWithSnapshot(ctx context.Context, sessionID string, target compactionTarget, trigger protocol.CompactionTrigger, controlID string, snapshotOut **conversationSnapshot) (retRecord *state.Compaction, retSkipped bool, retErr error) {
 	lock := r.compactionMutex(sessionID)
 	lock.Lock()
 	defer lock.Unlock()
@@ -968,6 +992,9 @@ func (r *Runtime) runCompaction(ctx context.Context, sessionID string, target co
 	snapshot, err := r.loadConversation(ctx, sessionID)
 	if err != nil {
 		return nil, false, err
+	}
+	if snapshotOut != nil {
+		*snapshotOut = snapshot
 	}
 	items := r.activeHistory(snapshot)
 	// Pending (never-yet-delivered) inbox prompts stay out of the compaction

@@ -1,6 +1,6 @@
 # Opt-in runtime telemetry with label allowlists and dependency-free exporters
 
-**Status:** accepted (2026-12-29). Implements Phase 1 (P1-5) of `docs/research/agent-runtime-review.md`. Adds tracing, low-cardinality metrics, `artemisd run --json` execution observability fields, and runtime microbenchmarks **without changing any runtime scheduling, retry, cancellation, compaction, or recovery default**. P1-1 through P1-4 remain open and are not fixed by this decision.
+**Status:** accepted (2026-12-29). Amended by [ADR-0031](0031-conversation-snapshot-consistency-and-boundary-reads.md) (P1-1, 2026-12-29): pre-step auto-skip now builds its request from `compactAndRebuild`'s snapshot inside its single outer `context.build` span instead of opening a second `context.build` span via `providerRequest`, so minimal no-tool turns emit **14** spans/turn (`overheadExpectedSpansPerTurn` = 14, `spans/op` assertions updated) instead of 15 and `context_loads` is 1 on `auto` skip / 2 on compacting step instead of 2 / 3. Phase 1 baseline measurements recorded in this ADR and `agent-runtime-review.md` §7 Phase 1 tables are historical pre-P1-1 measurements and remain unchanged as the baseline. Implements Phase 1 (P1-5) of `docs/research/agent-runtime-review.md`. Adds tracing, low-cardinality metrics, `artemisd run --json` execution observability fields, and runtime microbenchmarks **without changing any runtime scheduling, retry, cancellation, compaction, or recovery default**. P1-1 through P1-4 remain open and are not fixed by this decision.
 
 ## Context
 

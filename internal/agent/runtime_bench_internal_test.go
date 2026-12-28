@@ -476,21 +476,20 @@ func buildIntContextFixture(tb testing.TB, historyMessages int, checkpoint bool,
 	}
 }
 
-// runOnce executes one stationary read-only context build operation of the
-// selected mode and returns the built messages. Used by both benchmark loop
-// and fixture tests.
-func (fx *intContextFixture) runOnce(ctx context.Context, autoSkip bool) ([]provider.Message, error) {
-	if autoSkip {
-		target := fx.runtime.compactionTargetFor(ctx, fx.sessionID, fx.workspace, nil)
-		_, err := fx.runtime.compactAndRebuild(ctx, target, protocol.CompactionTriggerAuto)
-		if err == nil {
-			return nil, errors.New("auto-skip fixture compacted unexpectedly instead of skipping")
-		}
-		if !errors.Is(err, errCompactionSkipped) {
-			return nil, fmt.Errorf("compactAndRebuild auto-skip returned %v, want errCompactionSkipped", err)
-		}
+// runOnce executes one stationary read-only context build step exactly along
+// runStep's pre-step path: compactAndRebuild (threshold auto check) and reuse
+// of its returned request (shared snapshot on skip, rebuilt request on compact).
+// Used by both benchmark loop and fixture tests.
+func (fx *intContextFixture) runOnce(ctx context.Context) ([]provider.Message, error) {
+	target := fx.runtime.compactionTargetFor(ctx, fx.sessionID, fx.workspace, nil)
+	msgs, _, err := fx.runtime.compactAndRebuild(ctx, target, protocol.CompactionTriggerAuto)
+	if err != nil && !errors.Is(err, errCompactionSkipped) {
+		return nil, fmt.Errorf("compactAndRebuild returned %v", err)
 	}
-	msgs, _, err := fx.runtime.providerRequest(ctx, fx.sessionID)
+	if msgs != nil {
+		return msgs, nil
+	}
+	msgs, _, err = fx.runtime.providerRequest(ctx, fx.sessionID)
 	return msgs, err
 }
 
@@ -541,7 +540,7 @@ func BenchmarkRuntimeContextBuild(b *testing.B) {
 						b.ResetTimer()
 						for i := 0; i < b.N; i++ {
 							start := time.Now()
-							msgs, err := fx.runOnce(ctx, mode.auto)
+							msgs, err := fx.runOnce(ctx)
 							samplesNS[i] = float64(time.Since(start).Nanoseconds())
 							if err != nil || len(msgs) == 0 {
 								b.Fatalf("context build returned %d messages, err=%v", len(msgs), err)
