@@ -80,6 +80,33 @@ transport:
   `NonZeroAgentExitCodeError` / `AgentTimeoutError` and still runs the verifier);
   `2` flag or model-reference validation error.
 
+### `artemisd run --json` output compatibility (Phase 1 runtime observability)
+
+As of ADR-0030, `run --json` additively includes runtime execution fields:
+`executionID`, `resolvedModel`, `steps`, `modelCalls` (logical primary calls),
+`modelAttempts` (physical primary `Provider.Stream` calls), `compactions`,
+`compactionModelAttempts`, `toolCalls`, `toolFailures`, `retries`, `continuations`,
+`repetitionResends`, `overflowCompactions`, `traceFound`, `usage` (summed token counts plus
+advisory `costUSD`), `costUSD`, and `timing` (`totalMs`, `queueMs`,
+`contextBuildMs`, `compactionMs`, `modelMs`, `toolMs`, `retryBackoffMs`,
+`unaccountedMs`, whose non-total sum equals `totalMs`). `traceFound` is `true`
+on normal runs; if `false` (root span not observed within post-run deadline),
+the span-derived model-call/attempt/retry counters are 0 and must not be read as
+"zero model activity" (`steps`/`toolCalls`/`usage` from the durable log remain
+valid). Definitions, label
+allowlists, and scope exclusions (title/subagent usage not rolled into parent
+execution) are specified in
+[`docs/adr/0030-runtime-observability-opt-in-and-label-allowlists.md`](../../docs/adr/0030-runtime-observability-opt-in-and-label-allowlists.md).
+
+Legacy fields are byte-compatible in meaning: `outcome` and `text` (the only
+report keys `compare_ab.py` reads) are unchanged; `model` remains the raw
+`--model` flag (`resolvedModel` is the resolved turn model); `durationMs` remains
+total wall time including daemon startup (use `timing.totalMs` for execution
+actor time). Extra JSON keys are ignored by `artemis_agent.py` and
+`compare_ab.py`. `artemisd run` collects these via an in-process synchronous span
+recorder (no extra listener, goroutine, or network connection), and
+`runHeadless` injects `Agent.Telemetry` only into its own embedded daemon.
+
 ## Intentional differences vs official FrontierHarness leaderboard runs
 
 Do **not** merge absolute scores from this setup directly with the official

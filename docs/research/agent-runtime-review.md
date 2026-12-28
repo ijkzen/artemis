@@ -1,9 +1,9 @@
 # Artemis Agent Runtime 缺陷与量化改进调研
 
 - 日期：2026-12-28
-- Artemis 基线：`75b4ab6aa6c8d39efc778b02745ca19908fcab5f`（本次审查起点；P0-1 修复提交为 `34e54ba`）
+- Artemis 基线：`75b4ab6aa6c8d39efc778b02745ca19908fcab5f`（本次审查起点；P0-1 修复提交为 `34e54ba`，Phase 0 夹具提交为 `964ca2c`）
 - 范围：`internal/agent` 的准入、turn/step 循环、取消、工具并发、compaction、崩溃恢复、后台任务，以及支撑它们的 `internal/state`、provider stream、`jobs` 和 headless 观测出口。
-- 边界：初始审查是只读产品源码审查 + 一个隔离的最小 bug 复现 + 现有 runtime 测试；随后完成的 P0-1 产品修复和 Phase 0 故障注入夹具已纳入本文。除 P0-1 外，Phase 0 没有改变 P1/P2 产品行为；**没有跑多会话压力测试，也没有测得延迟/吞吐提升数字**。文中“目标”均是后续验收建议，不是已取得的收益。
+- 边界：初始审查是只读产品源码审查 + 一个隔离的最小 bug 复现 + 现有 runtime 测试；随后完成的 P0-1 产品修复、Phase 0 故障注入夹具和 **Phase 1（P1-5 观测与基准）** 已纳入本文。**P1/P2 产品运行行为默认值仍未改变**（Phase 1 只加观测、指标、headless `--json` 增量字段和基准）。Phase 1 的实测数字均为固定 fake provider 微基准与观测开销测量（见 §7），**不是**真实模型任务质量 A/B，也不代表多会话真实负载下的延迟/吞吐收益。
 - 与既有报告的关系：[harness-improvement.md](harness-improvement.md) 主要解决固定模型下的任务质量、harness 和 A/B；本文聚焦常驻 Server runtime 的正确性、可用性、资源治理和性能工程，不重复已修复的 finish reason、重试、shell 截断等问题。
 
 ## 0. 结论先行
@@ -19,7 +19,7 @@ Artemis 不是“缺少现代 runtime 基础设施”：它已经具备单会话
 | P1 | 工具停止是 `cancel()` 后无超时 `Wait()`；通用 Tool 没有强制 deadline | 源码 + Phase 0 故障注入确定；Shutdown/资源影响需测量 | 不响应 context 的工具会让 actor 和终态事件长期卡住；优雅 Shutdown 最终会超时并留下未知状态 |
 | P1 | provider 在工具已开始后断流，即使错误可重试也固定失败，不能从已提交 tool result 续跑 | Phase 0 committed-result 故障注入已复现 | 弱网下把已完成的工具工作变成 execution 失败 |
 | P1 | `limits.executionsProvider=4` 没有生产消费者；缺 turn/agent-tree 总预算与跨会话、前台工具的统一资源包络 | 死配置源码确定；严重度需压测 | 配置承诺与实际行为脱节；多会话/子代理/工具可放大 provider、进程、内存与成本压力 |
-| P1（先导） | 没有 turn 阶段耗时分解、按 attempt 指标和 runtime 性能基准 | 源码确定 | 无法可靠回答“慢在模型、SQLite、工具、审批还是重试”，也无法证明优化收益 |
+| P1（先导） | 没有 turn 阶段耗时分解、按 attempt 指标和 runtime 性能基准 | **Phase 1 已落地最小观测、指标、`--json` 字段与四个基准套件** | 已能拆解逻辑/物理 attempt、TTFT、工具权限/运行/cleanup 与 context load 次数；P1-1/2/3/4 的行为收益仍需各阶段实测 |
 | P2 | 单调度 goroutine 同步做多次 SQLite 查询，所有会话共享队头阻塞 | 源码确定；需压测定级 | 一个慢存储调用拖延无关会话的 wake/done/resume |
 | P2 | 所有流中工具一律并发，没有 read-only/concurrent-safe 能力和工具级并发上限 | 源码与现有测试确定 | mutation 与 shell/verification 可交错；高扇出缺乏背压 |
 | P2 | interrupt 只有 session ID，没有 expected execution/turn ID | Phase 0 真实延迟 HTTP 请求已复现 | 网络延迟下旧 Stop 可能误停刚开始的新 execution |
@@ -97,9 +97,9 @@ Go 中任何 goroutine 的未捕获 panic 都会终止进程。title/background 
 
 ### P1-1：每个 step 重复全量重建，compaction 没有降低存储扫描成本
 
-**状态：源码确定；性能差距需基准量化。**
+**状态：源码确定；Phase 1 已补 `loadConversation` 次数指标/根 span 属性（`artemis.agent.context_load.duration`、`artemis.context_loads`）和 `RuntimeContextBuild` 稳态基准，并已把当前 2/3 次全量读取与 checkpoint 后仍全量扫描的基线测出并钉死（见 §7）；P1-1 优化本身未实施。**
 
-普通 auto-compaction step 的实际路径：
+**P1-1 基线说明（Phase 1 实测）**：上述 2 次/3 次 `loadConversation` 已由 `TestCompactionTraceHierarchyAndP1ContextLoadBaseline` 和 `artemis.context_loads` 根 span 属性断言钉死，`BenchmarkRuntimeContextBuild` 实测的 SQL 扫描行数与上下文构建耗时见 §7 的 Phase 1 基线表；其中 `checkpoint=after` 固定 20 条活跃尾部消息但扫描行数仍随 checkpoint 前旧历史增长，直接量化了“compaction 限制 token 未限制 SQLite 扫描”的当前行为。
 
 1. `runStep` 先调 `compactAndRebuild`（`internal/agent/execution.go:772-797`）。
 2. `runCompaction` 在判断是否低于阈值之前调用 `loadConversation`（`internal/agent/compaction.go:883-959`）。
@@ -201,34 +201,59 @@ OpenCode 也采用无限跨 session 并发，所以不能靠“与 OpenCode 一�
 
 ### P1-5（先导工作）：观测与 runtime 基准不足，导致改进不可证伪
 
-**状态：源码确定。**
+**状态：Phase 1 已落地最小观测、低基数指标、`--json` 增量字段与四个最小基准套件（见 [ADR-0030](../adr/0030-runtime-observability-opt-in-and-label-allowlists.md)）；P1/P2 调度、取消、重试与 compaction 默认值均未改。** 下述“原始缺口”是修复前状态，不再代表当前代码状态。
+
+**原始缺口（修复前）**：
 
 - 全仓没有 Go `BenchmarkXxx`；现有 `bench/frontierharness` 是任务质量/端到端评测，不是 runtime 性能基准。
-- `artemisd run --json` 的 `headlessReport` 只有 outcome/reason/error/text/session/model/duration：`cmd/artemisd/run.go:51-61`。
-- runtime 有 durable events、tool duration 和 message usage，但缺统一的 logical model call vs physical attempt、queue wait、TTFT、stream idle、compaction wait、permission wait、tool cleanup 等维度。
-- 有 pprof，但 pprof 回答的是采样时的 CPU/heap/goroutine，不等价于每个 turn 的因果耗时分解。
+- `artemisd run --json` 的 `headlessReport` 只有 `outcome/reason/code/detail/error/text/sessionID/model/durationMs`。
+- runtime 有 durable events、tool `DurationMs` 和 message usage，但缺统一的 logical model call vs physical attempt、queue wait、TTFT、stream idle、compaction wait、permission wait、tool cleanup 维度；`session.retry` 是 transient 事件不落盘，compaction summary 重试/nudge/shrink 也不发 retry 事件，无法从 durable log 回放重建。
+- 有 pprof（ADR-0019），但 pprof 回答采样时的 CPU/heap/goroutine，不等价于每个 execution 的因果耗时分解。
 
-Codex 的 `TurnProfile` 将时间拆为 sampling、compaction、between-sampling overhead、tool blocking 等（`core/src/turn_timing.rs:59-79,299-343`）；ZCode 的 `agent-metrics.ts:44-185` 进一步区分 model call 与 attempt、首 provider event/首内容/首 text、stream stall 和 tool/compaction 时长。这些比只看总 duration 更适合定位 Artemis 当前问题。
+Codex 的 `TurnProfile` 将时间拆为互斥相位并保证加和守恒（`core/src/turn_timing.rs:58-351`）；ZCode 的 `agent-metrics.ts:44-245` 区分 `model_call`/`model_attempt`、首 provider event / 首 text、stream max idle、label 白名单与 `creation_drop`/`abandoned` 计数，并按 `maxActiveWriters` 限制活跃 span writer（`agent-trace-runtime.ts:104-180`）。本轮直接组合了 Codex 的互斥相位守恒模型与 ZCode 的 attempt/标签白名单/容量保护思路，没有另造分析术语。
 
-**建议的最小观测模型**：
+**Phase 1 已落地的观测与导出模型**（span 名与因果树）：
 
 ```text
-invoke_agent / execution
+invoke_agent（gen_ai.operation.name=invoke_agent，每个 execution 唯一 root trace）
   ├─ inbox.wait
   ├─ context.build
-  │    └─ compaction（含 summary attempts）
-  ├─ model.call（逻辑调用）
-  │    └─ model.attempt（每次物理请求，含 retry backoff）
-  ├─ tool.call（permission wait / run / cleanup 分段）
+  │    └─ compaction（含 summary 的 model.call(role=compaction) → model.attempt(role=compaction)）
+  ├─ model.call（逻辑调用，role=primary；含 attempts/backoff_ms）
+  │    └─ model.attempt（每次物理 Provider.Stream 调用，cause 区分 initial/retry/continuation/repetition_resend/overflow_compaction）
+  ├─ tool.call（与 model.call 同级，反映流中工具并发；含 prepare_ms/permission_ms/run_ms 分段，独立 tool 时长）
   └─ snapshot.capture / event.append
 ```
 
-- 指标命名可采用 `artemis.agent.turn.duration`、`artemis.agent.context_build.duration`、`artemis.model.attempt.ttft`、`artemis.tool.execution.duration` 等内部稳定名称。
-- 对齐 OpenTelemetry GenAI 的 `invoke_agent`、`chat`、`execute_tool` 因果结构，以及 `gen_ai.client.operation.duration`、`gen_ai.client.token.usage`；参考官方说明：[GenAI observability](https://opentelemetry.io/blog/2026/genai-observability/)、[GenAI attributes](https://opentelemetry.io/docs/specs/semconv/registry/attributes/gen-ai/)。
-- metric label 只用低基数枚举/模型类别；sessionID、toolCallID 放 span，不进 Prometheus label。默认不采集 prompt、工具参数、结果、凭证或正文；正文采集必须是明确 opt-in。
-- `artemisd run --json` 至少增加 steps、logical model calls、physical attempts、tool calls/failures、retry/continuation 次数、usage/cost、context-build/model/tool/compaction/queue 的耗时分解。
+- **依赖与 OTel 对齐决策**：新建纯标准库叶子包 `internal/telemetry`，不新增任何第三方模块（`go.mod` 与 `scripts/license-allowlist.txt` 不变，`make licenses` 不受新依赖影响），**不注册全局 OTel `TracerProvider`/`MeterProvider`**（否则会激活 ogen `protocol/oas_*.go` 全部 HTTP server/client span 和 `otelogen` 直方图）。span 带 `gen_ai.operation.name`（`invoke_agent`/`chat`/`execute_tool`；`compaction` span 另带 `"compaction"`，这是**自定义扩展值**而非官方 OTel `gen_ai.operation.name` 枚举值，接 OTLP 时需知悉）、模型名属性用 `gen_ai.request.model`（截断到 128 字节），以及非零时的 5 类 `gen_ai.usage.{input,output,reasoning,cache_read,cache_write}_tokens` 属性；内部指标名用 `artemis.*` 点分名（如 `artemis.agent.turn.duration`、`artemis.agent.context_build.duration`、`artemis.model.attempt.ttft`、`artemis.tool.execution.duration`），Prometheus 文本输出转为 `*_seconds`/`_total`（如 `artemis_agent_turn_duration_seconds`）。若未来接 OTLP，`artemis.model.call.duration` 对应 `gen_ai.client.operation.duration`、`artemis.model.tokens`（label `token_type`）对应 `gen_ai.client.token.usage`（映射写于 ADR-0030）。**Phase 1 未实现 OTLP wire 网络 exporter**（避免新增 OTLP/protobuf 依赖图），落地导出为本地 Prometheus 文本 `GET /metrics` 与本地 JSONL 文件，另有 `telemetry.SpanExporter` Go 接口供后续扩展。
+- **导出开关与安全边界（全部默认关闭）**：
+  - `agent.Options.Telemetry` 为 `nil` 时热路径只做 nil 判断，**在 `time.Now()` 之前返回，`AllocsPerRun == 0` 有测试断言**，不起 goroutine/timer/listener；每执行状态随 actor 结束释放，不在 idle session 上留常驻 map。
+  - `artemisd` 新增 `--metrics-listen`（env `ARTEMIS_METRICS_LISTEN`）与 `--telemetry-spans-file`（env `ARTEMIS_TELEMETRY_SPANS_FILE`）；桌面托管子进程仅在对应 env 非空时按独立 argv 元素转发。两者均**只能由 CLI/env 或 Go Options 开启，不能由 `internal/config` 配置文件开启**（ADR-0002，未知 config 键被忽略并有测试证明）。
+  - `/metrics` 监听器复用 pprof 的 loopback 绑定后校验、`Origin`/`Sec-Fetch-Site`/`Host` 防护、超时与 64 KiB 头/体上限，自带 `ServeMux` 只挂 `GET /metrics`，绝不挂 `Server.Handler()`、`http.DefaultServeMux`、OpenAPI、`sdk` 或 relay。span JSONL 文件用 `Lstat` 前置校验拒绝非 regular 文件和符号链接（FIFO 不会阻塞打开），并强制 `0600`。
+- **低基数与隐私白名单**：每个 metric 的 label key 集合与每个 label 的枚举 value 集合都是硬编码白名单，未知 value 归一到 `"other"`；`tool_kind` 只放 16 个内建工具名、`mcp` 或 `other`；`error_code` 只放 `provider` 已知码与固定 runtime 码；`sessionID`、`executionID`、`toolCallID`、model/provider ID 绝不进入 metric label（有 canary 扫描测试验证 metric 文本不含 session ID/secret，且 500 个不同高基数值下序列数不增长）。span 属性也有 key 白名单、字符串长度/控制符清洗、数值非负校验和 32 key/span 上限；`prompt`/`input`/`output`/`arguments`/`result`/`error_message` 等键一律丢弃，错误只记归一 `error_code`/`error_type`，**不记原始 `err.Error()`**；Phase 1 不添加任何正文采集开关。
+- **容量保护与故障隔离**：活跃 span 上限 `maxActiveSpans`（默认 4096，超出计 `capacity` drop 并返回零分配 no-op 句柄）；异步队列容量默认 2048，producer 非阻塞 `select ... default` 投递，满则丢弃并计 `queue_full`（队列 channel 从不 close，杜绝 send-on-closed panic）；`Shutdown` 将未闭合 span 统一按 `abandoned` 关闭并计 `artemis.telemetry.spans.abandoned`。exporter 在**单个后台 worker goroutine** 上按批执行（每批带默认 2s timeout 并包 `recover`），错误/panic 计入 `artemis_telemetry_export_errors_total` 后继续处理后续批次；exporter 若无视 ctx 永久卡死，最多卡住这一个 worker，执行线程永不阻塞，`Shutdown` 按调用方 ctx 超时返回而不挂住 daemon。刻意**不**为每批另起 goroutine（否则永久卡死的 exporter 会造成无界 goroutine 泄漏）。另有同步 `SpanHandler` 模式（`artemisd run` 和测试使用，零后台 goroutine、零队列丢弃，回调 panic 隔离并计数）和 FIFO `Flush(ctx)` 屏障（ForceFlush 语义，供基准在计时区外对齐 warm-up/末轮 span）。daemon `Shutdown` 在 runtime Shutdown 之后、store close 之前 best-effort flush 自有 telemetry；失败只 `Warn`，不影响 daemon Shutdown 返回值；调用方注入的 `Agent.Telemetry` 归调用方所有，daemon 不关闭。
+- **账本与守恒不变量（有专门测试）**：
+  - 每个 terminal execution（含成功、失败、用户中断、`execute` panic）恰有一个 root `invoke_agent` span 与唯一 `traceID`；root 关闭 defer 注册在 recover defer **之前**，保证 LIFO 下 recover 先完成 partial message 和终态落盘、root 最后闭合，子 span 均先于 root 结束。已 claim 执行的**所有** span 顶层 `executionID` 字段均等于该 execution ID（root 在 claim 提交后写入；claim 自身的 `event.append` 开始时 `executionID` 尚未由 SQLite 生成，在 `End` 前用已提交的 `events[0].ID` 回填；有全 span 断言）。
+  - `tool.call` 的 outcome 与 durable `session.tool.success`/`session.tool.failed` 一一对应（含 `error_type=aborted` 的取消 `tool.failed`），测试逐 `toolCallID` 对账；`tool.Runtime.Execute` 原有 `DurationMs` 语义未改。
+  - `model.attempt`（`role=primary`）覆盖单次 `Provider.Stream` 调用及 stream 读取（`stream.Close` 含在内），在工具 join 之前闭合，所以是物理模型请求时长。恒等式 `modelAttempts = modelCalls(attempts>0) + retries + continuations + repetitionResends + overflowCompactions` 由 attempt loop 所有 `continue` 出口的 `nextCause` 划分保证，并由测试断言；token 计数每次 attempt 只累加一次该 attempt 的 `Usage`（绝不按 delta 累加）。
+  - 执行耗时用单活跃相位栈（只在执行 goroutine 上操作，无锁）切分 `queue`/`contextBuild`/`compaction`/`model`/`tool`（执行线程 join/cleanup）/`retryBackoff`（主模型 backoff）/`unaccounted`，整数 ms 满足 `unaccountedMs = totalMs - sum(其他 6 项) >= 0`，七项之和**精确等于** `totalMs`。
+  - **口径说明（避免误读）**：① 流中工具与主模型 stream 并发重叠的墙钟归入 `modelMs`（Codex 式不重叠相位），单工具完整独立时长看 `tool.call` span 和 `DurationMs`；`compactionMs` 包含 compaction 内 summary 模型调用和 summary 退避，`retryBackoffMs` 专指主模型 retry 退避。② `queueMs`/`inbox.wait` 是 **`execute` 内部 actor 取件窗口**（不是 prompt admit→actor 开始执行的调度排队，后者看 Scheduling 基准的 `admit_to_started` 与 durable `TurnTimingBook`）；`compactionMs`/`compaction` span 在 `runCompaction` 的 auto-skip/阈值门槛**通过之后**才开始，门槛前的锁、`loadConversation`、`estimatePrompt` 时间经由 `compactAndRebuild` 调用时计入外层 `contextBuildMs`。③ `artemis.agent.context_build.duration` 是 `context.build` span 的 **inclusive** 时长直方图（包在 `compactAndRebuild` 外层时含内部 `compaction`，常规 auto-skip 归 `outcome="skipped"` 而非 `failed`），而 `timing.contextBuildMs` 是相位 self 时长（不含 `compactionMs`），两者定义不同。④ `artemis.model.tokens` 统计**物理 attempt** 吞吐（每次 attempt 的最后一次 `Usage` 计一次，含发出 Usage 后失败的 attempt），而 `run --json` 的 `usage` 汇总 durable `message.completed` 与 compaction 落盘 usage——发生重试时前者大于后者是预期差异。⑤ `title` 生成在 `execution.succeeded` 后独立 goroutine 运行、`GenerateSession` 是独立瞬态 API，二者**不纳入** execution 的 `modelCalls`/`modelAttempts`/usage/cost（避免 title 用量无 durable 归属导致账本对不上）；子代理子会话有自己的 session/execution/root trace，不滚入父 execution 计数（跨会话 agent-tree 预算属于 P1-4）；`Harness.MaxSteps` 的收尾 step 走正常 `runStep`，正常计入。
+- **不改变运行时行为的审查不变量（含变异反证）**：
+  - **B1 取消父 context 不变**：primary `attemptCtx` 的取消父始终是 `attemptTools.ctx`（仅用 `ContextWithSpan` 覆盖逻辑父 span 指针），保证工具 permission control decline 触发 `attemptTools.cancel()` 时模型流立即取消。临时把父改回 `callCtx` 做红色变异后，`TestControlDeclineCancelsStreamIdenticallyWithTelemetryOnAndOff` 如期失败（off/on 取消延迟 `1.627ms / 2.000227s`，撞到 2s `InactivityTimeout`）；恢复后转绿，且 off/on 持久事件类型序列完全一致。
+  - **panic 不误报成功、终态落盘失败不误报成功**：命名返回 span（`model.call`/`context.build`/`compaction`/summary `model.call`）defer 用 `recover()` 以 `failed` 闭合后原值 re-panic；root 的 `succeeded`/`failed`/`interrupted` 只在 durable 终态批次 append **成功后**写入（`execution.started` 已落库但终态 append 失败时 root 以 `failed` + `error_code` 闭合，有 SQLite trigger 阻断测试）；容量挤掉 root span 时 turn duration 指标仍直接记录且不重复计数；`Flush` 与 `Shutdown` 并发或 worker 先退出时不会永久卡住（均有 `-race` 回归测试）。
 
-**量化验收**：所有 terminal execution 都能关联到唯一 root trace；每个 provider attempt 和 tool call 都有终态且耗时守恒到可解释的 unaccounted 桶；telemetry exporter 故障不改变执行结果，队列/span writer 有容量保护；对比观测开启前后的固定 fake-provider benchmark，报告额外 CPU/RSS/事件量，而不是声称零开销。
+**`artemisd run --json` 增量契约**（只改 `cmd/artemisd`，不改 `sdk`/`protocol`/OpenAPI）：
+
+- 旧字段完全保留原语义：`outcome`/`reason`/`code`/`detail`/`error`/`text`/`sessionID`/`model`（仍是原始 `--model` flag）/`durationMs`（仍含 daemon 启动到 `Run` 返回的总墙钟）。FrontierHarness 的 `artemis_agent.py`/`compare_ab.py` 只读 `outcome`/`text` 并忽略多余 JSON 键，兼容无破坏。
+- 新增字段（计数字段与 `timing` 子字段均不带 `omitempty`，零值也显式输出）：`executionID`、`resolvedModel`（取 `inbox.delivered` 的实际解析模型）、`steps`（窗口内 `step.started`）、`modelCalls`（发起至少一次 attempt 的 primary 逻辑调用）、`modelAttempts`（primary 物理请求）、`compactions`（窗口内不同 `CompactionID` 的 `session.compaction.started`）、`compactionModelAttempts`（summary 物理请求）、`toolCalls`/`toolFailures`、`retries`/`continuations`/`repetitionResends`/`overflowCompactions`、`usage`/`costUSD`、`traceFound`（bool，始终输出）、`timing{totalMs,queueMs,contextBuildMs,compactionMs,modelMs,toolMs,retryBackoffMs,unaccountedMs}`。
+- `usage` 对窗口内 durable `message.completed` 按 `MessageID` 去重求和（含 partial flush 消息；P0-1 后 `completeMessage` 对每个 message ID 恰好一次）加按 `CompactionID` 去重的 compaction usage；`costUSD` 用 `catalog.FormatCost` 六位小数（advisory，非计费）。`traceFound=true` 表示观测到该 execution 的 root span，span 来源计数与相位 timing 有效；`traceFound=false` 时 span 来源计数保持 0（**不能解读为零模型活动**，durable `steps`/`toolCalls`/`usage` 仍有效），`timing.totalMs` 退化为 durable 事件时间差并全部放入 `unaccountedMs`（七桶之和恒等于 `totalMs`，纯函数 `applySpanObservability` 有单测覆盖兜底路径）。`Run` 后读取报告数据用 `context.WithoutCancel(ctx)` + 8s 超时，SIGINT/SIGTERM 取消主 ctx 后仍能输出完整 JSON。`artemis run` 的进程内采集器走同步 `SpanHandler`，并等待 root span 到达后读取 trace，无 sleep 轮询、无遗漏末轮 span 竞态（有测试断言）。
+
+**Phase 1 四个最小基准套件（外加 `BenchmarkRuntimeTelemetryOverhead`）**：
+
+- `make bench` 已加入 `Makefile`（可用 `BENCH`/`BENCH_PKG`/`BENCHTIME`/`BENCH_COUNT` 覆盖，默认 `-benchmem`，**故意不加 `-race`** 因为 race 会显著扭曲纯 Go SQLite 计时；正确性与 race 由普通 `-race` 测试保障；`Makefile` 已导出 `GODEBUG=goindex=0`）。基准**不进入 `make check`**（普通 `go test` 不带 `-bench` 不执行 `BenchmarkXxx`）。
+- 所有基准用固定 fake/闭包 provider，**不保留请求切片**（避免 `fake.Provider` 在 `b.N` 轮里无限累积 `requests`），零真实模型网络，事件驱动订阅 `Recv(ctx)` 等待而非 sleep 轮询，样本切片预分配，逐 op 停表模式用 `b.StopTimer()` + `b.ResetTimer()` 清掉 loop 前时长/内存计数（Go 1.27 `StopTimer` 会累加前段时长，单写它会污染 `ns/op`）。
+- 配套夹具不变量测试全部放在常规测试套件中（`make check` 会跑并带 `-race`），证明夹具真的到达声明的边界、账本恰好一次、请求配对一致，杜绝“基准在测错误夹具”。
+- 各套件细节、实测结果与开销数字见 §7 的 Phase 1 验证与实测记录。
 
 ### P2-1：调度器的同步 SQLite I/O 造成跨会话队头阻塞
 
@@ -337,6 +362,11 @@ invoke_agent / execution
 | `RuntimeDeltaFanout` | delta 大小/速率；subscriber 1/8/64；合批窗口 | events/s、CPU、带宽、drop、末 token 延迟 | P2-6 |
 | `RuntimeSessionChurn` | 1k/10k 创建/删除；删除与 compaction 竞态 | 缓存 entry、heap/RSS、goroutine | P2-5 |
 
+**Phase 1 最小落地范围与上表关系**：第 5 节 Phase 1 只要求四个最小套件（`RuntimeContextBuild`、`RuntimeScheduling`、`RuntimeCancellation`、`RuntimeCrashMatrix`），本轮已全部落地；上表中另外四个套件（`RuntimeToolScheduling`、`RuntimeStreamRecovery`、`RuntimeDeltaFanout`、`RuntimeSessionChurn`）对应 P2-2/P1-3/P2-6/P2-5 的行为改动验收，留待相应修复阶段实施，避免在只加观测阶段为未落地的策略预写空基准。落地参数有两处与上表示例值不同，均已在 ADR-0030 记录理由：
+
+1. `RuntimeScheduling` 的 store fault 落在 `inbox_items` SQL 查询延迟 `0/5/20ms` 而非 `0/50/200ms`：实测 8 个 session 一轮会触发约 45 条 `inbox_items` 查询，50/200ms 逐条延迟串行叠加到约 2.3s/9.2s 每轮（正式参数确定前的初步试跑 `b.N=1` 实测为 2.33s 和 9.17s/op），主要反映“查询次数 × 固定延迟”而非调度器竞争行为；0/5/20ms 保留毫秒级存储抖动对调度延迟的影响且基准可在合理时间收敛。SQL tap 的 `delayNS` 支持任意时长，后续压测仍可自行加大。
+2. `RuntimeContextBuild` 在单一 store 上用**零写入稳态路径**测量 `context-load`（1 次 `providerRequest`，即 `auto` 关闭时的加载）与 `auto-skip`（`compactAndRebuild` 跳过 + `providerRequest`，实测 `context_loads/op` 为 1 与 2），历史规模取 100/1k/10k 条消息，checkpoint 维度为 `none`/`after`（真实手动 checkpoint + 固定 20 条 checkpoint 后消息）。`auto-compact` 全量压缩步本身会写 checkpoint 导致状态跨轮漂移，其每次 step 3 次 `loadConversation`（对比 `auto` 关闭 1 次、skip 2 次）由专门的 `context_loads` 不变量测试精确断言，避免基准为追求稳态而测假路径。
+
 ### 4.3 实验纪律
 
 - 微基准用固定 fake provider，禁止真实模型网络延迟污染 context/scheduler 测量；Go benchmark 跑多轮并用 `benchstat` 比较，保留机器、负载和 Go 版本。
@@ -354,9 +384,10 @@ invoke_agent / execution
 
 ### Phase 1：只加观测和基准，不改调度默认值
 
-- 建 execution/model call/model attempt/tool/compaction trace 与低基数 metrics。
-- 落地 `RuntimeContextBuild`、`RuntimeScheduling`、`RuntimeCancellation`、`RuntimeCrashMatrix` 四个最小套件。
-- 扩充 `artemisd run --json`，让后续每次修改都能产出机器可读对照。
+- **已完成**：建 execution(`invoke_agent`)/inbox wait/context build/compaction/model call/model attempt/tool/snapshot/event append span 树与低基数 metrics（严格 label/attribute 白名单、容量上限、非阻塞队列、exporter 错误/panic/挂死隔离、`abandoned` 计数；详见 P1-5 与 ADR-0030）。
+- **已完成**：落地 `RuntimeContextBuild`、`RuntimeScheduling`、`RuntimeCancellation`、`RuntimeCrashMatrix` 四个最小基准套件（外加 `BenchmarkRuntimeTelemetryOverhead` 专测 `off`/`on-sync`/`on-async`/`on-jsonl` 开销与 `spans/op`、`file_bytes/op`），每个套件都有常规 `make check` 下的夹具不变量测试，并支持 `-benchtime`/`-count` 多轮对比（本地未安装 `benchstat` 时的复算方式见 §7）。
+- **已完成**：扩充 `artemisd run --json`（`steps`、logical `modelCalls`、physical `modelAttempts`、tool calls/failures、retries/continuations、usage/cost 与守恒 `timing` 分解），保持旧字段与退出码兼容。
+- **如实未做的边界**：未接 OTLP 网络 wire exporter（仅本地 Prometheus 文本与 JSONL 及 Go `SpanExporter` 接口，零新模块依赖）；未实现 §4.2 另外四个非最小矩阵套件；**未改任何 P1/P2 调度、取消、重试、compaction 默认值**。
 
 ### Phase 2：确定性强、可独立验收的优化
 
@@ -391,3 +422,226 @@ invoke_agent / execution
 - 独立只读复核已检查核心调用链，并据此修正取消验收、恢复副作用承诺、ZCode 引用、compaction 次数、provider 限流语义和 Shutdown 超时口径。
 - P0 修复后的内部 panic/stream/tool 聚焦套件通过（3.352s），SDK streaming/interrupt/reconnect 套件通过（2.088s）；完整 `make check` 最终退出码为 0。
 - 新文档通过 whitespace/link-target 检查。
+
+### Phase 1（P1-5）实际验证与正式实测基线（2026-12-29）
+
+#### 1. 验证证据、静态门禁与跨平台检查
+
+- **聚焦 `golangci-lint`（v2.15.0）**：对 `./internal/telemetry/... ./internal/agent/... ./internal/tool/... ./internal/state/... ./internal/daemon/... ./cmd/artemisd/... ./cmd/artemis/...` 运行结果为 `0 issues.`（退出码 0）；最后一次 Overhead 夹具改动后对 `./internal/agent` 复跑同样 `0 issues.`（日志 `/tmp/artemis-p1-lint.log`、`/tmp/p1-agent-lint2.log`）。未使用任何 `nolint` 豁免（SQL tap 显式不实现弃用的 legacy `driver.Execer`/`Queryer`，统一走 context 接口，SA1019/QF1001/ST1023/SA4004 均按规则改代码消除）。
+- **聚焦 `-race` 测试（全部 `GODEBUG=goindex=0`、`-count=1`，逐项 `rc=0`）**：
+  - `./internal/telemetry` 全包（1.531s）；agent 遥测与四套件夹具聚焦 17 个测试（17.648s）；`internal/tool` `TestExecuteStageObserverLifecycleAndIsolation`（1.330s）；`internal/state` `TestOpenWithOptionsCustomOpenDBPreservesPragmasAndPools`（1.817s）；`internal/daemon` 5 个 metrics 生命周期与安全测试（4.456s）；`cmd/artemisd` 全包（10.702s，含 `run --json` 新字段、`traceFound`、`usage`/`cost` 去重求和与失败 turn）；`cmd/artemis -run DebugSpawnArgs`（1.338s）。汇总 `focused_suite_exit=0`（`/tmp/artemis-p1-focused-tests.log`）。
+  - 后续增补的严格不变量测试也单独通过 `-race`：新夹具测试 `TestOverheadBenchmarkFixtureKeepsTurnShapeFixed` 以及加入「trace 内所有 span 的顶层 `ExecutionID` 必须等于已 claim 的 execution ID」强断言后的 `TestExecutionTraceTreeAcrossTerminalPaths`、`TestCompactionTraceHierarchyAndP1ContextLoadBaseline`、`TestTraceSpansDoNotReportSucceededOnPanicUnwind`、`TestControlDeclineCancelsStreamIdenticallyWithTelemetryOnAndOff`（5 个测试合并跑 5.579s，`ok`）。
+  - `TestNilRecorderAndClosedRecorderHaveZeroAllocations` 断言 `Telemetry == nil` 及已关闭 recorder 的 `StartSpan`+`End` 在 `testing.AllocsPerRun` 下为 **0 alloc**；canary 测试断言 metric 文本不含 session ID/secret 且 500 个不同高基数 label 输入下序列数不增长；根 span 容量被挤掉（`MaxActiveSpans=1`）时 turn duration 指标仍精确计数一次且不重复；`Flush` 与 `Shutdown` 并发及 exporter `Close` panic/error 均有确定性回归测试。
+- **`make licenses`**：退出码 `0`（纯标准库 `internal/telemetry` 零新增第三方模块，`go.mod` 与 `scripts/license-allowlist.txt` 均未改动）。`gofmt` 对所有改动 `.go` 文件检查为空列表；`git diff --check` 无空白错误。
+- **`make bench` target 实跑验证（非只看定义）**：以默认 `BENCH` 正则（不覆盖 `BENCH`）执行 `make bench BENCHTIME=3x BENCH_COUNT=1 BENCH_PKG=./internal/agent`，输出打印 `== bench ==`，实际匹配并跑完 **61 个基准行**：ContextBuild 24、Scheduling 13（fanout 8 + wake-storm 2 + store-fault 3）、Cancellation 10、CrashMatrix 10、TelemetryOverhead 4，`ok github.com/ijkzen/artemis/internal/agent 24.672s`，target 退出码 `0`（日志 `/tmp/artemis-p1-make-bench-smoke.log`）。证明默认 `BENCH` 正则五个套件全部能命中、`make bench` 不是空目标。
+- **跨平台编译与 vet（`CGO_ENABLED=0 GODEBUG=goindex=0`）**：
+  - 非测试代码全量 `./cmd/... ./internal/... ./protocol/... ./sdk/...` 在 `darwin/arm64`、`linux/amd64`、`windows/amd64` 三平台 `go build` 全部 `rc=0`（含 `internal/tool` 非测试代码在 Windows 编译通过）。
+  - Phase 1 涉及包（`internal/telemetry`、`internal/agent`、`internal/state`、`internal/daemon`、`cmd/artemisd`、`cmd/artemis`、`protocol`、`sdk`、`sdk/server`）在三个 GOOS 上 `go vet` 和测试二进制交叉编译（`go test -exec=true -p 4`）全部 `rc=0`；`internal/tool` 的 `go vet` 与测试编译在 `darwin/arm64`、`linux/amd64` 上 `rc=0`。
+  - **HEAD 既有、与本轮无关的 Windows `check-cross` 失败（如实报告，未顺手改无关文件）**：直接跑 `make check-cross` 在 `windows/amd64` vet 阶段报错 `vet: internal/tool/shell_aci_test.go:36:19: undefined: unixShellPath`（`make` 退出码非 0）。原因：`shell_aci_test.go` 由既有提交 `c1e5aca`（2026-12-28，shell ACI）引入且没有 `//go:build` 约束，却调用了仅定义在 `//go:build unix` 文件 `shell_unix_test.go` 中的 `unixShellPath`。在 `git archive HEAD` 导出的**完整干净 HEAD 树**中单独执行 `GOOS=windows GOARCH=amd64 go vet ./internal/tool` 逐字复现同一错误（`full_head_windows_vet_rc=1`，日志 `/tmp/artemis-head-full-win-vet.log`）；上述两个文件 Phase 1 均未改动，`.github/workflows/` 也没有调用 `check-cross`，本地 `make check` 不包含 `check-cross`。
+- **FrontierHarness Python 测试未在本地运行（环境缺依赖，如实说明）**：`python3 -c 'import harbor'` 实测报 `ModuleNotFoundError: No module named 'harbor'`，系统 Python 无 Harbor 包，因此 `bench/frontierharness/test_frontierharness.py` 未在本地执行。本轮**没有修改任何 Python 文件**，只改了 `bench/frontierharness/README.md` 兼容说明；现有 `artemis_agent.py` / `compare_ab.py` 仅消费 `outcome`/`text` 等旧字段（旧字段与退出码均有 `cmd/artemisd` 测试验证未变）。
+
+#### 2. 关键守卫的变异/反例反证
+
+- **B1（工具 control decline 取消模型流的父 context 不能因挂 span 而改变）**：`TestControlDeclineCancelsStreamIdenticallyWithTelemetryOnAndOff` 先用真实 `RejectedError` + park 住的 provider stream 断言 off/on 都在 `<1s` 内取消（远小于 2s `InactivityTimeout`）、终态均为 `interrupted`、reason 均为 `user`、durable 事件类型序列完全一致、`guarded` 工具 `Run` 执行 0 次。
+  - **红色反证**：临时把 `internal/agent/execution.go` 中 `attemptBase := telemetry.ContextWithSpan(attemptTools.ctx, callSpan)` 改成 `telemetry.ContextWithSpan(callCtx, callSpan)`（使流取消父绑到外层 `callCtx` 而非工具的 `attemptTools.ctx`），执行聚焦 `-race` 测试如期**失败（`red_exit=1`）**：`stream cancel latency off/on = 1.62725ms/2.000227167s, want both well under InactivityTimeout (2s)`（on 侧流没有及时被取消，一直等到 2s 不活跃超时才断开；日志 `/tmp/artemis-b1-red.log`）。
+  - **恢复转绿**：还原回 `attemptTools.ctx` 后同一测试 `ok github.com/ijkzen/artemis/internal/agent 2.378s`（`green_exit=0`，日志 `/tmp/artemis-b1-green.log`）；全仓 `rg TEMP_MUTATION_B1` 无残留标记。
+- **其他反例证明测试不是摆设**：
+  - SQLite 持久 trigger 阻断 `execution.succeeded` 插入时（`TestRootTraceNotSucceededWhenTerminalAppendFails`），execution 行保持 `running`、提交事件里 `execution.succeeded` 计数为 0、root span 以 `failed` + 非空 `error_code` 闭合且没有任何子 span 残留为 `abandoned`（证明 root 不会谎报成功）。
+  - SQLite `TEMP TRIGGER ... RAISE(ABORT)` 写失败注入（`RuntimeCrashMatrix` write-fault）实测 `recover_error_rate = 1.000`（下表）：每次 `agent.Recover` 都被真实事务中止回滚，测试另行断言零被阻断事件落盘、execution 仍 `running`、claim 仍持有。
+  - 三个专项夹具测试在 Phase 0 已用临时翻转断言做过红色反证（不合作工具、已提交工具结果后断流、带 `expectedExecutionId` 的陈旧 Stop），本轮保留其 characterization 断言并直接复用为 Cancellation 基准的语义底座。
+
+#### 3. 正式微基准环境、纪律与复算方式
+
+- **硬件 / OS / Go**：Apple M4 Pro（12 物理核 / 12 逻辑核）、48 GiB 内存（`51539607552` 字节）、macOS 24.6.0（Darwin `24.6.0`，arm64）、`go version go1.27.4 darwin/arm64`。代码基点 `git_head=964ca2cb95780e9228133d41155e3953cd879096` + Phase 1 未提交工作区改动。
+- **同一个二进制跑全部正式数据**：全部最小套件与 Overhead 数据均由**同一个**预先编译的无 `-race` 测试二进制 `/tmp/artemis-agent-bench.test`（`GODEBUG=goindex=0 go test -c -o ... ./internal/agent`）产生，二进制 SHA-256 为 `8faa063d711f587df1a3757745d39b7ad8fc4e3e354bd73eacb3d38e964efa19`，正式开跑前先空跑一次预热二进制（避免 macOS Gatekeeper/XProtect 首次执行扫描落入计时窗）。**没有**把最小套件和 Overhead 拆在不同代码版本上跑。
+- **不加 `-race` 的原因**：race 插桩会把纯 Go SQLite（`modernc.org/sqlite`）与同步原语开销放大数倍至十几倍，扭曲微基准（race 正确性由上面的 `-race` 测试和后面的 `make check` 保证）。`GODEBUG=goindex=0` 与 Makefile 一致（防 go1.27 模块索引缓存失真）。
+- **负载与互斥**：正式基准跑前 `top -l 2 -n 0 -s 2` 第二次采样 CPU 为 `9.27% user, 6.65% sys, 84.7% idle`（忙碌 **15.3%**，低于 `<30%` 门槛）。按既定纪律口径以 **CPU 占用百分比**（非 `vm.loadavg` 数值）判定负载；运行期间所有基准与 Overhead **串行独占执行**，不并发跑测试或编译（macOS `vm.loadavg` 含 UNINT I/O 等待线程，仅作为辅助信息记录于 meta/manifest：最小套件区间 loadavg1 在 2.67–4.23 之间，Overhead 15 次子进程开跑前 loadavg1 在 `2.25`–`2.95` 之间；Overhead manifest 每次进程 `rc` 全为 0）。
+- **运行时间窗（UTC）**：最小套件 `2026-12-28T21:51:02Z` 至 `21:55:48Z`（meta `/tmp/artemis-p1-bench-meta.txt`）；Overhead 从 `2026-12-28T21:55:51Z` 开始（manifest `/tmp/artemis-p1-overhead-manifest.txt`）。
+- **原始日志与复算命令**：
+  - 原始标准 Go benchmark 文本保存在 `/tmp/artemis-p1-bench-{context,sched,sched_fault,cancel,crash}.txt` 与 `/tmp/artemis-p1-overhead-<mode>-rep<1..3>.{txt,time}`（每行 `Benchmark...` 都是标准格式，可直接喂给 `benchstat`）。最小套件每个 cell 均为 `-test.count=5`（5 轮独立重复），下表除特别注明外给 **5 轮的 median (min–max)**。
+  - 本机**未安装 `benchstat`**（`which benchstat` 为空，为避免引入额外下载/安装副作用未临时联网安装），因此本报告用纯 Python 标准库脚本对 5 轮原始行计算 median/min/max（解析逻辑见 `/tmp/artemis_bench_stats.py`）；若日后装了 `benchstat`，直接 `benchstat /tmp/artemis-p1-bench-context.txt` 等即可重算置信区间与 p 值。
+  - 等价的日常复跑方式（`Makefile` 已加 `make bench`，默认 `BENCH='Runtime(ContextBuild|Scheduling|Cancellation|CrashMatrix|TelemetryOverhead)'`、`BENCH_PKG='./internal/agent/...'`、`BENCHTIME=200ms`、`BENCH_COUNT=1`，可用环境/命令行变量覆盖；**`bench` 不在 `make check` 内**）：
+    ```sh
+    # 1) ContextBuild（24 个子项：mode × history × checkpoint × telemetry）
+    make bench BENCH='^BenchmarkRuntimeContextBuild$' BENCH_PKG='./internal/agent' BENCHTIME=200ms BENCH_COUNT=5
+    # 2) Scheduling（fanout 与 wake-storm 按时长；store-fault 用固定轮数）
+    make bench BENCH='^BenchmarkRuntimeScheduling/(fanout|wake-storm)' BENCH_PKG='./internal/agent' BENCHTIME=1s BENCH_COUNT=5
+    make bench BENCH='^BenchmarkRuntimeScheduling/store-fault' BENCH_PKG='./internal/agent' BENCHTIME=3x BENCH_COUNT=5
+    # 3) Cancellation（5 模式 × off/on，固定 20 个计时 op/轮）
+    make bench BENCH='^BenchmarkRuntimeCancellation$' BENCH_PKG='./internal/agent' BENCHTIME=20x BENCH_COUNT=5
+    # 4) CrashMatrix（4 边界 × off/on + 2 写失败边界，固定 20 op/轮）
+    make bench BENCH='^BenchmarkRuntimeCrashMatrix$' BENCH_PKG='./internal/agent' BENCHTIME=20x BENCH_COUNT=5
+    # 5) TelemetryOverhead（日常 quick 跑；正式 CPU/RSS 口径见下方 Overhead 小节）
+    make bench BENCH='^BenchmarkRuntimeTelemetryOverhead$' BENCH_PKG='./internal/agent' BENCHTIME=2000x BENCH_COUNT=1
+    ```
+  - 所有基准的夹具不变量测试放在普通 `_test.go` 中（带 `-race` 进入 `make check`）；fixture setup、`CreateSession`、崩溃模板制作、DB 克隆、SQL 预置均在计时器外完成（逐 op 停表循环在 loop 前执行 `b.StopTimer()` + `b.ResetTimer()`，已对照 Go 1.27.4 `src/testing/benchmark.go` 源码核实 `StopTimer`/`StartTimer` 的 `netAllocs`/`netBytes`/`duration` 累加语义）。`B/op` 与 `allocs/op` 是 stdlib `B` 在计时区间内的**进程级**分配增量除以 `b.N`。
+
+#### 4. 四个最小套件正式实测结果
+
+##### 4.1 `BenchmarkRuntimeContextBuild`（P1-1 基线）
+
+| mode | history | checkpoint | runs/格 | mean ns/op off ms | mean ns/op on ms | 样本 P50 off → on ms | 样本 P95 off → on ms | mean Δ(on/off) | SQL 查询/op | SQL 行/op | loads/op(on) |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| context-load | 100 | none | 5 | 0.397 (0.383–0.419) | 0.367 (0.366–0.368) | 0.355 → 0.348 | 0.662 → 0.556 | -7.57% | 6.0 | 250 | 1.00 |
+| context-load | 100 | after | 5 | 0.420 (0.419–0.423) | 0.434 (0.433–0.436) | 0.399 → 0.411 | 0.627 → 0.646 | +3.30% | 6.0 | 301 | 1.00 |
+| context-load | 1k | none | 5 | 2.963 (2.939–2.976) | 3.068 (3.061–3.086) | 2.934 → 3.044 | 3.125 → 3.211 | +3.57% | 6.0 | 2500 | 1.00 |
+| context-load | 1k | after | 5 | 3.027 (3.024–3.056) | 3.144 (3.139–3.174) | 3.012 → 3.128 | 3.188 → 3.328 | +3.87% | 6.0 | 2551 | 1.00 |
+| context-load | 10k | none | 5 | 30.848 (30.314–30.963) | 31.824 (31.669–32.091) | 29.308 → 30.244 | 32.674 → 33.980 | +3.16% | 6.0 | 25000 | 1.00 |
+| context-load | 10k | after | 5 | 29.651 (29.529–29.857) | 30.718 (30.287–30.955) | 29.292 → 30.199 | 31.612 → 32.859 | +3.60% | 6.0 | 25051 | 1.00 |
+| auto-skip | 100 | none | 5 | 0.748 (0.747–0.751) | 0.777 (0.773–0.780) | 0.703 → 0.731 | 0.976 → 1.005 | +3.93% | 15.0 | 501 | 2.00 |
+| auto-skip | 100 | after | 5 | 0.876 (0.873–0.902) | 0.907 (0.901–0.912) | 0.824 → 0.855 | 1.104 → 1.139 | +3.56% | 15.0 | 603 | 2.00 |
+| auto-skip | 1k | none | 5 | 6.098 (6.074–6.131) | 6.306 (6.292–6.344) | 6.047 → 6.267 | 6.336 → 6.644 | +3.41% | 15.0 | 5001 | 2.00 |
+| auto-skip | 1k | after | 5 | 6.187 (6.135–6.242) | 6.367 (6.348–6.400) | 6.130 → 6.356 | 6.447 → 6.656 | +2.91% | 15.0 | 5103 | 2.00 |
+| auto-skip | 10k | none | 5 | 61.906 (61.793–63.092) | 63.844 (63.645–65.881) | 59.116 → 61.070 | 63.721 → 65.087 | +3.13% | 15.0 | 50001 | 2.00 |
+| auto-skip | 10k | after | 5 | 59.227 (59.055–60.898) | 61.038 (60.890–61.394) | 58.574 → 60.267 | 60.931 → 63.018 | +3.06% | 15.0 | 50103 | 2.00 |
+
+注：mean ns/op 为 Go 原生每 op 均值，括号内为 5 轮均值的 min-max；样本 P50/P95 为每轮内部样本分位数在 5 轮间的 median（完整 min-max 见原始日志 ctx_build_p50_us/ctx_build_p95_us）；本表 mean Δ 为本格 on 相对 off 的 mean 中位数相对差。
+
+
+24 格汇总（每格 5 轮 median 之间的相对差）：ns/op Δ 范围 -7.57%..+3.93%；B/op Δ 范围 -0.16%..+0.30%；allocs/op Δ 范围 +0.01%..+0.41%。
+
+**读数与 P1-1 结论基线**：
+
+- **重复全量加载被精确量化**：`context-load`（`auto` 关，每轮 1 次 `providerRequest`）在 `telemetry=on` 下实测 `context_loads/op` 恒为 **1.00**，SQL **6.0 次/op**；`auto-skip`（`auto` 开但未达压缩阈值，即最常见的「开着 auto 但不用压缩」日常路径）每轮 `context_loads/op` 恒为 **2.00**，SQL **15.0 次/op**。10k 消息历史下 `context-load` 扫描 `25,000` 行（`checkpoint=none`）/`25,051` 行（`checkpoint=after`），`auto-skip` 翻倍到 `50,001` / `50,103` 行；`auto-skip`（off 列 mean）约 `59.2–61.9ms`，约为单次 `context-load`（off 列约 `29.7–30.8ms`）的 **2.0 倍**（「开着 auto 但没压缩」在日常每步上付出约两倍上下文加载墙钟）。注：表中 SQL 查询/行数列取 off 行的 SQL tap 计数（`context_loads` 指标计数在 on 行读取；同一夹具 on 行的 SQL 查询/扫描行与 off 相同，具体逐行值见原始日志）。`auto` 实际触发全量压缩时的 **3 次** `loadConversation` 不在稳态表内测量（全量压缩会写 checkpoint 导致跨轮状态漂移），已由专门的 `context_loads` 不变量测试精确断言（`auto` 关 1 次、auto-skip 2 次、全量压缩步 3 次）。
+- **checkpoint 省 token 不省存储扫描**：`checkpoint=after`（真实手动 checkpoint + 固定 20 条 checkpoint 后消息）把送给模型的活跃消息压到 checkpoint 后尾部（夹具测试断言活跃消息有界），但 SQL 扫描行几乎不变（10k 时 `25,000 → 25,051`、auto-skip `50,001 → 50,103`）。这直接量化了 P1-1 为什么要做「active-boundary 存储查询」，而不只是 prompt 裁剪。
+- **P1-1 后续优化的量化靶子（当前未改）**：把 `auto-skip` 的 `loads/op` 从 2 降为 1、10k 历史的 SQL 扫描行从 ~50k 降到与活跃窗口相关，即对应 `auto-skip` mean 墙钟从约 60ms 向单次 `context-load` 的约 30ms（无 checkpoint 时）靠拢。Phase 1 未改该路径。
+- **ContextBuild 上挂 telemetry（同步 `SpanHandler` + metrics）的成本**：`allocs/op` 增量极小（24 格范围 **+0.01%..+0.41%**），`B/op` 增量 **-0.16%..+0.30%**（请求重建本身已分配几十万次对象，span 记账分配占比很小）。`mean ns/op` 除最小一档 `100/none`（-7.57%，亚毫秒档噪声，off 区间 `0.383–0.419` 与 on 区间 `0.366–0.368`）外其余 **11 格为 +2.91%..+3.93%**，P50/P95 方向一致（多数格 on 略高于 off）——即同步 handler + histogram 在 `context.build` 上有约 3% 量级的实测墙钟增量，不是零。
+
+##### 4.2 `BenchmarkRuntimeScheduling`（P1-4 / P2-1 基线）
+
+| 配置 | runs | b.N 范围 | admit→started p50 off ms | admit→started p50 on ms | admit→started p95 off ms | admit→started p95 on ms | submit p50 off → on ms | execs/s off → on |
+|---|---|---|---|---|---|---|---|---|
+| fanout sessions=1 | 5 | 522–538 | 0.000 | 0.000 | 1.000 | 1.000 | 0.203 (0.202–0.204) → 0.207 (0.204–0.209) | 175.0 (172.2–176.5) → 171.0 (170.5–171.6) |
+| fanout sessions=8 | 5 | 84–100 | 3.000 | 3.000 | 5.000 | 5.000 | 1.583 (1.576–1.602) → 1.597 (1.554–1.605) | 426.6 (404.3–435.2) → 412.0 (406.9–424.6) |
+| fanout sessions=32 | 5 | 25–27 | 12.000 | 12.000 (12.000–13.000) | 36.000 (35.000–38.000) | 36.000 (35.000–38.000) | 5.863 (5.766–6.045) → 5.926 (5.809–5.981) | 571.9 (568.3–577.1) → 571.2 (562.0–574.4) |
+| fanout sessions=128 | 5 | 6–6 | 54.000 (53.000–55.000) | 55.000 (54.000–56.000) | 82.000 (81.000–86.000) | 82.000 (80.000–86.000) | 24.140 (23.520–24.280) → 24.340 (23.620–24.360) | 708.0 (700.8–717.6) → 700.3 (684.9–703.0) |
+
+| 场景（telemetry 关） | runs | b.N | ns/op median (min–max) ms | admit→started p50 / p95 ms | submit p50 / p95 ms | execs/s |
+|---|---|---|---|---|---|---|
+| wake-storm off (sessions=8) | 5 | 81–97 | 19.20 (18.32–19.54) | 3.000 / 5.000 | 1.576 (1.549–1.597) / 1.929 (1.900–2.021) | 416.7 (409.3–436.8) |
+| wake-storm storm (4×N 并发 Wake) | 5 | 87–97 | 18.99 (18.56–19.59) | 3.000 / 5.000 | 1.577 (1.555–1.610) / 1.944 (1.883–1.985) | 421.2 (408.3–431.0) |
+| store-fault delay=0ms | 5 | 3–3 | 13.07 (12.53–13.67) | 2.000 (2.000–3.000) / 5.000 (5.000–6.000) | 1.603 (1.563–1.897) / 2.686 (2.554–2.906) | 612.0 (585.1–638.2) |
+| store-fault delay=5ms | 5 | 3–3 | 302.11 (299.92–303.13) | 104.000 (99.000–110.000) / 154.000 (153.000–154.000) | 157.300 (156.800–160.000) / 161.200 (158.900–162.200) | 26.5 (26.4–26.7) |
+| store-fault delay=20ms | 5 | 3–3 | 1021.98 (1012.15–1026.84) | 363.000 (360.000–381.000) / 514.000 (511.000–518.000) | 534.700 (529.800–540.100) / 536.900 (534.700–541.300) | 7.8 (7.8–7.9) |
+
+**读数与调度结论基线**：
+
+- **fanout 扩展曲线（干净可复现）**：`admit→started` 的 p50 随并发 session 数增长：1 会话 `0ms`（p95 `1ms`）、8 会话 `3ms`（p95 `5ms`）、32 会话 `12ms`（p95 `36ms`）、128 会话 `54–55ms`（p95 `82ms`）。注意此处 `admit→started` 由「该会话自己的 `AdmitPrompt` 完成时刻」到 durable `execution.started` 的 `CreatedMs` 相减得到，两者都是**整数 Unix 毫秒**，存在 1ms 量化粒度（所以 p50 呈整数 ms）；它不含模型流耗时，模型侧耗时看 span。吞吐从 1 会话 ~175 execs/s 升到 128 会话 ~708 execs/s。
+- **telemetry on/off 在调度指标上基本一致**：fanout 各档 off/on 的 `admit→started` p50/p95 高度重叠（`submit` p50 与 `execs/s` 区间亦重叠），差异在测量噪声内。
+- **`submit` 是串行 admission 成本**：`submit_p50_ms` 从 1 会话的 `0.203ms` 线性涨到 128 会话的 `24.14ms`（约 `0.19ms/session`），对应基准中逐个同步调用 `store.AdmitPrompt` 的提交窗口（衡量向 inbox 提交命令的 SQL 写入等待，不含后续执行）。
+- **wake storm 未造成惊群退化**：8 会话下额外起 4 个 goroutine 各发 N 次 `Wake`（`storm`）对比普通 `off`，`admit→started` p50/p95 均为 `3ms / 5ms`、吞吐 `416.7` vs `421.2` execs/s（区间重叠）——现有 `Wake` 合并/去重信号在 8 会话下吸收了额外唤醒。
+- **存储抖动对调度的放大（P2-1 直接证据）**：对 `inbox_items` 查询注入每查询 `0 / 5 / 20ms` 延迟时，8 会话一轮（`b.N=3` 轮/次、5 次）平均墙钟为 **`13.07ms → 302.11ms → 1,021.98ms`**，`admit→started` p50 从 `2ms → 104ms → 363ms`（p95 `5ms → 154ms → 514ms`），吞吐从 `612.0` 跌到 `26.5` 再跌到 `7.8 execs/s`（5ms 延迟带来 ~23× 轮耗时放大，20ms 带来 ~78×）。放大幅度远超单次 5/20ms 延迟，说明共享 SQLite 连接池/串行查询把存储抖动传导到了跨会话调度与 admission——这正是 P2-1 指出的同步 I/O 队头阻塞机制。参数替换理由（为何用 `0/5/20ms` 替代 §4.2 示例 `0/50/200ms`）见 §4.2 与 ADR-0030。
+
+##### 4.3 `BenchmarkRuntimeCancellation`（P1-2 / P2-3 基线）
+
+| 模式 | telemetry | runs | ns/op（计时 measure mean）ms | Interrupt ack p50 ms | tool 终态 / cancel_delivery p50 ms | 同列 p95 ms | exec 终态 p50 ms |
+|---|---|---|---|---|---|---|---|
+| cooperative-tool | off | 5 | 0.478 (0.452–0.482) | 0.030 (0.029–0.032) | 0.112 (0.105–0.115) | 0.132 (0.123–0.167) | 0.479 (0.444–0.487) |
+| cooperative-tool | on | 5 | 0.475 (0.472–0.672) | 0.029 (0.028–0.029) | 0.108 (0.107–0.111) | 0.132 (0.121–0.141) | 0.478 (0.455–0.486) |
+| uncooperative-tool | off | 5 | 0.033 (0.032–0.035) | 0.030 (0.029–0.031) | 0.032 (0.030–0.033) | 0.038 (0.035–0.041) | — |
+| uncooperative-tool | on | 5 | 0.034 (0.033–0.035) | 0.029 (0.029–0.030) | 0.032 (0.031–0.033) | 0.038 (0.037–0.038) | — |
+| permission-wait | off | 5 | 0.457 (0.451–0.473) | 0.029 (0.028–0.029) | 0.103 (0.102–0.108) | 0.124 (0.116–0.128) | 0.458 (0.444–0.470) |
+| permission-wait | on | 5 | 0.499 (0.471–0.534) | 0.029 (0.028–0.032) | 0.112 (0.106–0.121) | 0.154 (0.123–0.209) | 0.484 (0.477–0.505) |
+| shell-process | off | 5 | 23.631 (23.487–23.803) | 0.038 (0.037–0.043) | 23.110 (23.000–23.210) | 23.480 (23.250–23.590) | 23.650 (23.520–23.730) |
+| shell-process | on | 5 | 23.640 (23.551–23.934) | 0.038 (0.035–0.041) | 23.060 (23.020–23.110) | 23.390 (23.220–23.830) | 23.600 (23.550–23.670) |
+
+| 模式 | telemetry | runs | ns/op（计时 measure mean）ms | Stop A 调用 p50 ms | A 终态 p50 ms（距 Stop t0） | B 开始 p50 ms | B 终态 p50 ms |
+|---|---|---|---|---|---|---|---|
+| ab-switch | off | 5 | 2.017 (2.006–2.210) | 0.028 (0.026–0.029) | 0.387 (0.377–0.392) | 1.050 (1.024–1.058) | 2.031 (2.008–2.041) |
+| ab-switch | on | 5 | 2.158 (2.065–2.284) | 0.028 (0.027–0.031) | 0.391 (0.380–0.430) | 1.073 (1.044–1.126) | 2.138 (2.068–2.179) |
+
+注：`median (min–max)` 括号内为 5 轮间的 min–max；p50/p95 列是「每轮固定 N=20 个计时 op 的分位数」在 5 轮间的 median（不展开区间，原始日志复算命令见 §7 复算小节）；`uncooperative-tool` 第 6/7 列是 `cancel_delivery_p50_ms`/`p95_ms`（ctx 取消送达延迟），release 及最终收尾不计时（当前无界等待行为原样保留，exec 终态列故为 `—`）；`ab-switch` 的 `ns/op` 计时窗含 A 终态+B 完成整个代际切换 `measure`。
+
+**读数与取消/代际结论基线**：
+
+- **计时口径提醒**：`ns/op` 只统计计时 `measure()`（不含夹具准备、不含收尾 `cleanup`），是计时窗内 `b.Elapsed()/b.N` 均值（括号内为 5 轮 mean 的 min–max）；`ack` 是 `Runtime.Interrupt` / Stop 调用本身的返回耗时（~`0.03ms`，证明 Interrupt 是非阻塞投递）。
+- **cooperative / permission-wait**：cooperative 工具收到取消后落终态 p50 为 `0.112ms`（off）/`0.108ms`（on），execution 终态 p50 `0.479ms` / `0.478ms`（`ns/op` 约 `0.478` / `0.475ms`）。`permission-wait` 取消时真实 `permission.Gate` 的 ask 等待及时返回，工具终态 p50 `0.103ms`（off）/`0.112ms`（on），exec 终态 p50 `0.458ms`（off）/`0.484ms`（on，`on` 区间 `0.477–0.505` 略高于 `off` 的 `0.444–0.470`）；夹具测试断言 permission 等待工具 `Run` **0 次**执行、恰好一次 `tool.failed`、零 open tool call。
+- **uncooperative-tool（P1-2 核心现状）**：ctx 取消**送达** `Run` 的延迟仅 `0.032ms`（p95 `0.038ms`，off/on 相同）——取消信号本身几乎瞬时到达；但工具忽略 ctx 时，终态只能等 `Run` 自行返回，**当前没有有界终态保证**，因此计时窗在测完 `cancel_delivery` 后即停表，release 和最终收尾放在计时区外，`exec 终态` 列明确记为 `—`（绝不用假的快速 `ns/op` 掩盖无界收尾）。夹具测试单独验证 release 前 execution 仍为 `running`、release 后为 `interrupted/user` 且账本恰好一次。后续 P1-2 加取消宽限期后，应把「取消→终态（超宽限期强制收尾）」纳入计时并对比这张基线。
+- **shell-process（真实进程终止）**：真实 `tool.Shell` 运行 `sleep 30` 后取消，端到端工具终态 p50 `23.11ms`（off）/`23.06ms`（on），exec 终态 p50 `23.65ms`/`23.60ms`——主要耗时在真实子进程组终止与回收（~23ms 内核/进程清理时间），`Interrupt` ack 仍只有 `0.038ms`；telemetry on/off 区间高度重叠（差值远小于进程回收时间波动）。
+- **ab-switch（Stop A → 起 B 代际切换）**：A 终态距 Stop 调用起点 `t0` 的 p50 为 `0.387ms`（off）/`0.391ms`（on），B 开始 `1.050ms`/`1.073ms`，B 完成 `2.031ms`/`2.138ms`。`on` 略慢但区间重叠；注意本夹具的 B 路径是「A `execution.interrupted` 落盘 + 撤回 A 剩余项 + `ResumeInbox` + 重新 admit B + `Wake`」的完整恢复+新命令路径（含队列恢复操作）。当前 Stop 仍无目标代际（P2-3 的误停缺陷已由 Phase 0 characterization 测试钉住），这张表给后续 targeted Stop 提供「不拖慢正常 A→B 切换」的对照基线。
+
+##### 4.4 `BenchmarkRuntimeCrashMatrix`（P0-1 / P2-4 基线）
+
+| SIGKILL 边界 | telemetry | runs | ns/op（含 recover+resume 计时窗）ms | recover p50 / p95 ms | resume p50 / p95 ms |
+|---|---|---|---|---|---|
+| streaming | off | 5 | 1.827 (1.799–1.869) | 0.367 (0.366–0.369) / 0.436 (0.401–0.530) | 1.407 (1.403–1.423) / 1.568 (1.499–1.781) |
+| streaming | on | 5 | 1.823 (1.794–1.854) | 0.361 (0.356–0.366) / 0.430 (0.388–0.481) | 1.423 (1.414–1.446) / 1.591 (1.541–1.606) |
+| tool-called | off | 5 | 1.859 (1.827–1.880) | 0.386 (0.384–0.401) / 0.456 (0.420–0.558) | 1.429 (1.419–1.439) / 1.571 (1.566–1.599) |
+| tool-called | on | 5 | 1.906 (1.865–1.968) | 0.393 (0.382–0.403) / 0.469 (0.427–0.590) | 1.465 (1.438–1.481) / 1.657 (1.610–1.791) |
+| tool-settled | off | 5 | 1.834 (1.824–1.886) | 0.365 (0.358–0.379) / 0.439 (0.387–0.603) | 1.430 (1.424–1.433) / 1.568 (1.522–1.826) |
+| tool-settled | on | 5 | 1.864 (1.844–2.121) | 0.380 (0.367–0.385) / 0.462 (0.442–0.536) | 1.465 (1.433–1.506) / 1.626 (1.541–1.950) |
+| after-step | off | 5 | 1.879 (1.841–1.927) | 0.376 (0.372–0.386) / 0.458 (0.442–0.641) | 1.443 (1.429–1.457) / 1.566 (1.509–1.766) |
+| after-step | on | 5 | 1.889 (1.860–1.919) | 0.375 (0.364–0.386) / 0.445 (0.408–0.476) | 1.471 (1.444–1.492) / 1.648 (1.593–1.797) |
+
+| 写失败边界 / 触发器 | runs | ns/op ms | recover_fail p50 / p95 ms | recover_error_rate |
+|---|---|---|---|---|
+| tool-called / block-tool-failed | 5 | 0.268 (0.257–0.286) | 0.255 (0.242–0.271) / 0.331 (0.309–0.348) | 1.000 |
+| streaming / block-exec-interrupted | 5 | 0.297 (0.292–0.311) | 0.284 (0.276–0.302) / 0.368 (0.346–0.384) | 1.000 |
+
+**读数与崩溃恢复结论基线**：
+
+- **真实 SIGKILL 模板 + 每 op 字节级克隆**：四种边界（`streaming`、`tool-called`、`tool-settled`、`after-step`）的崩溃状态都由真实子进程跑到目标持久化点后 `Process.Kill()` 产生（不是手工伪造状态行），模板每个子基准只建一次，每个计时 op 从模板字节级克隆 DB/WAL/SHM 到新 0700 目录（0600 文件），因此 `resume_attempts` 不会跨轮累积、每个 op 面对的都是同一份新鲜崩溃现场。DB 克隆、`state.Open`、重订阅、清理由 `prepareCrashOp`/`cleanup` 放在计时区外，`ns/op` 只含 `Recover → Start → ResumeSuspended → 等到终态` 的计时窗。
+- **干净恢复耗时**：四个边界的 `recover` p50 都在 `0.36–0.39ms` 区间（对账孤儿工具调用、释放/标记 claim 等纯恢复落账很快），`resume` p50 都在 `1.41–1.47ms`（续跑一轮假模型到 `succeeded`），合计计时窗 `ns/op` 在 `1.82–1.91ms`。`tool-called`（模型已发出工具调用但崩溃时工具结果未提交、存在未知副作用窗口的边界）on 侧 `ns/op` median `1.906ms` 略高于 off `1.859ms`，其余三格 on/off median 接近（`tool-settled` on 有单个离群 max `2.121ms` 拉宽上限，median `1.864` vs off `1.834`）。所有 clean 恢复 op 在基准内强制断言恢复后 execution 终态为 `succeeded`（非成功直接失败），夹具测试另行断言零 open tool、claim 释放、`execution.started` 数等于执行终态事件数、已提交工具结果原样进入恢复后的模型请求。
+- **恢复层的诚实边界（不夸大 P2-4 已解决）**：① 本基准衡量的是 agent 层 `state` 重开 + `Recover` + `ResumeSuspended`，不是完整 daemon HTTP/TLS 进程重启（完整 daemon SIGKILL 重启已有 `sdk/server/daemon_restart_test.go` 覆盖）；② 对 `streaming` 边界，SIGKILL 前已流式下发但**尚未落盘**的增量正文按当前 P2-4 语义仍会丢失——夹具测试与 ADR 明确断言的是 durable `message.started`/claim 存在与恢复后账本闭合，**不声称**保留了未落盘 partial 文本；③ `tool-called` 刻画的是「未知副作用窗口」：恢复会把孤儿 open 工具闭合为 `tool.failed` 且不自动重放副作用工具（由夹具断言），但崩溃前那次工具在外部世界是否已生效属于 at-least-once 本质限制（§6 已列为不误报项）。
+- **写失败边界（确定性事务中止，不是随机故障）**：在 writer 单连接上装 `TEMP TRIGGER ... RAISE(ABORT)` 分别阻断恢复路径的 `tool.failed` 闭合写入和 `execution.interrupted` 写入，`agent.Recover` 在 `20` 次/轮 × `5` 轮里 **100% 返回错误**（`recover_error_rate = 1.000`），失败返回耗时 p50 仅 `0.255ms` / `0.284ms`（快速失败回滚），事务原子回滚、零部分事件落盘（夹具测试断言）。这为后续在恢复写路径加有限重试/降级闭合提供了「每次失败耗时 ~0.3ms」的成本基线。
+
+#### 5. `BenchmarkRuntimeTelemetryOverhead`：CPU / RSS / 分配 / 事件量实测
+
+##### 5.1 夹具设计修正的诚实披露（重要）
+
+Overhead 基准第一版在同一个 session 上连跑 2,000 轮且未设置 `ContextWindow`（默认 `0`，`internal/agent/agent.go:152-154` 注释明确「never auto-compacted」，因此 2,000 轮里一次压缩都没发生）。它的诊断试跑给出了 **`off` 约 18.04ms/op、7.82MB/op、75,060 allocs/op**——一个两句假文本的单轮不可能天然这么贵：真实原因是**会话历史随轮数线性膨胀，每轮 `loadConversation` 跑 6 条全量历史查询（`compaction.go:365-386`）**，导致 O(N²) 上下文加载与海量 GC 淹没遥测本身。这组数字**作废、不作为开销结论**。
+
+修正方案（已落入最终代码和 `make check` 测试）：每轮用 `runOverheadFixtureTurn` 在**全新 session** 上执行一次固定形状单轮（2 个短 text delta + usage + stop、无工具），使每轮模型输入消息数与上下文构建工作量严格 O(1) 恒定；并加三重硬约束：
+
+1. 模型 provider 闭包逐轮校验 `len(req.Messages)` 与首轮完全一致（漂移即 benchmark 失败，绝不在 actor goroutine 里直接 `b.Fatal`）；
+2. `telemetry` 开启的三档在计时窗结束后于计时器外 `waitRoots` + `Flush` 屏障对齐，硬断言投递/导出的 span 总数 `== 15 * b.N`（精确 `15.00 spans/op`）、`on-async` 的 `dropped_spans_per_turn == 0`（丢一个 span 基准直接失败，杜绝 `spans/op` 悄悄少算）；
+3. 常规测试 `TestOverheadBenchmarkFixtureKeepsTurnShapeFixed` 在 `-race`/`make check` 下跑 5 轮，断言 5 个独立 execution、每 execution 恰好 15 spans、root `succeeded`、每轮 span 的 `ExecutionID` 完整、provider 调用总数恰为 5（无隐藏 title 调用混入）且每轮请求消息数恒定。
+
+修正后 `off` 基线回落到约 **1.78ms/op、301KB/op、3,190 allocs/op**，本节全部数字都来自修正后的同一二进制（SHA-256 见上）。
+
+##### 5.2 正式测量协议
+
+- 用 `/usr/bin/time -l` 包住**预编译测试二进制**本身（二进制环境 `GODEBUG=goindex=0`，实测命令形式为 `/usr/bin/time -l <binary> -test.run='^$' -test.bench='^BenchmarkRuntimeTelemetryOverhead$/^mode=<mode>$' -test.benchmem -test.benchtime=4000x -test.count=1 -test.timeout=10m`），**每个进程跑固定 4,000 个计时轮**（`4000x` 让 `b.N` 固定 4,000、跳过 Go 自动升档校准，避免校准轮污染进程 CPU/RSS 累计；计时窗外还有 1 轮 warm-up）。
+- **每模式 3 个完全独立的进程**，按 **round-robin 交错顺序** 执行（rep1: `off → on-sync → on-async → on-jsonl`，再 rep2、rep3 同序），消除热漂移与「先跑的全是 off」顺序偏差；另外单独测 3 次**空进程**（`-test.run='^$' -test.bench='^$'`）得到二进制+Go runtime 本身的 RSS 底数：median **15.14 MiB**（范围 `14.92–15.30 MiB`）。
+- 每个进程单独记录 `/usr/bin/time -l`（写 stderr 到独立 `.time` 文件）与 benchmark stdout（`.txt`），每次进程开跑前后记录负载（manifest 全部 `rc=0`）。下表给 **3 个进程的 median（min–max）**；差值表用**中位数之差**计算（4 种模式交错跑，中位数差比单进程比值稳健）。
+- 口径说明：① Go `ns/op` 是计时循环内单轮 wall mean（`execution.succeeded` 事件到达即返回，不含计时器外的 root 收尾对齐与 `Flush`）；② `/usr/bin/time` 的 `user_s`/`sys_s`/`cpu_s`（=`user+sys`）是**整个进程跨全部线程**的内核记账 CPU 秒，包含 SQLite 初始化、1 轮 warm-up、计时循环、末轮 `Flush` 与关闭清理（这些非循环部分相对 4,000 轮循环占比很小：进程 `real_s` median 为 `7.15s` off、`7.06–7.23s` on，4,000 轮循环 wall 约 `7.0s`，非循环开销约 1%–2% 量级；对 `on-async`/`on-jsonl` 后台 worker 在计时窗口内持续干活，其 CPU 也全部计入 `cpu_s`）；③ 峰值 RSS 是进程生命周期高水位，空进程底数 15.14 MiB 仅作参照，跨模式比较用同口径 `off` 作基准。
+
+##### 5.3 实测结果（4,000 轮/进程，3 进程 median（min–max））
+
+| 指标 | `off`（Telemetry=nil） | `on-sync`（同步 SpanHandler + metrics） | `on-async`（有界队列 + worker + 内存 sink） | `on-jsonl`（队列 + worker + 真实 0600 JSONL） |
+|---|---|---|---|---|
+| `ns/op`（单轮 wall mean） | 1,775,765 ns（1,773,214–1,778,189）≈ 1.776 ms | 1,795,727 ns（1,791,495–1,796,902）≈ 1.796 ms | 1,751,440 ns（1,743,164–1,758,300）≈ 1.751 ms | 1,756,967 ns（1,751,350–1,762,588）≈ 1.757 ms |
+| `B/op`（计时窗进程级分配字节 / b.N） | 301,509（301,467–301,513） | 312,507（312,495–312,770） | 312,083（311,945–312,111） | 317,556（317,535–317,696） |
+| `allocs/op`（计时窗进程级分配次数 / b.N） | 3,190（3,190–3,191） | 3,337（3,336–3,338） | 3,336（3,336–3,337） | 3,414（3,414–3,414） |
+| 进程 `user_s` | median 7.03 s（6.99–7.05） | median 7.29 s（7.26–7.30） | median 7.32 s（7.31–7.32） | median 7.40 s（7.39–7.43） |
+| 进程 `sys_s` | median 3.49 s（3.49–3.51） | median 3.56 s（3.55–3.56） | median 3.57 s（3.55–3.57） | median 3.60 s（3.59–3.60） |
+| **进程总 CPU（user+sys）** | **10.52 s（10.48–10.56）** | **10.85 s（10.81–10.86）** | **10.88 s（10.87–10.89）** | **11.00 s（10.98–11.03）** |
+| 进程 `real_s`（墙钟） | median 7.15 s（7.14–7.16） | median 7.23 s（7.22–7.24） | median 7.06 s（7.03–7.08） | median 7.08 s（7.06–7.10） |
+| **峰值 RSS（MiB）** | **48.52（48.14–48.88）** | **48.41（48.11–49.58）** | **50.19（50.00–51.02）** | **50.77（50.30–50.89）** |
+| `spans/op`（精确交付/导出） | —（无 telemetry） | **15.00**（硬断言精确相等） | **15.00**（硬断言精确相等） | **15.00**（硬断言精确相等） |
+| `dropped_spans_per_turn` | — | —（同步无队列） | **0.0**（硬断言精确为 0） | — |
+| `file_bytes/op`（JSONL 字节/轮） | 0 | 0（不写文件） | 0（内存 sink） | **5,972 B/轮**（≈5.83 KiB/轮；15 spans 平均 ~398 B/span） |
+
+##### 5.4 相对 `off` 的开销汇总（中位数之差）
+
+| 开启模式 | 单轮 wall `ns/op` Δ | 进程总 CPU Δ | `user_s` Δ | `sys_s` Δ | 峰值 RSS Δ | `B/op` Δ | `allocs/op` Δ | 每轮导出量 |
+|---|---|---|---|---|---|---|---|---|
+| `on-sync` | **+19,962 ns（+0.020 ms，+1.12%）** | **+0.33 CPU-s（+3.14%）** | +0.26 s（+3.70%） | +0.07 s（+2.01%） | **-0.11 MiB（-0.23%）** | +10,998 B（+3.65%） | +147（+4.61%） | 15 spans（内存回调，不落盘） |
+| `on-async` | **-24,325 ns（-0.024 ms，-1.37%）** | **+0.36 CPU-s（+3.42%）** | +0.29 s（+4.13%） | +0.08 s（+2.29%） | **+1.67 MiB（+3.45%）** | +10,574 B（+3.51%） | +146（+4.58%） | 15 spans（异步队列导出，0 丢弃） |
+| `on-jsonl` | **-18,798 ns（-0.019 ms，-1.06%）** | **+0.48 CPU-s（+4.56%）** | +0.37 s（+5.26%） | +0.11 s（+3.15%） | **+2.25 MiB（+4.64%）** | +16,047 B（+5.32%） | +224（+7.02%） | 15 spans + 5,972 B 文件写入 |
+
+##### 5.5 开销结论（不声称「零开销」，也不误读异步 wall 下降）
+
+1. **开启遥测就有真实、可测的成本，绝不是零开销**：最小无工具单轮（基线约 1.78ms）上，打开遥测后**进程总 CPU 增加约 3.1%–4.6%**（每 4,000 轮多耗 0.33–0.48 个 CPU 秒），`user_s` 全面增加（+0.26 到 +0.37s），`sys_s` 也全面增加（`on-async`/`on-jsonl` 的后台 channel 唤醒与 JSONL `write` 系统调用使 `sys_s` 增 `+0.08s`/`+0.11s`）。计入 timed 循环的分配每轮多 **~146–224 次分配、~10.6–16.0 KB**（异步/JSONL 模式已把后台 worker 在计时窗内的编码分配计入）。
+2. **同步模式 `on-sync` 直接拉长生产者单轮 wall**：3 个进程的 `on-sync` `ns/op` 区间（`1,791,495–1,796,902`）与 `off` 区间（`1,773,214–1,778,189`）**完全不重叠**，单轮 wall 净增约 **+20µs/turn（+1.12%）**——因为在执行/协调线程上同步跑 span handler 和指标记录。峰值 RSS 中位数差 `-0.11 MiB` 但**区间重叠**（`48.11–49.58` vs `48.14–48.88`），正确结论是「同步内存 handler 模式下未测出可分辨的 RSS 增长」，而不是宣称内存严格零变化。
+3. **异步模式 `on-async`/`on-jsonl` 的 `ns/op` 略低是「卸载到别的核」效应，不是变快了**：它们的单轮 wall median 比 `off` 低 1.06%–1.37%（区间与 `off` 不重叠），原因是 span 编码/写文件移到独立 worker goroutine 并行执行，测试线程看到 `execution.succeeded` 就推进下一轮；但**总 CPU 反而更高**（`+3.42%` / `+4.56%`）、`sys_s` 更高，且峰值 RSS **确实稳定增加**（`on-async` +1.67 MiB、`on-jsonl` +2.25 MiB，三次进程的 min–max 区间均与 `off` 完全不重叠），对应 4,096 容量队列缓冲与在途 `SpanRecord`/`Attrs` map（`on-jsonl` 另有 64 KiB `bufio.Writer` 和 JSON 编码缓冲）。看异步开销必须看 `cpu_s` 与峰值 RSS，不能只看 `ns/op`。
+4. **事件量与磁盘量级**：本最小单轮固定 **15 spans/turn**。JSONL 实测 **5,972 B/turn**（~5.83 KiB/turn、约 398 B/span，4,000 轮约 23.9 MB 文件，跑完基准自动清理）。若按这个最小形状外推，持续跑 1 小时 30 turns/s 的高强度压测会产生约 `5972 × 30 × 3600 ≈ 645 MB/小时` JSONL（正常人类交互 turn 频率远低于此，但说明 `--telemetry-spans-file` **只适合按需短时开启诊断，不适合作为常驻默认日志**——这也正是它默认空关闭、没有 config 键能开启的原因）。`on-async` 内存 sink 下 4,000 轮 `0` 丢弃；生产若接慢速网络 exporter，默认 2,048 队列满后会按设计非阻塞丢弃并计 `artemis_telemetry_spans_dropped_total{reason="queue_full"}`，执行线程不被拖慢（该行为有专门测试，但慢网络 exporter 不在本次本地基准内）。
+5. **适用边界（外推限制）**：本组开销数字测的是**最小无工具单步 turn + 短假流 + 本地内存/本地文件 sink**。真实带工具、多步、重试、compaction 的 turn 会有更多 `tool.call`/`event.append`/`model.attempt` span 和更多 delta 事件：span 成本近似随 span 密度增长，TTFT/idle 的 per-event 局部变量更新在 delta 很多时也会增加 actor 侧算术开销（仍是纯局部算术、无锁）；`on-jsonl` 写远端/慢盘或开启网络 OTLP exporter（Phase 1 未实现）会呈现不同的 I/O 曲线。默认 `agent.Options.Telemetry == nil` 路径不触发上述任何 span/指标/时钟/分配代码（`AllocsPerRun == 0` 已断言），**默认部署零新增后台活动与导出开销**。
+
+#### 6. 全量 `make check` 终验结果（实跑通过）
+
+- 跑前按纪律用 `top -l 2 -n 0 -s 2` 测得 CPU 为 `10.28% user, 7.45% sys, 82.25% idle`（忙碌 **17.75%**，低于 30% 门槛；记录在 `/tmp/artemis-phase1-make-check-preload.txt`）。
+- 命令：`make check > /tmp/artemis-phase1-make-check.log 2>&1`（前台输出全部重定向落盘，脚本末尾显式追加 `make_check_exit=$?` 到同一日志并以该退出码退出，不经管道吞码）。
+- 结果：**`make_check_exit=0`**，日志 `--- FAIL` / `^FAIL` 行数为 **0**，`panic` 行数为 0；本地时间窗 `2026-12-29T06:02:58`–`06:04:47`（墙钟 **108.1s**，分片+测试缓存生效下包含本轮全部新增测试）。
+- 覆盖的 `== target ==` 段落全部跑完：`test-fast`（输出分片全 `ok`：`__internal_ui (30s)`、`__internal_mobileui (30s)`、`__internal_daemon (89s)`、`__internal_state (89s)`、`__sdk_server (89s)`、`__internal_agent (108s)`、`rest (103s)`）、`snapshot-check`、`gen-check`（零生成代码漂移）、`fmt-check`、`vet`、`test-i18n`、`designlint`、`build`（`bin/artemisd`、`bin/artemis`、`bin/artemis-relay` 全部构建成功）、`mygo-i18n-check`（`1,332 messages in en, zh-Hans`，本轮零新增用户可见 UI 文案）、`lint`（全仓 `./cmd/... ./internal/... ./protocol/... ./sdk/... ./examples/...` 结果 **`0 issues.`**）。
+- 结论：在默认 `agent.Options.Telemetry == nil` 下，全仓现有测试、竞态检测、设计规范、i18n、生成代码与 lint 闸门零回归；Phase 1 所有新增夹具不变量测试与观测回归测试均随 `make check` 在 `-race` 下执行通过。本轮**未运行真实模型任务 A/B**（Phase 1 不改运行默认值，任务质量 A/B 无对象可比较，如实声明）。

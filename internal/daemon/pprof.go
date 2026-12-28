@@ -67,15 +67,21 @@ func newPProfHTTPServer(rootCtx context.Context, handler http.Handler) *http.Ser
 // bind to a loopback IP. Checking the bound socket's address catches wildcard
 // and empty hosts (":6060", "0.0.0.0:0", "[::]:0") after resolution as well.
 func listenPProf(listen string) (net.Listener, error) {
+	return listenLoopbackDebug("pprof", listen)
+}
+
+// listenLoopbackDebug binds a debug socket and refuses any address that did
+// not bind to a loopback IP, sharing pprof's post-bind validation (ADR-0019).
+func listenLoopbackDebug(kind, listen string) (net.Listener, error) {
 	ln, err := net.Listen("tcp", listen)
 	if err != nil {
-		return nil, fmt.Errorf("daemon: pprof listen on %s (loopback only): %w", listen, err)
+		return nil, fmt.Errorf("daemon: %s listen on %s (loopback only): %w", kind, listen, err)
 	}
 	bound := ln.Addr().String()
 	tcpAddr, ok := ln.Addr().(*net.TCPAddr)
 	if !ok || !tcpAddr.IP.IsLoopback() {
 		_ = ln.Close()
-		return nil, fmt.Errorf("daemon: pprof listen address must be loopback, got %s", bound)
+		return nil, fmt.Errorf("daemon: %s listen address must be loopback, got %s", kind, bound)
 	}
 	return ln, nil
 }

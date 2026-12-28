@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/ijkzen/artemis/internal/provider"
 	"github.com/ijkzen/artemis/internal/state"
@@ -354,6 +355,13 @@ type conversationSnapshot struct {
 }
 
 func (r *Runtime) loadConversation(ctx context.Context, sessionID string) (*conversationSnapshot, error) {
+	if r.opts.Telemetry != nil {
+		start := time.Now()
+		defer func() {
+			r.opts.Telemetry.ObserveContextLoad(time.Since(start))
+			traceFromContext(ctx).addContextLoad()
+		}()
+	}
 	messages, err := r.store.ListMessages(ctx, sessionID)
 	if err != nil {
 		return nil, err
@@ -473,6 +481,25 @@ func (r *Runtime) requestForSnapshot(ctx context.Context, snapshot *conversation
 }
 
 func (r *Runtime) providerRequest(ctx context.Context, sessionID string) ([]provider.Message, *state.Compaction, error) {
+	if r.opts.Telemetry == nil || contextBuildActive(ctx) {
+		return r.providerRequestInner(ctx, sessionID)
+	}
+	return r.providerRequestTraced(ctx, sessionID)
+}
+
+func (r *Runtime) providerRequestTraced(ctx context.Context, sessionID string) (_ []provider.Message, _ *state.Compaction, retErr error) {
+	cctx, h := startContextSpanTrace(r.opts.Telemetry, ctx)
+	defer func() {
+		if p := recover(); p != nil {
+			h.end("failed")
+			panic(p)
+		}
+		h.end(outcomeFromError(cctx, retErr))
+	}()
+	return r.providerRequestInner(cctx, sessionID)
+}
+
+func (r *Runtime) providerRequestInner(ctx context.Context, sessionID string) ([]provider.Message, *state.Compaction, error) {
 	snapshot, err := r.loadConversation(ctx, sessionID)
 	if err != nil {
 		return nil, nil, err
@@ -866,6 +893,29 @@ func (r *Runtime) publishCompacting(sessionID, workspaceID string, active bool, 
 }
 
 func (r *Runtime) compactAndRebuild(ctx context.Context, target compactionTarget, trigger protocol.CompactionTrigger) ([]provider.Message, error) {
+	if r.opts.Telemetry == nil || contextBuildActive(ctx) {
+		return r.compactAndRebuildInner(ctx, target, trigger)
+	}
+	return r.compactAndRebuildTraced(ctx, target, trigger)
+}
+
+func (r *Runtime) compactAndRebuildTraced(ctx context.Context, target compactionTarget, trigger protocol.CompactionTrigger) (_ []provider.Message, retErr error) {
+	cctx, h := startContextSpanTrace(r.opts.Telemetry, ctx)
+	defer func() {
+		if p := recover(); p != nil {
+			h.end("failed")
+			panic(p)
+		}
+		outcome := outcomeFromError(cctx, retErr)
+		if errors.Is(retErr, errCompactionSkipped) {
+			outcome = "skipped" // routine below-ceiling/auto-off gate skip is not a failure
+		}
+		h.end(outcome)
+	}()
+	return r.compactAndRebuildInner(cctx, target, trigger)
+}
+
+func (r *Runtime) compactAndRebuildInner(ctx context.Context, target compactionTarget, trigger protocol.CompactionTrigger) ([]provider.Message, error) {
 	record, skipped, err := r.runCompaction(ctx, target.sessionID, target, trigger, "")
 	if err != nil {
 		return nil, err
@@ -880,7 +930,7 @@ func (r *Runtime) compactAndRebuild(ctx context.Context, target compactionTarget
 	return request, nil
 }
 
-func (r *Runtime) runCompaction(ctx context.Context, sessionID string, target compactionTarget, trigger protocol.CompactionTrigger, controlID string) (*state.Compaction, bool, error) {
+func (r *Runtime) runCompaction(ctx context.Context, sessionID string, target compactionTarget, trigger protocol.CompactionTrigger, controlID string) (retRecord *state.Compaction, retSkipped bool, retErr error) {
 	lock := r.compactionMutex(sessionID)
 	lock.Lock()
 	defer lock.Unlock()
@@ -957,6 +1007,23 @@ func (r *Runtime) runCompaction(ctx context.Context, sessionID string, target co
 		if contextEstimate < ceiling {
 			return nil, true, nil
 		}
+	}
+
+	if r.opts.Telemetry != nil {
+		cctx, finishCompaction := beginCompactionTrace(r.opts.Telemetry, ctx, string(trigger))
+		defer func() {
+			if p := recover(); p != nil {
+				finishCompaction("failed", "compaction.failed")
+				panic(p)
+			}
+			outcome := outcomeFromError(cctx, retErr)
+			code := ""
+			if retErr != nil && outcome == "failed" {
+				code, _ = compactionFailureDetails(retErr)
+			}
+			finishCompaction(outcome, code)
+		}()
+		ctx = cctx
 	}
 
 	capBudget := ceiling

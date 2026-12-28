@@ -24,7 +24,7 @@ func main() {
 	managed := ui.ManagedConfig{
 		StateDir:  defaultManagedState(),
 		Binary:    bundledServerPath(),
-		SpawnArgs: pprofSpawnArgs(os.Getenv("ARTEMIS_PPROF_LISTEN")),
+		SpawnArgs: debugSpawnArgs(os.Getenv("ARTEMIS_PPROF_LISTEN"), os.Getenv("ARTEMIS_METRICS_LISTEN"), os.Getenv("ARTEMIS_TELEMETRY_SPANS_FILE")),
 	}
 	if err := ui.Run(managed); err != nil {
 		fmt.Fprintln(os.Stderr, "artemis:", err)
@@ -41,6 +41,19 @@ func pprofSpawnArgs(raw string) []string {
 		return nil
 	}
 	return []string{"--pprof-listen", addr}
+}
+
+// debugSpawnArgs extends pprofSpawnArgs with opt-in metrics/telemetry flags,
+// each value in its own argv element and all defaulting to off when env is unset.
+func debugSpawnArgs(pprofListen, metricsListen, spansFile string) []string {
+	args := pprofSpawnArgs(pprofListen)
+	if v := strings.TrimSpace(metricsListen); v != "" {
+		args = append(args, "--metrics-listen", v)
+	}
+	if v := strings.TrimSpace(spansFile); v != "" {
+		args = append(args, "--telemetry-spans-file", v)
+	}
+	return args
 }
 
 // bundledServerPath resolves the bundled artemisd: the resources directory

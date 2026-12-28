@@ -15,6 +15,7 @@ import (
 	"github.com/ijkzen/artemis/internal/hook"
 	"github.com/ijkzen/artemis/internal/provider"
 	"github.com/ijkzen/artemis/internal/state"
+	"github.com/ijkzen/artemis/internal/telemetry"
 	"github.com/ijkzen/artemis/internal/todo"
 	"github.com/ijkzen/artemis/protocol"
 )
@@ -100,14 +101,24 @@ func eventInput(eventType string, data protocol.EventData) state.EventInput {
 // the execution ended interrupted, which pauses auto-dispatch until a new
 // wake.
 func (r *Runtime) execute(ctx context.Context, sessionID, workspaceID string, execution *activeExecution) (pause bool) {
+	// Register root trace close BEFORE the recover defer so LIFO runs panic
+	// recovery (partial message flush + terminal persistence) first and closes
+	// the root span last, after every child span has ended.
+	trace := newExecTrace(r.opts.Telemetry, sessionID)
+	if trace != nil {
+		ctx = trace.context(ctx)
+		defer trace.close()
+	}
+
 	terminal := false
 	executionID := ""
 	defer func() {
 		if recovered := recover(); recovered != nil {
+			trace.noteTerminal("failed", "panic")
 			r.log.Error("agent: execution panic", "session", sessionID, "panic", recovered,
 				"stack", string(debug.Stack()))
 			if !terminal && executionID != "" {
-				persist, cancel := persistContext(context.Background())
+				persist, cancel := persistContext(ctx)
 				if messageID, text, ok := r.Streaming(sessionID); ok {
 					_ = r.completeMessage(persist, sessionID, messageID, text, nil, nil)
 				}
@@ -115,7 +126,7 @@ func (r *Runtime) execute(ctx context.Context, sessionID, workspaceID string, ex
 				// those calls before the execution, so nothing stays open.
 				if open, err := r.store.OpenToolCalls(persist, sessionID); err == nil {
 					for _, call := range open {
-						_, _ = r.store.AppendBatch(persist, sessionID, eventInput(protocol.EventToolFailed,
+						_, _ = r.appendStoreTraced(persist, sessionID, appendBatch, eventInput(protocol.EventToolFailed,
 							&protocol.ToolFailedData{
 								ToolCallID: call.ToolCallID,
 								Tool:       call.Tool,
@@ -138,7 +149,7 @@ func (r *Runtime) execute(ctx context.Context, sessionID, workspaceID string, ex
 					if paused, ok := r.pauseOnError(persist, sessionID); ok {
 						inputs = append(inputs, paused)
 					}
-					_, _ = r.store.AppendReleasingBatch(persist, sessionID, inputs...)
+					_, _ = r.appendStoreTraced(persist, sessionID, appendReleasingBatch, inputs...)
 				} else {
 					inputs := []state.EventInput{
 						eventInput(protocol.EventExecutionFailed, &protocol.ExecutionFailedData{
@@ -148,7 +159,7 @@ func (r *Runtime) execute(ctx context.Context, sessionID, workspaceID string, ex
 					if paused, ok := r.pauseOnError(persist, sessionID); ok {
 						inputs = append(inputs, paused)
 					}
-					_, _ = r.store.AppendReleasingBatch(persist, sessionID, inputs...)
+					_, _ = r.appendStoreTraced(persist, sessionID, appendReleasingBatch, inputs...)
 				}
 				cancel()
 			}
@@ -226,13 +237,14 @@ func (r *Runtime) execute(ctx context.Context, sessionID, workspaceID string, ex
 		}))
 	}
 	persistCtx, cancelStart := persistContext(ctx)
-	started, err := r.store.AppendClaimedBatch(persistCtx, sessionID, startInputs...)
+	started, err := r.appendStoreTraced(persistCtx, sessionID, appendClaimedBatch, startInputs...)
 	cancelStart()
 	if err != nil {
 		r.log.Error("agent: open execution", "session", sessionID, "error", err)
 		return false
 	}
 	executionID = started[0].ID
+	trace.setExecutionID(executionID)
 
 	first := true
 	for {
@@ -252,6 +264,7 @@ func (r *Runtime) execute(ctx context.Context, sessionID, workspaceID string, ex
 		} else if handled {
 			continue
 		}
+		trace.beginInbox(ctx)
 		var item *state.InboxItem
 		if first {
 			// The scheduler checked the queue before the actor started, but a
@@ -290,6 +303,7 @@ func (r *Runtime) execute(ctx context.Context, sessionID, workspaceID string, ex
 					terminal = true
 					return true
 				}
+				trace.endInbox("succeeded")
 				// The crashed turn's inbox item may already be consumed (or its
 				// remaining items edit-locked): continue from the durable message
 				// tail and the restart prompt without inventing or re-delivering
@@ -349,6 +363,7 @@ func (r *Runtime) execute(ctx context.Context, sessionID, workspaceID string, ex
 			SourceType:  item.SourceType,
 			SourceID:    item.SourceID,
 		}
+		trace.endInbox("succeeded")
 		turnContext, contextErr := r.resolveTurnContext(ctx, turnRequest)
 		var turnErr error
 		model := ""
@@ -434,6 +449,7 @@ func (r *Runtime) execute(ctx context.Context, sessionID, workspaceID string, ex
 // execution's own may already be canceled, and the stop is exactly the moment
 // the queue must still be readable.
 func (r *Runtime) closeInterrupted(ctx context.Context, sessionID string, reason protocol.InterruptReason, itemID string) {
+	traceFromContext(ctx).noteInterrupt(string(reason))
 	inputs := make([]state.EventInput, 0, 3)
 	if itemID != "" {
 		inputs = append(inputs, eventInput(protocol.EventInboxReset, &protocol.InboxResetData{ItemID: itemID}))
@@ -465,6 +481,8 @@ func (r *Runtime) queueHoldsWork(ctx context.Context, sessionID string) bool {
 // finishFailed closes an execution that could not continue. It is used when
 // no turn is in progress.
 func (r *Runtime) finishFailed(ctx context.Context, sessionID, executionID, code, message string) {
+	trace := traceFromContext(ctx)
+	trace.endInbox("failed")
 	persist, cancel := persistContext(ctx)
 	defer cancel()
 	inputs := []state.EventInput{
@@ -475,8 +493,11 @@ func (r *Runtime) finishFailed(ctx context.Context, sessionID, executionID, code
 	if paused, ok := r.pauseOnError(persist, sessionID); ok {
 		inputs = append(inputs, paused)
 	}
-	if _, err := r.store.AppendReleasingBatch(persist, sessionID, inputs...); err != nil {
-		r.log.Error("agent: close failed execution", "session", sessionID, "execution", executionID, "error", err)
+	_, appendErr := r.appendStoreTraced(persist, sessionID, appendReleasingBatch, inputs...)
+	if appendErr == nil {
+		trace.setOutcomeFields("failed", code)
+	} else {
+		r.log.Error("agent: close failed execution", "session", sessionID, "execution", executionID, "error", appendErr)
 	}
 }
 
@@ -495,18 +516,77 @@ func pinTurnContext(execution *activeExecution, turnContext *TurnContext) {
 }
 
 func (r *Runtime) appendTerminalEvents(ctx context.Context, sessionID string, releaseClaim bool, inputs ...state.EventInput) ([]state.Event, error) {
+	if r.opts.Telemetry != nil {
+		trace := traceFromContext(ctx)
+		for i := range inputs {
+			switch inputs[i].Type {
+			case protocol.EventExecutionSucceeded:
+				trace.endInbox("succeeded")
+			case protocol.EventExecutionFailed:
+				trace.endInbox("failed")
+			case protocol.EventExecutionInterrupted:
+				trace.endInbox("interrupted")
+			}
+		}
+	}
 	persist, cancel := persistContext(ctx)
 	defer cancel()
+	var (
+		events []state.Event
+		err    error
+	)
 	if releaseClaim {
-		return r.store.AppendReleasingBatch(persist, sessionID, inputs...)
+		events, err = r.appendStoreTraced(persist, sessionID, appendReleasingBatch, inputs...)
+	} else {
+		events, err = r.appendStoreTraced(persist, sessionID, appendBatch, inputs...)
 	}
-	return r.store.AppendBatch(persist, sessionID, inputs...)
+	// Record execution outcome on root trace only after the durable terminal
+	// event transaction commits successfully. If persistence fails, trace.close
+	// falls back to failed rather than falsely reporting succeeded.
+	if err == nil && r.opts.Telemetry != nil {
+		trace := traceFromContext(ctx)
+		for i := range inputs {
+			switch inputs[i].Type {
+			case protocol.EventExecutionSucceeded:
+				trace.setOutcomeFields("succeeded", "")
+			case protocol.EventExecutionFailed:
+				code := ""
+				var failed protocol.ExecutionFailedData
+				if json.Unmarshal(inputs[i].Data, &failed) == nil {
+					code = failed.Code
+				}
+				trace.setOutcomeFields("failed", code)
+			case protocol.EventExecutionInterrupted:
+				trace.setOutcomeFields("interrupted", "")
+			}
+		}
+	}
+	return events, err
 }
 
 // resolveTurnContext resolves the agent profile and system prefix for one step.
 // A failure is classified before the caller opens a step, so an unopened step
 // never leaves a snapshot, message, or tool call behind.
 func (r *Runtime) resolveTurnContext(ctx context.Context, turn TurnRequest) (*TurnContext, error) {
+	if r.opts.Telemetry == nil || contextBuildActive(ctx) {
+		return r.resolveTurnContextInner(ctx, turn)
+	}
+	return r.resolveTurnContextTraced(ctx, turn)
+}
+
+func (r *Runtime) resolveTurnContextTraced(ctx context.Context, turn TurnRequest) (_ *TurnContext, retErr error) {
+	cctx, h := startContextSpanTrace(r.opts.Telemetry, ctx)
+	defer func() {
+		if p := recover(); p != nil {
+			h.end("failed")
+			panic(p)
+		}
+		h.end(outcomeFromError(cctx, retErr))
+	}()
+	return r.resolveTurnContextInner(cctx, turn)
+}
+
+func (r *Runtime) resolveTurnContextInner(ctx context.Context, turn TurnRequest) (*TurnContext, error) {
 	if r.opts.SystemPrompt == nil {
 		return &TurnContext{}, nil
 	}
@@ -540,7 +620,7 @@ func (r *Runtime) resolveTurnContext(ctx context.Context, turn TurnRequest) (*Tu
 func (r *Runtime) appendEvents(ctx context.Context, sessionID string, inputs ...state.EventInput) ([]state.Event, error) {
 	persist, cancel := persistContext(ctx)
 	defer cancel()
-	return r.store.AppendBatch(persist, sessionID, inputs...)
+	return r.appendStoreTraced(persist, sessionID, appendBatch, inputs...)
 }
 
 // runTurn handles the model loop for one admitted item. It runs steps until
@@ -772,7 +852,7 @@ const maxHookDelayMs = float64(9_223_372_036_854)
 // tool.called fact is durable, before the provider stream finishes. The step
 // ends only after the provider stream and every started tool have finished and
 // written their terminal facts; the caller records step.ended.
-func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, turn TurnRequest, execution *activeExecution) (*stepResult, error) {
+func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, turn TurnRequest, execution *activeExecution) (_ *stepResult, retErr error) {
 	// Auto compaction runs before step.started opens an assistant message and
 	// snapshot: the boundary is clean and the request rebuilds from the durable
 	// checkpoint. An unknown context window skips auto and only overflow fires.
@@ -833,7 +913,43 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, tu
 	var reasoning reasoningTrace
 	finishReason := ""
 	reminder := r.todoReminder(ctx, sessionID)
+	var (
+		callSpan *telemetry.Span
+		mcs      *modelCallStats
+		callCtx  = ctx
+	)
+	if r.opts.Telemetry != nil {
+		spanModel := execution.model
+		if spanModel == "" {
+			spanModel = r.opts.Model
+		}
+		callCtx, callSpan = r.opts.Telemetry.StartSpan(ctx, spanModelCall,
+			telemetry.Str("artemis.model_role", "primary"),
+			telemetry.Str("gen_ai.operation.name", "chat"),
+			telemetry.Str("gen_ai.request.model", spanModel),
+			telemetry.Int("artemis.step", step),
+		)
+		mcs = &modelCallStats{role: "primary", span: callSpan}
+		callCtx = withModelCallStats(callCtx, mcs)
+		defer func() {
+			if p := recover(); p != nil {
+				if r.opts.Telemetry != nil && callSpan != nil {
+					r.opts.Telemetry.ObserveModelCallAttempts("primary", mcs.attempts)
+					callSpan.End("failed", modelCallAttrs(mcs, "failed", "internal_error")...)
+				}
+				panic(p)
+			}
+			if r.opts.Telemetry == nil || callSpan == nil {
+				return
+			}
+			outcome := outcomeFromError(callCtx, retErr)
+			r.opts.Telemetry.ObserveModelCallAttempts("primary", mcs.attempts)
+			callSpan.End(outcome, modelCallAttrs(mcs, outcome, streamErrorCode(retErr))...)
+		}()
+	}
+
 	attempts := 0
+	nextCause := "initial"
 	repetitionResends := 0
 	overflowCompacted := false
 	var stepOutcomes []toolCallOutcome
@@ -877,21 +993,75 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, tu
 		}
 		attemptTools := newStepTools(ctx, r, sessionID, workspaceID, execution)
 		err = func() error {
-			// Deferred stop cancels nothing that already finished on the
-			// normal path (wait joined first); on any error it interrupts
-			// unfinished tools and joins every started goroutine before the
-			// caller classifies the error, compacts, or closes the message.
-			// Reading on attemptTools.ctx lets a tool control decline cancel
-			// the provider stream along with sibling tools.
+			// Deferred stop runs last so cleanup join happens after the physical
+			// model attempt span and model phase have ended. Deferred stop
+			// cancels nothing that already finished on the normal path (wait
+			// joined first); on any error it interrupts unfinished tools and
+			// joins every started goroutine before the caller classifies the
+			// error, compacts, or closes the message.
 			defer attemptTools.stop()
-			stream, streamErr := r.providerStream(attemptTools.ctx, sessionID, executionAgentID(execution), hook.RequestKindPrimary, outgoing)
-			if streamErr == nil {
-				streamErr = r.readStream(attemptTools.ctx, sessionID, workspaceID, messageID, stream, &text, &rawUsage, &calls, &reasoning, &finishReason, attemptTools)
-			}
+
+			streamErr := func() (attemptErr error) {
+				if r.opts.Telemetry == nil {
+					stream, sErr := r.providerStream(attemptTools.ctx, sessionID, executionAgentID(execution), hook.RequestKindPrimary, outgoing)
+					if sErr == nil {
+						sErr = r.readStream(attemptTools.ctx, sessionID, workspaceID, messageID, stream, &text, &rawUsage, &calls, &reasoning, &finishReason, attemptTools)
+					}
+					return sErr
+				}
+				trace := traceFromContext(attemptTools.ctx)
+				if trace != nil {
+					trace.pushPhase(phaseModel)
+				}
+				mcs.attempts++
+				attemptIdx := mcs.attempts
+				cause := nextCause
+				// Keep attemptTools.ctx as the cancellation parent so tool
+				// control declines (t.cancel()) still cancel the provider stream
+				// identically to telemetry-off. ContextWithSpan only overlays the
+				// model.call span value as logical parent of model.attempt.
+				attemptBase := telemetry.ContextWithSpan(attemptTools.ctx, callSpan)
+				attemptCtx, attemptSpan := r.opts.Telemetry.StartSpan(attemptBase, spanModelAttempt,
+					telemetry.Str("artemis.model_role", "primary"),
+					telemetry.Str("gen_ai.operation.name", "chat"),
+					telemetry.Str("gen_ai.request.model", model),
+					telemetry.Str("artemis.cause", cause),
+					telemetry.Int("artemis.attempt_index", attemptIdx),
+				)
+				at := newAttemptTelemetry(attemptSpan.StartTime())
+				attemptCtx = contextWithAttemptTelemetry(attemptCtx, at)
+				normalReturn := false
+				defer func() {
+					if trace != nil {
+						trace.popPhase(phaseModel)
+					}
+					outcome, code := "failed", "internal_error"
+					if normalReturn {
+						outcome = outcomeFromError(attemptTools.ctx, attemptErr)
+						code = streamErrorCode(attemptErr)
+					}
+					finishAttemptSpan(r.opts.Telemetry, attemptSpan, "primary", outcome, code, at)
+				}()
+				stream, sErr := r.providerStream(attemptCtx, sessionID, executionAgentID(execution), hook.RequestKindPrimary, outgoing)
+				if sErr == nil {
+					sErr = r.readStream(attemptCtx, sessionID, workspaceID, messageID, stream, &text, &rawUsage, &calls, &reasoning, &finishReason, attemptTools)
+				}
+				attemptErr = sErr
+				normalReturn = true
+				return attemptErr
+			}()
 			if streamErr != nil {
 				return streamErr
 			}
-			if waitErr := attemptTools.wait(); waitErr != nil {
+			trace := traceFromContext(callCtx)
+			if trace != nil && attemptTools.len() > 0 {
+				trace.pushPhase(phaseTool)
+			}
+			waitErr := attemptTools.wait()
+			if trace != nil && attemptTools.len() > 0 {
+				trace.popPhase(phaseTool)
+			}
+			if waitErr != nil {
 				return waitErr
 			}
 			return ctx.Err()
@@ -944,6 +1114,7 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, tu
 				usage = nil
 				calls = nil
 				reasoning = reasoningTrace{}
+				nextCause = "overflow_compaction"
 				continue
 			}
 			if errors.Is(compactErr, errConversationRebuild) {
@@ -1000,7 +1171,7 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, tu
 		if decisionRetry {
 			attempts++
 			r.publishRetryScheduled(sessionID, workspaceID, attempts, r.opts.MaxRetries, delay, code)
-			if !sleep(ctx, delay) {
+			if !r.sleepRetryTraced(callCtx, delay, "primary", mcs) {
 				r.closeOpenMessage(ctx, sessionID, messageID, text.String(), r.normalizeUsage(ctx, workspaceID, execution.model, rawUsage), &reasoning)
 				return nil, errInterrupted
 			}
@@ -1008,6 +1179,7 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, tu
 				// Discard degenerate partial output from context and reissue the
 				// same request from the prior anchor (ZCode streaming-recovery).
 				repetitionResends++
+				nextCause = "repetition_resend"
 				emptyTrace := reasoningTrace{}
 				r.closeOpenMessage(ctx, sessionID, messageID, "", nil, &emptyTrace)
 				messageID = protocol.NewID(protocol.PrefixMessage)
@@ -1028,6 +1200,7 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, tu
 			// output — text or reasoning — the message is completed and a new
 			// one continues it, so tokens and reasoning artifacts are never
 			// merged across attempts.
+			nextCause = "retry"
 			if text.Len() > 0 || reasoning.length() > 0 {
 				if err := r.completeMessage(ctx, sessionID, messageID, text.String(),
 					r.normalizeUsage(ctx, workspaceID, execution.model, rawUsage), &reasoning); err != nil {
@@ -1057,6 +1230,7 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, tu
 				usage = nil
 				reasoning = reasoningTrace{}
 				finishReason = ""
+				nextCause = "continuation"
 			}
 			continue
 		}
@@ -1279,6 +1453,10 @@ func (r *Runtime) readStream(ctx context.Context, sessionID, workspaceID, messag
 	if r.opts.Harness.StreamLoopGuard {
 		det = newStreamLoopDetector()
 	}
+	var at *attemptTelemetry
+	if r.opts.Telemetry != nil {
+		at = attemptTelemetryFromContext(ctx)
+	}
 	for {
 		readCtx, cancel := context.WithTimeout(ctx, r.opts.InactivityTimeout)
 		event, err := stream.Next(readCtx)
@@ -1300,6 +1478,9 @@ func (r *Runtime) readStream(ctx context.Context, sessionID, workspaceID, messag
 			default:
 				return err
 			}
+		}
+		if at != nil {
+			at.observe(event, time.Now())
 		}
 
 		switch event := event.(type) {
@@ -1391,7 +1572,7 @@ func (r *Runtime) classify(ctx context.Context, err error) (failureKind, string,
 func (r *Runtime) completeMessage(ctx context.Context, sessionID, messageID, text string, usage *protocol.UsageData, reasoning *reasoningTrace) error {
 	persist, cancel := persistContext(ctx)
 	defer cancel()
-	_, err := r.store.AppendBatch(persist, sessionID, eventInput(protocol.EventMessageCompleted,
+	_, err := r.appendStoreTraced(persist, sessionID, appendBatch, eventInput(protocol.EventMessageCompleted,
 		&protocol.MessageCompletedData{
 			MessageID: messageID,
 			Text:      text,
@@ -1425,7 +1606,7 @@ func (r *Runtime) endStep(ctx context.Context, sessionID string, execution *acti
 		data.SnapshotTreeID = end.TreeID
 		data.SnapshotFiles = r.changedFiles(persist, sessionID, start, end)
 	}
-	if _, err := r.store.AppendBatch(persist, sessionID, eventInput(protocol.EventStepEnded, data)); err != nil {
+	if _, err := r.appendStoreTraced(persist, sessionID, appendBatch, eventInput(protocol.EventStepEnded, data)); err != nil {
 		r.log.Error("agent: end step", "session", sessionID, "step", execution.step, "error", err)
 	}
 }

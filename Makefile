@@ -60,7 +60,7 @@ GO_FILES := $(shell find . -name '*.go' \
 # waiting on.
 announce = @printf '== %s ==\n' '$@'
 
-.PHONY: all gen gen-check fmt fmt-check vet lint test test-fast test-e2e test-i18n mygo-i18n-check designlint snapshot-check check check-deps build app run licenses vulncheck clean
+.PHONY: all gen gen-check fmt fmt-check vet lint test test-fast bench test-e2e test-i18n mygo-i18n-check designlint snapshot-check check check-deps build app run licenses vulncheck clean
 
 all: check
 
@@ -183,6 +183,19 @@ test-fresh:
 	$(announce)
 	@GO=$(GO) TEST_FLAGS="-race -shuffle=on -count=1" TEST_TIMEOUT="600s" \
 		TEST_SHARDED="$(TEST_SHARDED)" PACKAGES="$(PACKAGES)" sh scripts/test-fast.sh
+
+# bench runs runtime microbenchmarks WITHOUT -race (race instrumentation distorts
+# timing) and is opt-in, never part of `make check`. Slice suites with BENCH=...,
+# set BENCHTIME=1s and BENCH_COUNT=5 for benchstat comparisons (see
+# docs/research/agent-runtime-review.md §4.3/§5 Phase 1).
+BENCH ?= Runtime(ContextBuild|Scheduling|Cancellation|CrashMatrix|TelemetryOverhead)
+BENCH_PKG ?= ./internal/agent/...
+BENCHTIME ?= 200ms
+BENCH_COUNT ?= 1
+
+bench:
+	$(announce)
+	$(GO) test -run '^$$' -bench '$(BENCH)' -benchmem -benchtime='$(BENCHTIME)' -count=$(BENCH_COUNT) -timeout 30m $(BENCH_PKG)
 
 # check-cross cross-vets and cross-compiles all test binaries for macOS arm64,
 # Linux amd64, and Windows amd64 (scripts/check-cross.sh) in seconds-to-minutes.

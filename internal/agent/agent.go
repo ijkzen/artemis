@@ -21,6 +21,7 @@ import (
 	"github.com/ijkzen/artemis/internal/provider"
 	"github.com/ijkzen/artemis/internal/snapshot"
 	"github.com/ijkzen/artemis/internal/state"
+	"github.com/ijkzen/artemis/internal/telemetry"
 	"github.com/ijkzen/artemis/internal/tool"
 	"github.com/ijkzen/artemis/protocol"
 )
@@ -217,6 +218,11 @@ type Options struct {
 	// shutdown interrupt keeps it). Zero uses DefaultMaxResumeAttempts (10);
 	// negative disables the bound.
 	MaxResumeAttempts int
+	// Telemetry, when non-nil, records opt-in execution spans and
+	// low-cardinality metrics (Phase 1 / P1-5). Nil disables telemetry with only
+	// a nil check on hot paths: no clock reads, span allocations, or behavior
+	// changes. It never alters scheduling, retry, or compaction defaults.
+	Telemetry *telemetry.Recorder
 }
 
 // CompactionPolicy is the resolved compaction.auto, buffer, and keep.tokens

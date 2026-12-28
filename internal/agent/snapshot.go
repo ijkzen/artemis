@@ -15,6 +15,10 @@ func (r *Runtime) captureStep(ctx context.Context, sessionID string) *snapshot.A
 	if r.opts.Snapshots == nil {
 		return nil
 	}
+	_, finish := beginSimpleSpanTrace(r.opts.Telemetry, ctx, spanSnapshot)
+	outcome := "failed"
+	defer func() { finish(outcome) }()
+
 	session, err := r.store.GetSession(ctx, sessionID)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -25,6 +29,7 @@ func (r *Runtime) captureStep(ctx context.Context, sessionID string) *snapshot.A
 	artifact, err := r.opts.Snapshots.Capture(ctx, session.WorkspaceID, session.Directory)
 	if err != nil {
 		if errors.Is(err, snapshot.ErrDisabled) {
+			outcome = "skipped"
 			if _, loaded := r.snapshotDisabled.LoadOrStore(sessionID, true); !loaded {
 				r.log.Warn("agent: snapshots disabled: the session directory is not a Git work tree",
 					"session", sessionID, "directory", session.Directory)
@@ -36,6 +41,7 @@ func (r *Runtime) captureStep(ctx context.Context, sessionID string) *snapshot.A
 		}
 		return nil
 	}
+	outcome = "succeeded"
 	// A directory that became a work tree (git init) starts capturing again.
 	r.snapshotDisabled.Delete(sessionID)
 	return &artifact
@@ -47,6 +53,10 @@ func (r *Runtime) changedFiles(ctx context.Context, sessionID string, start, end
 	if start == nil || end == nil {
 		return nil
 	}
+	_, finish := beginSimpleSpanTrace(r.opts.Telemetry, ctx, spanSnapshot)
+	outcome := "failed"
+	defer func() { finish(outcome) }()
+
 	session, err := r.store.GetSession(ctx, sessionID)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -61,6 +71,7 @@ func (r *Runtime) changedFiles(ctx context.Context, sessionID string, start, end
 		}
 		return nil
 	}
+	outcome = "succeeded"
 	files := make([]protocol.SnapshotFileData, len(changes))
 	for i, change := range changes {
 		files[i] = protocol.SnapshotFileData{Path: change.Path, Status: change.Status}

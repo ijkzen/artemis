@@ -66,6 +66,10 @@ func serveContext(ctx context.Context, args []string) error {
 	listen := flags.String("listen", "127.0.0.1:0", "TLS listen address; empty runs without a listener")
 	pprofListen := flags.String("pprof-listen", os.Getenv("ARTEMIS_PPROF_LISTEN"),
 		"loopback-only pprof debug listen address (e.g. 127.0.0.1:6060); empty disables (default: ARTEMIS_PPROF_LISTEN)")
+	metricsListen := flags.String("metrics-listen", os.Getenv("ARTEMIS_METRICS_LISTEN"),
+		"loopback-only Prometheus /metrics listen address (e.g. 127.0.0.1:9090); empty disables (default: ARTEMIS_METRICS_LISTEN)")
+	telemetrySpansFile := flags.String("telemetry-spans-file", os.Getenv("ARTEMIS_TELEMETRY_SPANS_FILE"),
+		"JSONL span export regular file path (0600, appended via bounded background worker); empty disables (default: ARTEMIS_TELEMETRY_SPANS_FILE)")
 	configPath := flags.String("config", "", "explicit high-precedence configuration file")
 	showVersion := flags.Bool("version", false, "print the version and exit")
 	if err := flags.Parse(args); err != nil {
@@ -93,11 +97,13 @@ func serveContext(ctx context.Context, args []string) error {
 	slog.SetDefault(logger)
 
 	server, err := daemon.Start(ctx, daemon.Options{
-		StateDir:    dir,
-		ConfigPath:  *configPath,
-		Listen:      *listen,
-		PProfListen: *pprofListen,
-		Logger:      logger,
+		StateDir:           dir,
+		ConfigPath:         *configPath,
+		Listen:             *listen,
+		PProfListen:        *pprofListen,
+		MetricsListen:      *metricsListen,
+		TelemetrySpansFile: *telemetrySpansFile,
+		Logger:             logger,
 	})
 	if err != nil {
 		if errors.Is(err, context.Canceled) {

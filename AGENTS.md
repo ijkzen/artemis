@@ -16,6 +16,7 @@ Server–Client 模式的代码 Agent：常驻 Server（agent-runtime、工作�
 | --- | --- |
 | `internal/daemon` | Server composition root and HTTP/SSE API; `cmd/artemisd` and `sdk/server` start this same path |
 | `internal/agent` | Session runtime: admission scheduling, agent loop, crash recovery; one execution per session, event-driven (no polling) |
+| `internal/telemetry` | Opt-in runtime span/metric recorder: label/attribute allowlists, bounded non-blocking queue, best-effort JSONL exporter; nil recorder is zero-alloc |
 | `internal/state` | State directory: SQLite event log, blobs, single-instance lock (0700 dirs / 0600 files) |
 | `internal/clientkit` | Shared client transport, handshake, reconnect/backoff, SSE fan-out |
 | `internal/clientcore` | Server registry, token store, projections, revisions above `clientkit` |
@@ -34,6 +35,7 @@ make check-cross  # cross vet + compile test binaries for darwin/linux/windows
 make test-fresh   # sharded fresh go test -race -shuffle=on -count=1
 make test         # fresh full suite: i18n guard + unsharded go test -race -shuffle=on -count=1
 make test-fast    # the gate check runs: same tests, sharded + test cache
+make bench        # runtime microbenchmarks without -race (BENCH/BENCHTIME/BENCH_COUNT/BENCH_PKG overridable; not in make check)
 make test-i18n    # UI text catalog guard + MyGo catalog checker
 make test-e2e     # macOS real-window desktop and mobile e2e via MyGo Automation (manual, macOS desktop session; E2E_PARALLEL caps concurrency)
 make designlint    # static design-spec check: spacing/colors/type scale/shared insets

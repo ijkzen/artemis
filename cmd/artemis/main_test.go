@@ -32,3 +32,32 @@ func TestPProfSpawnArgsForwardsOnlyExplicitEnvValue(t *testing.T) {
 		})
 	}
 }
+
+// Invariant: metrics and span file flags stay off unless their own env vars are
+// non-blank, and each value is forwarded as a separate argv element.
+func TestDebugSpawnArgsForwardsMetricsAndSpansOnlyWhenSet(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name    string
+		pprof   string
+		metrics string
+		spans   string
+		want    []string
+	}{
+		{"all unset", "", "", "", nil},
+		{"only metrics", "", "127.0.0.1:9090", "", []string{"--metrics-listen", "127.0.0.1:9090"}},
+		{"only spans file", "", "", "/tmp/spans.jsonl", []string{"--telemetry-spans-file", "/tmp/spans.jsonl"}},
+		{"all three with trimming", " 127.0.0.1:6060 ", " 127.0.0.1:0 ", " /tmp/a b.jsonl ", []string{
+			"--pprof-listen", "127.0.0.1:6060", "--metrics-listen", "127.0.0.1:0", "--telemetry-spans-file", "/tmp/a b.jsonl",
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := debugSpawnArgs(tc.pprof, tc.metrics, tc.spans); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("debugSpawnArgs(%q, %q, %q) = %q, want %q", tc.pprof, tc.metrics, tc.spans, got, tc.want)
+			}
+		})
+	}
+}

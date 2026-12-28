@@ -15,9 +15,11 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/ijkzen/artemis/internal/agent"
 	"github.com/ijkzen/artemis/internal/clientkit"
 	"github.com/ijkzen/artemis/internal/daemon"
 	"github.com/ijkzen/artemis/internal/permission"
+	"github.com/ijkzen/artemis/internal/telemetry"
 	"github.com/ijkzen/artemis/protocol"
 	"github.com/ijkzen/artemis/sdk"
 )
@@ -58,6 +60,33 @@ type headlessReport struct {
 	SessionID  string `json:"sessionID"`
 	Model      string `json:"model,omitempty"`
 	DurationMS int64  `json:"durationMs"`
+
+	// Phase 1 additive runtime observability fields (ADR-0030). Legacy fields
+	// above keep their original names and meanings (Model stays the --model
+	// flag; DurationMS stays wall time including daemon startup). Counts and
+	// Timing are always emitted so scripts can compute identities directly.
+	ExecutionID             string              `json:"executionID,omitempty"`
+	ResolvedModel           string              `json:"resolvedModel,omitempty"`
+	Steps                   int                 `json:"steps"`
+	ModelCalls              int                 `json:"modelCalls"`
+	ModelAttempts           int                 `json:"modelAttempts"`
+	Compactions             int                 `json:"compactions"`
+	CompactionModelAttempts int                 `json:"compactionModelAttempts"`
+	ToolCalls               int                 `json:"toolCalls"`
+	ToolFailures            int                 `json:"toolFailures"`
+	Retries                 int                 `json:"retries"`
+	Continuations           int                 `json:"continuations"`
+	RepetitionResends       int                 `json:"repetitionResends"`
+	OverflowCompactions     int                 `json:"overflowCompactions"`
+	Usage                   *protocol.UsageData `json:"usage,omitempty"`
+	CostUSD                 string              `json:"costUSD,omitempty"`
+	// TraceFound is false when the execution root span could not be observed
+	// within the post-run deadline: model-call/attempt/retry counters derived
+	// from spans are then 0 and MUST NOT be read as "zero model activity", and
+	// Timing falls back to durable event timestamps in UnaccountedMS. Durable
+	// Steps/ToolCalls/ToolFailures/Usage fields remain valid.
+	TraceFound bool           `json:"traceFound"`
+	Timing     headlessTiming `json:"timing"`
 }
 
 // runHeadless implements `artemisd run`: an in-process daemon driven over an
@@ -162,6 +191,17 @@ func runHeadless(args []string) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	// Synchronous in-process span collector feeds the additive --json report.
+	// Registered before daemon.Start's cleanup defer so LIFO shuts down the
+	// daemon (finishing actor traces) before closing the recorder.
+	spanCollector := newHeadlessSpanCollector()
+	traceRec := telemetry.New(telemetry.Options{SpanHandler: spanCollector.add})
+	defer func() {
+		shutCtx, shutCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer shutCancel()
+		_ = traceRec.Shutdown(shutCtx)
+	}()
+
 	start := time.Now()
 	d, err := daemon.Start(ctx, daemon.Options{
 		StateDir:           stateDir,
@@ -171,6 +211,7 @@ func runHeadless(args []string) int {
 		DisableConfigWatch: true,
 		Listen:             "",
 		Logger:             logger,
+		Agent:              agent.Options{Telemetry: traceRec},
 		Permissions: permission.Config{
 			Global: []permission.Rule{
 				{Action: permission.ActionAll, Resource: "*", Effect: permission.Allow, Layer: permission.LayerGlobal},
@@ -232,6 +273,10 @@ func runHeadless(args []string) int {
 	defer close(watchDone)
 	go runPermissionWatchdog(ctx, client, sess.ID, watchDone, logger)
 
+	beforeWatermark := int64(0)
+	if syncBefore, syncErr := client.SessionSync(ctx, sess.ID); syncErr == nil {
+		beforeWatermark = syncBefore.Watermark
+	}
 	res, runErr := client.Run(ctx, sess.ID, prompt, sdk.RunOptions{})
 	durationMS := time.Since(start).Milliseconds()
 
@@ -256,6 +301,7 @@ func runHeadless(args []string) int {
 			exitCode = headlessExitTurnFailed
 		}
 	}
+	populateHeadlessReport(ctx, client, sess.ID, beforeWatermark, &report, spanCollector, logger)
 
 	if opts.jsonOut {
 		enc := json.NewEncoder(os.Stdout)

@@ -41,6 +41,7 @@ import (
 	"github.com/ijkzen/artemis/internal/serverrelay"
 	"github.com/ijkzen/artemis/internal/snapshot"
 	"github.com/ijkzen/artemis/internal/state"
+	"github.com/ijkzen/artemis/internal/telemetry"
 	"github.com/ijkzen/artemis/internal/tlsutil"
 	"github.com/ijkzen/artemis/internal/tool"
 	"github.com/ijkzen/artemis/internal/version"
@@ -123,6 +124,17 @@ type Options struct {
 	// startup. It is separate from Listen, Handler, OpenAPI, and the relay
 	// path, and defaults to disabled (ADR-0019).
 	PProfListen string
+	// MetricsListen, when non-empty, serves Prometheus text metrics at GET
+	// /metrics on a dedicated loopback-only HTTP listener (ADR-0030). It is
+	// separate from Listen, Handler, OpenAPI, SDK, and relay, and never enabled
+	// from config files. Empty disables the listener and runtime telemetry
+	// unless TelemetrySpansFile or caller Agent.Telemetry enables recording.
+	MetricsListen string
+	// TelemetrySpansFile, when non-empty and daemon-owned telemetry is created,
+	// appends completed spans as JSON lines to this regular 0600 file through a
+	// bounded non-blocking background exporter. CLI/env opt-in only, never set
+	// from project/global config (ADR-0002, ADR-0030).
+	TelemetrySpansFile string
 	// Logger receives lifecycle messages. Nil means slog.Default.
 	Logger *slog.Logger
 	// Agent configures the session runtime. Its zero value uses the
@@ -176,9 +188,16 @@ type Server struct {
 	// shares the API mux or handler.
 	pprofHTTP     *http.Server
 	pprofEndpoint string
-	dir           string
-	logger        *slog.Logger
-	relayLeg      *serverrelay.Leg
+	// metricsHTTP serves optional Prometheus metrics on its own loopback socket.
+	metricsHTTP     *http.Server
+	metricsEndpoint string
+	// ownedTelemetry is non-nil only when daemon.Start created the recorder for
+	// MetricsListen/TelemetrySpansFile. Caller-supplied Agent.Telemetry remains
+	// owned and shut down by the caller.
+	ownedTelemetry *telemetry.Recorder
+	dir            string
+	logger         *slog.Logger
+	relayLeg       *serverrelay.Leg
 
 	// legMu guards the relay leg the swap closes and restarts while the
 	// server serves; baseCapabilities is the capability list without the
@@ -846,6 +865,29 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 		snapshots = nil
 	}
 	agentOpts.Snapshots = snapshots
+	var ownedTelemetry *telemetry.Recorder
+	if agentOpts.Telemetry == nil && (opts.MetricsListen != "" || opts.TelemetrySpansFile != "") {
+		var exporter telemetry.SpanExporter
+		if opts.TelemetrySpansFile != "" {
+			jsonlExporter, openErr := telemetry.OpenJSONLExporter(opts.TelemetrySpansFile)
+			if openErr != nil {
+				return nil, fmt.Errorf("daemon: open telemetry spans file: %w", openErr)
+			}
+			exporter = jsonlExporter
+		}
+		// Metrics-only mode passes Exporter=nil, which records span/metric
+		// aggregates in-process without spawning a background worker goroutine.
+		rec := telemetry.New(telemetry.Options{Exporter: exporter, EnableMetrics: true})
+		ownedTelemetry = rec
+		agentOpts.Telemetry = rec
+		defer func() {
+			if retErr != nil {
+				rctx, rcancel := context.WithTimeout(context.Background(), 2*time.Second)
+				_ = rec.Shutdown(rctx)
+				rcancel()
+			}
+		}()
+	}
 	runtime = agent.New(store, agentOpts)
 	automationDispatcher.runtime = runtime
 
@@ -942,6 +984,32 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 		}()
 		pprofEndpoint = pprofHTTPEndpoint(ln.Addr())
 		pprofHTTPServer = newPProfHTTPServer(rootCtx, newPProfHandler())
+	}
+
+	// The metrics listener is likewise a separate loopback-only socket, never
+	// mounted on the API handler, OpenAPI, SDK, or relay (ADR-0030). It serves
+	// metrics from agentOpts.Telemetry (guaranteed non-nil when MetricsListen is
+	// set, either daemon-owned or caller-injected).
+	var metricsListener net.Listener
+	var metricsHTTPServer *http.Server
+	metricsEndpoint := ""
+	if opts.MetricsListen != "" {
+		ln, err := listenLoopbackDebug("metrics", opts.MetricsListen)
+		if err != nil {
+			cancel()
+			if rawListener != nil {
+				_ = rawListener.Close()
+			}
+			return nil, err
+		}
+		metricsListener = ln
+		defer func() {
+			if retErr != nil && metricsListener != nil {
+				_ = metricsListener.Close()
+			}
+		}()
+		metricsEndpoint = pprofHTTPEndpoint(ln.Addr())
+		metricsHTTPServer = newMetricsDebugHTTPServer(rootCtx, newMetricsDebugHandler(agentOpts.Telemetry))
 	}
 
 	// The relay stanza configures the server's leg to its relay: one control
@@ -1047,6 +1115,9 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 		baseCapabilities: baseCapabilities,
 		pprofHTTP:        pprofHTTPServer,
 		pprofEndpoint:    pprofEndpoint,
+		metricsHTTP:      metricsHTTPServer,
+		metricsEndpoint:  metricsEndpoint,
+		ownedTelemetry:   ownedTelemetry,
 		rootCtx:          rootCtx,
 		cancel:           cancel,
 	}
@@ -1116,6 +1187,15 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 		}(pprofListener)
 		logger.Info("daemon: pprof listening", "endpoint", srv.pprofEndpoint)
 	}
+	if srv.metricsHTTP != nil && metricsListener != nil {
+		go func(ln net.Listener) {
+			err := srv.metricsHTTP.Serve(ln)
+			if err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, net.ErrClosed) {
+				logger.Error("daemon: metrics serve stopped", "error", err)
+			}
+		}(metricsListener)
+		logger.Info("daemon: metrics listening", "endpoint", srv.metricsEndpoint)
+	}
 
 	logger.Info("artemisd started",
 		"version", version.Version,
@@ -1154,6 +1234,16 @@ func (s *Server) PProfEndpoint() string {
 		return ""
 	}
 	return s.pprofEndpoint
+}
+
+// MetricsEndpoint returns the HTTP base URL of the loopback-only Prometheus
+// listener, or an empty string when metrics are disabled (ADR-0030). Only
+// GET /metrics is served on it; it is never on Server.Handler() or OpenAPI.
+func (s *Server) MetricsEndpoint() string {
+	if s == nil {
+		return ""
+	}
+	return s.metricsEndpoint
 }
 
 // Fingerprint returns the canonical TLS certificate fingerprint.
@@ -1206,6 +1296,14 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		if s.runtime != nil {
 			errs = append(errs, s.runtime.Shutdown(shutdownCtx))
 		}
+		// Flush daemon-owned telemetry after runtime shutdown (so final
+		// execution terminal spans are exported) but before closing the store.
+		// Telemetry exporter faults never fail daemon shutdown (ADR-0030).
+		if s.ownedTelemetry != nil {
+			if err := s.ownedTelemetry.Shutdown(shutdownCtx); err != nil {
+				s.logger.Warn("daemon: telemetry flush incomplete at shutdown", "error", err)
+			}
+		}
 		// Terminal and job registries are memory-only; close terminal sockets
 		// with 1012 and end job process groups before the database closes
 		// (persisted background notification markers stay for next boot).
@@ -1233,6 +1331,12 @@ func (s *Server) Shutdown(ctx context.Context) error {
 			if err := s.pprofHTTP.Shutdown(shutdownCtx); err != nil {
 				_ = s.pprofHTTP.Close()
 				errs = append(errs, fmt.Errorf("daemon: pprof shutdown: %w", err))
+			}
+		}
+		if s.metricsHTTP != nil {
+			if err := s.metricsHTTP.Shutdown(shutdownCtx); err != nil {
+				_ = s.metricsHTTP.Close()
+				s.logger.Warn("daemon: metrics listener drain incomplete", "error", err)
 			}
 		}
 		if s.http != nil {

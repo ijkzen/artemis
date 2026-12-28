@@ -41,14 +41,33 @@ type Store struct {
 	closeErr  error
 }
 
+// OpenOptions customizes Store construction for instrumentation and benchmarks.
+type OpenOptions struct {
+	// OpenDB, when non-nil, opens the *sql.DB pool for a DSN that already
+	// includes all state pragmas (cache_size, foreign_keys, mode=ro, etc.).
+	// Callers may wrap connections via modernc.org/sqlite.NewConnector to
+	// interpose SQL metrics or benchmark latency/fault injection. Nil uses
+	// sql.Open("sqlite", dsn) and is byte-for-byte the historical behavior.
+	OpenDB func(dsn string) (*sql.DB, error)
+}
+
 // Open locks dir, opens the database, applies pending migrations, and opens the
 // blob store. A second call for the same directory returns ErrLocked. A
 // database newer than the binary's migrations returns *SchemaTooNewError.
 func Open(ctx context.Context, dir string) (*Store, error) {
-	return openWithMigrations(ctx, dir, migrationsFS())
+	return OpenWithOptions(ctx, dir, OpenOptions{})
 }
 
-func openWithMigrations(ctx context.Context, dir string, migrations fs.FS) (_ *Store, retErr error) {
+// OpenWithOptions is Open with an optional OpenDB interposition hook.
+func OpenWithOptions(ctx context.Context, dir string, opts OpenOptions) (*Store, error) {
+	return openWithMigrationsDB(ctx, dir, migrationsFS(), opts.OpenDB)
+}
+
+func openWithMigrations(ctx context.Context, dir string, migrations fs.FS) (*Store, error) {
+	return openWithMigrationsDB(ctx, dir, migrations, nil)
+}
+
+func openWithMigrationsDB(ctx context.Context, dir string, migrations fs.FS, openDB func(string) (*sql.DB, error)) (_ *Store, retErr error) {
 	abs, err := EnsureDir(dir)
 	if err != nil {
 		return nil, err
@@ -63,7 +82,7 @@ func openWithMigrations(ctx context.Context, dir string, migrations fs.FS) (_ *S
 		}
 	}()
 
-	db, err := openWriter(ctx, filepath.Join(abs, "artemisd.db"))
+	db, err := openWriterDB(ctx, filepath.Join(abs, "artemisd.db"), openDB)
 	if err != nil {
 		return nil, err
 	}
@@ -88,7 +107,7 @@ func openWithMigrations(ctx context.Context, dir string, migrations fs.FS) (_ *S
 		return nil, err
 	}
 
-	read, err := openReader(ctx, filepath.Join(abs, "artemisd.db"))
+	read, err := openReaderDB(ctx, filepath.Join(abs, "artemisd.db"), openDB)
 	if err != nil {
 		return nil, err
 	}
@@ -183,6 +202,10 @@ func quickCheck(ctx context.Context, db *sql.DB) error {
 }
 
 func openWriter(ctx context.Context, path string) (*sql.DB, error) {
+	return openWriterDB(ctx, path, nil)
+}
+
+func openWriterDB(ctx context.Context, path string, openDB func(string) (*sql.DB, error)) (*sql.DB, error) {
 	pragmas := []string{
 		"busy_timeout(5000)",
 		"foreign_keys(1)",
@@ -195,7 +218,8 @@ func openWriter(ctx context.Context, path string) (*sql.DB, error) {
 		"journal_size_limit(67108864)",
 		"auto_vacuum(INCREMENTAL)",
 	}
-	db, err := sql.Open("sqlite", dsn(path, pragmas, url.Values{"_txlock": {"immediate"}}))
+	dsnStr := dsn(path, pragmas, url.Values{"_txlock": {"immediate"}})
+	db, err := openPool(dsnStr, openDB)
 	if err != nil {
 		return nil, fmt.Errorf("state: open database: %w", err)
 	}
@@ -232,6 +256,10 @@ func secureDatabaseFiles(path string) error {
 }
 
 func openReader(ctx context.Context, path string) (*sql.DB, error) {
+	return openReaderDB(ctx, path, nil)
+}
+
+func openReaderDB(ctx context.Context, path string, openDB func(string) (*sql.DB, error)) (*sql.DB, error) {
 	pragmas := []string{
 		"busy_timeout(5000)",
 		"foreign_keys(1)",
@@ -240,7 +268,8 @@ func openReader(ctx context.Context, path string) (*sql.DB, error) {
 		"cache_size(-8192)", // 8 MiB page cache ceiling per reader connection
 		"mmap_size(0)",
 	}
-	db, err := sql.Open("sqlite", dsn(path, pragmas, url.Values{"mode": {"ro"}}))
+	dsnStr := dsn(path, pragmas, url.Values{"mode": {"ro"}})
+	db, err := openPool(dsnStr, openDB)
 	if err != nil {
 		return nil, fmt.Errorf("state: open read-only database: %w", err)
 	}
@@ -257,6 +286,13 @@ func openReader(ctx context.Context, path string) (*sql.DB, error) {
 		return nil, fmt.Errorf("state: open read-only database: %w", err)
 	}
 	return db, nil
+}
+
+func openPool(dsnStr string, openDB func(string) (*sql.DB, error)) (*sql.DB, error) {
+	if openDB != nil {
+		return openDB(dsnStr)
+	}
+	return sql.Open("sqlite", dsnStr)
 }
 
 func dsn(path string, pragmas []string, extra url.Values) string {

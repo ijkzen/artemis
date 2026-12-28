@@ -13,6 +13,7 @@ import (
 	"github.com/ijkzen/artemis/internal/hook"
 	"github.com/ijkzen/artemis/internal/provider"
 	"github.com/ijkzen/artemis/internal/state"
+	"github.com/ijkzen/artemis/internal/telemetry"
 	"github.com/ijkzen/artemis/protocol"
 )
 
@@ -259,11 +260,37 @@ var shrinkSteps = []float64{0.7, 0.5, 0.35}
 
 // deliverSummary implements SessionCompaction.deliver for text summaries.
 func (r *Runtime) deliverSummary(ctx context.Context, base provider.Request, target compactionTarget, prompt string, targetTokens int64, snapshot *conversationSnapshot, split *compactionSplit, spend *compactionSpend) (string, error) {
-	send := func(request provider.Request) (string, error) {
+	callCause := "initial"
+	send := func(request provider.Request) (replyText string, sendErr error) {
+		callCtx := ctx
+		if r.opts.Telemetry != nil {
+			var span *telemetry.Span
+			callCtx, span = r.opts.Telemetry.StartSpan(ctx, spanModelCall,
+				telemetry.Str("artemis.model_role", "compaction"),
+				telemetry.Str("gen_ai.operation.name", "chat"),
+				telemetry.Str("gen_ai.request.model", request.Model),
+			)
+			mcs := &modelCallStats{role: "compaction", span: span}
+			callCtx = withModelCallStats(callCtx, mcs)
+			defer func() {
+				if p := recover(); p != nil {
+					r.opts.Telemetry.ObserveModelCallAttempts("compaction", mcs.attempts)
+					span.End("failed", modelCallAttrs(mcs, "failed", "compaction.failed")...)
+					panic(p)
+				}
+				outcome := outcomeFromError(callCtx, sendErr)
+				code := streamErrorCode(sendErr)
+				if sendErr != nil && outcome == "failed" && code == "internal_error" {
+					code, _ = compactionFailureDetails(sendErr)
+				}
+				r.opts.Telemetry.ObserveModelCallAttempts("compaction", mcs.attempts)
+				span.End(outcome, modelCallAttrs(mcs, outcome, code)...)
+			}()
+		}
 		prompted := request
 		prompted.Messages = append(append([]provider.Message(nil), request.Messages...),
 			provider.Message{Role: provider.RoleUser, Text: prompt})
-		reply, err := r.streamSummary(ctx, prompted, target, spend)
+		reply, err := r.streamSummary(withAttemptCause(callCtx, callCause), prompted, target, spend)
 		if err != nil {
 			return "", err
 		}
@@ -273,7 +300,7 @@ func (r *Runtime) deliverSummary(ctx context.Context, base provider.Request, tar
 		nudged := prompted
 		nudged.Messages = append(append([]provider.Message(nil), prompted.Messages...),
 			provider.Message{Role: provider.RoleUser, Text: compactionNudge})
-		retried, err := r.streamSummary(ctx, nudged, target, spend)
+		retried, err := r.streamSummary(withAttemptCause(callCtx, "nudge"), nudged, target, spend)
 		if err != nil {
 			return "", err
 		}
@@ -346,6 +373,7 @@ func (r *Runtime) deliverSummary(ctx context.Context, base provider.Request, tar
 		tooLarge := isProviderError && providerErr.Code == provider.CodePayload
 		if tooLarge && candidateIsBase {
 			asText = true
+			callCause = "text_fallback"
 			continue
 		}
 		if tooLarge || (isProviderError && providerErr.Code == provider.CodeContextOverflow) {
@@ -358,6 +386,7 @@ func (r *Runtime) deliverSummary(ctx context.Context, base provider.Request, tar
 			}
 			targetTokens = int64(math.Floor(float64(rejectedSize) * shrinkSteps[rejections]))
 			rejections++
+			callCause = "shrink"
 			continue
 		}
 
@@ -398,7 +427,8 @@ func (r *Runtime) deliverSummary(ctx context.Context, base provider.Request, tar
 			return "", err
 		}
 		attempts++
-		if !sleep(ctx, delay) {
+		callCause = "retry"
+		if !r.sleepRetryTraced(ctx, delay, "compaction", nil) {
 			return "", ctx.Err()
 		}
 	}
@@ -503,7 +533,35 @@ func flattenProviderMessage(message provider.Message) string {
 	return strings.Join(lines, "\n")
 }
 
-func (r *Runtime) streamSummary(ctx context.Context, request provider.Request, target compactionTarget, spend *compactionSpend) (string, error) {
+func (r *Runtime) streamSummary(ctx context.Context, request provider.Request, target compactionTarget, spend *compactionSpend) (_ string, retErr error) {
+	rec := r.opts.Telemetry
+	var at *attemptTelemetry
+	if rec != nil {
+		mcs := modelCallStatsFromContext(ctx)
+		index := int64(1)
+		if mcs != nil {
+			mcs.attempts++
+			index = mcs.attempts
+		}
+		_, attemptSpan := rec.StartSpan(ctx, spanModelAttempt,
+			telemetry.Str("artemis.model_role", "compaction"),
+			telemetry.Str("artemis.cause", attemptCauseFromContext(ctx, "summary")),
+			telemetry.Str("gen_ai.request.model", request.Model),
+			telemetry.Str("gen_ai.operation.name", "chat"),
+			telemetry.Int("artemis.attempt_index", index),
+		)
+		at = newAttemptTelemetry(attemptSpan.StartTime())
+		attemptCtx := contextWithAttemptTelemetry(ctx, at)
+		defer func() {
+			if p := recover(); p != nil {
+				finishAttemptSpan(rec, attemptSpan, "compaction", "failed", "internal_error", at)
+				panic(p)
+			}
+			outcome := outcomeFromError(attemptCtx, retErr)
+			finishAttemptSpan(rec, attemptSpan, "compaction", outcome, streamErrorCode(retErr), at)
+		}()
+	}
+
 	model := request.Model
 	if model == "" {
 		model = r.opts.Model
@@ -544,6 +602,9 @@ func (r *Runtime) streamSummary(ctx context.Context, request provider.Request, t
 			default:
 				return "", nextErr
 			}
+		}
+		if at != nil {
+			at.observe(event, time.Now())
 		}
 		switch typed := event.(type) {
 		case *provider.TextDelta:

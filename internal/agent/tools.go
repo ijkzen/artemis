@@ -18,6 +18,7 @@ import (
 	"github.com/ijkzen/artemis/internal/permission"
 	"github.com/ijkzen/artemis/internal/provider"
 	"github.com/ijkzen/artemis/internal/state"
+	"github.com/ijkzen/artemis/internal/telemetry"
 	"github.com/ijkzen/artemis/internal/tool"
 	"github.com/ijkzen/artemis/protocol"
 )
@@ -326,8 +327,22 @@ func (t *stepTools) controlInterrupt() bool {
 // exiting, so no caller needs a second sweeper that could duplicate a terminal
 // event. stop is idempotent and must run after start is no longer called.
 func (t *stepTools) stop() {
+	if t.runtime.opts.Telemetry == nil {
+		t.cancel()
+		t.wg.Wait()
+		return
+	}
+	start := time.Now()
+	trace := traceFromContext(t.ctx)
+	if trace != nil {
+		trace.pushPhase(phaseTool)
+	}
 	t.cancel()
 	t.wg.Wait()
+	if trace != nil {
+		trace.popPhase(phaseTool)
+	}
+	t.runtime.opts.Telemetry.ObserveToolCleanup("succeeded", time.Since(start))
 }
 
 // executeToolCall runs one authorized call and writes its single terminal
@@ -337,10 +352,73 @@ func (t *stepTools) stop() {
 // aborted terminal fact and then returns tool.ErrControlInterrupt so the
 // owning stepTools cancels and interrupts the step.
 func (r *Runtime) executeToolCall(ctx context.Context, env *tool.Env, profile toolProfile, sessionID string,
-	call provider.ToolCall, callID string) (toolCallOutcome, error) {
-	out := toolCallOutcome{name: call.Name, input: call.Input, ran: true}
+	call provider.ToolCall, callID string) (out toolCallOutcome, retErr error) {
+	rec := r.opts.Telemetry
+	out = toolCallOutcome{name: call.Name, input: call.Input, ran: true}
+
+	execCtx := ctx
+	var span *telemetry.Span
+	var stageDur struct {
+		prepare    time.Duration
+		permission time.Duration
+		run        time.Duration
+	}
+	failType := ""
+	if rec != nil {
+		spanAttrs := []telemetry.Attr{
+			telemetry.Str("artemis.tool_name", call.Name),
+			telemetry.Str("artemis.tool_call_id", callID),
+			telemetry.Str("gen_ai.operation.name", "execute_tool"),
+		}
+		if env != nil && env.MessageID != "" {
+			spanAttrs = append(spanAttrs, telemetry.Str("artemis.message_id", env.MessageID))
+		}
+		execCtx, span = rec.StartSpan(ctx, spanToolCall, spanAttrs...)
+		execCtx = tool.WithStageObserver(execCtx, func(stage string, d time.Duration) {
+			switch stage {
+			case tool.StagePrepare:
+				stageDur.prepare += d
+			case tool.StagePermission:
+				stageDur.permission += d
+			case tool.StageRun:
+				stageDur.run += d
+			}
+		})
+		defer func() {
+			panicVal := recover()
+			outcome := "succeeded"
+			errType := ""
+			if panicVal != nil {
+				outcome, errType = "failed", "internal_error"
+			} else if !out.succeeded {
+				outcome = "failed"
+				errType = failType
+				if errType == "" {
+					errType = "internal_error"
+				}
+			}
+			endAttrs := []telemetry.Attr{
+				telemetry.Int("artemis.prepare_ms", stageDur.prepare.Milliseconds()),
+				telemetry.Int("artemis.permission_ms", stageDur.permission.Milliseconds()),
+				telemetry.Int("artemis.run_ms", stageDur.run.Milliseconds()),
+			}
+			if outcome == "failed" {
+				endAttrs = append(endAttrs, telemetry.Str("artemis.error_type", errType))
+			}
+			span.End(outcome, endAttrs...)
+			rec.ObserveToolPermission(call.Name, stageDur.permission)
+			if panicVal != nil {
+				// Preserve the existing tool goroutine panic containment and
+				// exactly-once failed ledger; only telemetry was recorded here.
+				panic(panicVal)
+			}
+		}()
+	}
+
 	if ctx.Err() != nil {
+		failType = "aborted"
 		if err := r.failTool(ctx, sessionID, callID, call.Name, "aborted", "The tool call was cancelled.", nil, nil, 0); err != nil {
+			failType = "internal_error"
 			return out, &turnFailure{code: "internal_error", message: "cannot record the tool result"}
 		}
 		out.succeeded = false
@@ -369,7 +447,7 @@ func (r *Runtime) executeToolCall(ctx context.Context, env *tool.Env, profile to
 			Content: []protocol.ToolContentPart{{Type: "text", Text: "Unknown tool: " + call.Name}},
 		}
 	default:
-		result, failure = r.opts.Tools.Execute(ctx, env, tool.Call{
+		result, failure = r.opts.Tools.Execute(execCtx, env, tool.Call{
 			ID:         callID,
 			ProviderID: call.ID,
 			Name:       call.Name,
@@ -379,6 +457,7 @@ func (r *Runtime) executeToolCall(ctx context.Context, env *tool.Env, profile to
 	duration := time.Since(started).Milliseconds()
 
 	if failure != nil {
+		failType = failure.Type
 		// OpenCode V2 plan.ts execute.after rewrite: a Plan rule block on a
 		// file edit tool tells the model the plan directory instead of a bare
 		// rule-denied string so it does not retry outside that directory.
@@ -398,6 +477,7 @@ func (r *Runtime) executeToolCall(ctx context.Context, env *tool.Env, profile to
 		// the race before this goroutine observed the failure.
 		if err := r.failTool(ctx, sessionID, callID, call.Name, failure.Type, failure.Message,
 			failure.Content, failure.Metadata, duration); err != nil {
+			failType = "internal_error"
 			return out, &turnFailure{code: "internal_error", message: "cannot record the tool result"}
 		}
 		out.succeeded = false
@@ -412,6 +492,7 @@ func (r *Runtime) executeToolCall(ctx context.Context, env *tool.Env, profile to
 	}
 	if err := r.recordToolSuccess(ctx, sessionID, callID, call.Name, result, duration); err != nil {
 		r.log.Error("agent: record tool success", "session", sessionID, "error", err)
+		failType = "internal_error"
 		return out, &turnFailure{code: "internal_error", message: "cannot record the tool result"}
 	}
 	out.succeeded = true

@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"reflect"
 	"sort"
+	"time"
 
 	"github.com/ijkzen/artemis/internal/hook"
 	"github.com/ijkzen/artemis/internal/jobs"
@@ -615,14 +616,22 @@ func (r *Runtime) Execute(ctx context.Context, env *Env, call Call) (*Result, *F
 	if tool == nil {
 		return afterFailure(newFailure("unknown_tool", fmt.Sprintf("Unknown tool: %s", call.Name)))
 	}
+	obs := stageObserverFromContext(ctx)
 	var (
-		plan *Plan
-		err  error
+		plan      *Plan
+		err       error
+		stageTime time.Time
 	)
+	if obs != nil {
+		stageTime = time.Now()
+	}
 	if contextual, ok := tool.(ContextPreparer); ok {
 		plan, err = contextual.PrepareContext(ctx, call.Input, env)
 	} else {
 		plan, err = tool.Prepare(call.Input, env)
+	}
+	if obs != nil {
+		callStageObserver(obs, StagePrepare, time.Since(stageTime))
 	}
 	if err != nil {
 		return afterFailure(failureOf(err, r.log))
@@ -635,11 +644,15 @@ func (r *Runtime) Execute(ctx context.Context, env *Env, call Call) (*Result, *F
 	if len(stages) == 0 {
 		stages = []Stage{{Checks: plan.Checks, Required: plan.Required, Metadata: plan.Metadata}}
 	}
+	if obs != nil {
+		stageTime = time.Now()
+	}
+	var authorizeErr error
 	for _, stage := range stages {
 		if len(stage.Checks) == 0 {
 			continue
 		}
-		if err := r.gate.Authorize(ctx, permission.Request{
+		if authorizeErr = r.gate.Authorize(ctx, permission.Request{
 			SessionID:   env.SessionID,
 			WorkspaceID: env.WorkspaceID,
 			ToolCallID:  call.ID,
@@ -652,12 +665,24 @@ func (r *Runtime) Execute(ctx context.Context, env *Env, call Call) (*Result, *F
 			AgentRules:  env.AgentRules,
 			AgentID:     env.AgentID,
 			MessageID:   env.MessageID,
-		}); err != nil {
-			return afterFailure(authorizationFailure(err))
+		}); authorizeErr != nil {
+			break
 		}
 	}
+	if obs != nil {
+		callStageObserver(obs, StagePermission, time.Since(stageTime))
+	}
+	if authorizeErr != nil {
+		return afterFailure(authorizationFailure(authorizeErr))
+	}
 
+	if obs != nil {
+		stageTime = time.Now()
+	}
 	result, err := plan.Run(ctx)
+	if obs != nil {
+		callStageObserver(obs, StageRun, time.Since(stageTime))
+	}
 	if err != nil {
 		return afterFailure(failureOf(err, r.log))
 	}
