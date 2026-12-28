@@ -915,6 +915,14 @@ func (r *Runtime) clearStreaming(sessionID string) {
 	delete(r.streaming, sessionID)
 }
 
+func (r *Runtime) clearStreamingMessage(sessionID, messageID string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if stream, ok := r.streaming[sessionID]; ok && stream.messageID == messageID {
+		delete(r.streaming, sessionID)
+	}
+}
+
 type wakeCmd struct {
 	sessionID   string
 	workspaceID string

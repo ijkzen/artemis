@@ -598,6 +598,9 @@ func (r *Runtime) runTurn(ctx context.Context, sessionID, workspaceID string, ex
 
 		execution.maxStepsFinal = r.opts.Harness.MaxSteps > 0 && execution.step+1 >= int64(r.opts.Harness.MaxSteps)
 		step, err := r.runStep(ctx, sessionID, workspaceID, turn, execution)
+		// Normal and error returns clear the live stream before the step boundary.
+		// A panic skips this call so execute can recover the partial message.
+		r.clearStreaming(sessionID)
 		// runStep joins every tool it started before returning, so the end
 		// snapshot and step.ended wrap the whole step's tool side effects. Move
 		// controls apply only after that boundary, before the next step's
@@ -822,7 +825,6 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, tu
 	}
 	execution.stepOpen = true
 	r.setStreaming(sessionID, messageID, "")
-	defer r.clearStreaming(sessionID)
 
 	var text strings.Builder
 	var usage *protocol.UsageData
@@ -1237,7 +1239,7 @@ func mergeReasoningMeta(target, source *provider.ProviderMeta) {
 
 // data lowers accumulated reasoning to the durable event shape.
 func (t *reasoningTrace) data() []protocol.MessageReasoningData {
-	if len(t.parts) == 0 {
+	if t == nil || len(t.parts) == 0 {
 		return nil
 	}
 	out := make([]protocol.MessageReasoningData, 0, len(t.parts))
@@ -1399,6 +1401,7 @@ func (r *Runtime) completeMessage(ctx context.Context, sessionID, messageID, tex
 	if err != nil {
 		return fmt.Errorf("agent: complete message: %w", err)
 	}
+	r.clearStreamingMessage(sessionID, messageID)
 	return nil
 }
 
