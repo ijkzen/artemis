@@ -62,8 +62,11 @@ type DesktopConfig struct {
 	// Commands and Models feed the composer's slash and model catalogs.
 	Commands func() []SlashCommand
 	Models   func() []ModelOption
-	// Secrets stores the servers' device tokens outside the registry. Nil
-	// uses the platform's credential store; tests inject a memory store.
+	// Secrets stores the servers' device tokens, relay tickets, and
+	// remembered relay enrollment keys outside the registry. Nil uses the
+	// desktop's private 0600 file beside the registry (never the OS
+	// keychain, ADR-0029; ARTEMIS_SECRETS_FILE overrides its path); tests
+	// inject a memory store.
 	Secrets clientcore.TokenStore
 	// ConfirmQuit asks the user before an exit that would interrupt work.
 	// Nil uses the app's dialog.
@@ -96,11 +99,12 @@ type DesktopConfig struct {
 // server as the only source of truth: conversations, drafts, and scroll
 // positions live in memory alone.
 type Desktop struct {
-	cfg       DesktopConfig
-	core      *clientcore.Core
-	registry  *clientcore.Registry
-	saveState *clientcore.SaveStateFile
-	managed   *ManagedServer
+	cfg          DesktopConfig
+	core         *clientcore.Core
+	registry     *clientcore.Registry
+	saveState    *clientcore.SaveStateFile
+	secretsStore clientcore.TokenStore
+	managed      *ManagedServer
 
 	win  *mygo.Window
 	tray *mygo.Tray
@@ -774,8 +778,16 @@ func NewDesktop(cfg DesktopConfig) (*Desktop, error) {
 			cfg.SaveStatePath = saveState
 		}
 	}
+	if cfg.Secrets == nil {
+		if store, ok := clientcore.SecretsFileFromEnv(); ok {
+			cfg.Secrets = store
+		} else {
+			cfg.Secrets = clientcore.NewFileTokenStore(filepath.Join(filepath.Dir(cfg.RegistryPath), desktopSecretsFileName))
+		}
+	}
 	d := &Desktop{
 		cfg:                     cfg,
+		secretsStore:            cfg.Secrets,
 		transcript:              newTranscript(),
 		composer:                newComposer(),
 		sidebarOpen:             true,
@@ -1117,40 +1129,21 @@ func (d *Desktop) managedToken() (string, error) {
 	return token, nil
 }
 
-// platformSecrets keeps device tokens in the platform's credential store
-// (GLOSSARY: Device token — the client stores the value in the platform
-// secret store; the registry never carries it). Where there is no store,
-// reads and writes fail and the server must be paired again.
-type platformSecrets struct{}
+// desktopSecretsFileName names the desktop's private token file beside
+// registry.json: one 0600 JSON object keyed by TokenStore key (device token
+// under serverID, relay ticket under serverID+clientcore.RelaySecretSuffix,
+// enrollment key under clientcore.SSHRelayEnrollStoreKey). The desktop never
+// touches mygo.Secrets or migrates items out of the OS keychain: on macOS a
+// login-keychain item without keychain-access-groups entitlements binds its
+// ACL partition to the binary's cdhash, so every rebuild or signature change
+// re-prompts per item even with a persistent self-signed certificate
+// (ADR-0029).
+const desktopSecretsFileName = "secrets.json"
 
-func (platformSecrets) Get(serverID string) (string, bool) {
-	token, err := mygo.Secrets.Get(deviceSecretKey(serverID))
-	if err != nil {
-		return "", false
-	}
-	return string(token), true
-}
-
-func (platformSecrets) Put(serverID, token string) error {
-	return mygo.Secrets.Set(deviceSecretKey(serverID), []byte(token))
-}
-
-func (platformSecrets) Delete(serverID string) error {
-	return mygo.Secrets.Delete(deviceSecretKey(serverID))
-}
-
-// deviceSecretKey names one server's token in the store.
-func deviceSecretKey(serverID string) string {
-	return "artemis-server-" + serverID
-}
-
-// secrets returns the device-token store: the injected one, or the
-// platform's credential store.
+// secrets returns the shell's one shared token store: the injected store,
+// or the private 0600 file store built once in NewDesktop.
 func (d *Desktop) secrets() clientcore.TokenStore {
-	if d.cfg.Secrets != nil {
-		return d.cfg.Secrets
-	}
-	return platformSecrets{}
+	return d.secretsStore
 }
 
 // attachRegistry attaches every server the registry carries — a remote
@@ -1333,7 +1326,7 @@ func (d *Desktop) RenameServer(serverID, name string) error {
 // while its token still works, then the attach drops, the entry goes, and
 // its device token and relay ticket go with it. The shell moves off the
 // server when it was the one showing. The blocking work — the revoke, the
-// connection stop, the registry file write, the platform secret store —
+// connection stop, the registry file write, the token store —
 // runs off the main thread; a UI callback never waits on it. The revoke is
 // best effort: an unreachable server keeps its enrollment, and the local
 // entry still goes.

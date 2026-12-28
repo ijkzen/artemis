@@ -6818,9 +6818,9 @@ components:
             The long-lived relay ticket this device presents to the relay to
             open streams to this server. Present when the server pairs over
             the relay. The server stores only its hash, next to the device
-            token hash; the client keeps the value in the platform secret
-            store. It authorizes transport only: API access still requires
-            the device token inside the end-to-end TLS.
+            token hash; the client keeps the value in its token store. It
+            authorizes transport only: API access still requires the device
+            token inside the end-to-end TLS.
     AutomationScheduleRule:
       type: object
       additionalProperties: true

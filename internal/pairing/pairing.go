@@ -5,7 +5,7 @@
 //
 // The server stores only SHA-256 hashes of codes and tokens; the clear values
 // exist once, in the mint response and the claim response, and are the
-// caller's to carry in the QR payload and the platform secret store.
+// caller's to carry in the QR payload and the client's token store.
 package pairing
 
 import (

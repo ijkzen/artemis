@@ -8,18 +8,17 @@ import (
 	"sync"
 )
 
-// SecretsFileEnv opts one process out of the platform credential store for
-// the servers' device tokens. ADR-0013 keeps device tokens on the platform
-// secret store for every normal run; an environment that names a file gets
-// that file instead, so automated suites never touch the keychain — an
-// unsigned development binary's keychain writes can stall on a securityd
-// prompt the test cannot answer. The file sits inside the caller's own
-// private directory and carries the same 0600 discipline as the state
+// SecretsFileEnv names an explicit file for this process's TokenStore
+// (device tokens, relay tickets, remembered relay enrollment keys) instead
+// of the shell's default store. Automated suites point it at a per-run
+// temporary file so runs are isolated from the user's real desktop file
+// (and from the mobile platform store). The file sits inside the caller's
+// own private directory and carries the same 0600 discipline as the state
 // directory.
 const SecretsFileEnv = "ARTEMIS_SECRETS_FILE"
 
 // SecretsFileFromEnv reads the SecretsFileEnv override. An empty value
-// returns false and leaves the platform store in place.
+// returns false and leaves the caller's default store in place.
 func SecretsFileFromEnv() (TokenStore, bool) {
 	path := os.Getenv(SecretsFileEnv)
 	if path == "" {
@@ -28,18 +27,30 @@ func SecretsFileFromEnv() (TokenStore, bool) {
 	return NewFileTokenStore(path), true
 }
 
-// NewFileTokenStore keeps device tokens in one JSON object file, keyed by
-// server ID.
+// fileTokenLocks serializes read-modify-write cycles per absolute path
+// across every fileTokenStore instance in this process, not just one
+// instance's callers. Entries live for the process lifetime: a client
+// touches only a handful of token paths.
+var fileTokenLocks sync.Map // absolute cleaned path -> *sync.Mutex
+
+// NewFileTokenStore keeps tokens in one 0600 JSON object file (created in a
+// 0700 directory, replaced atomically) keyed by the TokenStore key the
+// caller passes. It never touches the OS keychain.
 func NewFileTokenStore(path string) TokenStore {
-	return &fileTokenStore{path: path}
+	key := filepath.Clean(path)
+	if abs, err := filepath.Abs(path); err == nil {
+		key = abs
+	}
+	mu, _ := fileTokenLocks.LoadOrStore(key, &sync.Mutex{})
+	return &fileTokenStore{path: path, mu: mu.(*sync.Mutex)}
 }
 
 type fileTokenStore struct {
 	path string
-	mu   sync.Mutex
+	mu   *sync.Mutex
 }
 
-// read holds the mu on return.
+// read returns a snapshot of the tokens under mu.
 func (s *fileTokenStore) read() (map[string]string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

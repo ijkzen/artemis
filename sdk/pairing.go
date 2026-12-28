@@ -101,8 +101,8 @@ type LinkInfo struct {
 }
 
 // PairResult is the credential bundle of one pairing. Token is returned once
-// and is the caller's to store in the platform secret store; RelayTicket is
-// the long-lived transport credential for a relay link, stored beside it.
+// and is the caller's to keep in its secret/token store; RelayTicket is the
+// long-lived transport credential for a relay link, stored beside it.
 // The SDK keeps no token, registry, or session state.
 type PairResult struct {
 	Device      DeviceInfo

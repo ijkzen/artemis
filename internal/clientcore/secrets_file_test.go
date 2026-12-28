@@ -2,9 +2,11 @@ package clientcore_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"testing"
 
 	"github.com/ijkzen/artemis/internal/clientcore"
@@ -53,6 +55,53 @@ func TestFileTokenStorePersistsAndTightensPermissions(t *testing.T) {
 	leftovers, err := filepath.Glob(filepath.Join(filepath.Dir(path), ".secrets-*"))
 	if err != nil || len(leftovers) != 0 {
 		t.Errorf("temporary files left behind: %v (%v)", leftovers, err)
+	}
+}
+
+// Concurrent Put calls across separate NewFileTokenStore instances for the
+// same file serialize their read-modify-write cycles, so no writer's token
+// overwrites another writer's keys with a stale map snapshot.
+func TestFileTokenStoreConcurrentInstancesDoNotLoseWrites(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "nested", "secrets.json")
+	const workers = 8
+	const perWorker = 25
+	stores := make([]clientcore.TokenStore, workers)
+	for i := range stores {
+		stores[i] = clientcore.NewFileTokenStore(path)
+	}
+
+	var wg sync.WaitGroup
+	errCh := make(chan error, workers*perWorker)
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func(w int, s clientcore.TokenStore) {
+			defer wg.Done()
+			for k := 0; k < perWorker; k++ {
+				key := fmt.Sprintf("worker-%d/key-%d", w, k)
+				val := fmt.Sprintf("token-%d-%d", w, k)
+				if err := s.Put(key, val); err != nil {
+					errCh <- err
+				}
+			}
+		}(w, stores[w])
+	}
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatalf("concurrent Put: %v", err)
+	}
+
+	reader := clientcore.NewFileTokenStore(path)
+	for w := 0; w < workers; w++ {
+		for k := 0; k < perWorker; k++ {
+			key := fmt.Sprintf("worker-%d/key-%d", w, k)
+			want := fmt.Sprintf("token-%d-%d", w, k)
+			if got, ok := reader.Get(key); !ok || got != want {
+				t.Fatalf("Get(%s) = %q/%v, want %q (lost concurrent update)", key, got, ok, want)
+			}
+		}
 	}
 }
 
