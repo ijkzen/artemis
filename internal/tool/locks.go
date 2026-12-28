@@ -5,8 +5,10 @@ import (
 	"sync"
 )
 
-// PathLocks is a process-local keyed mutex. Write, edit, and patch hold the
-// lock for one canonical path across their whole read/check/write transaction.
+// PathLocks is a process-local keyed read/write mutex. Write, edit, and patch
+// hold the exclusive lock for one canonical path across their whole
+// read/check/write transaction; read holds the shared read lock across its
+// open-and-read transaction so a concurrent mutation cannot tear a page.
 // Locks are never held while a permission ask waits.
 type PathLocks struct {
 	mu    sync.Mutex
@@ -16,7 +18,7 @@ type PathLocks struct {
 // pathLock is one key's mutex with a waiter count, so the map does not grow
 // with every path a session has ever touched.
 type pathLock struct {
-	mu   sync.Mutex
+	mu   sync.RWMutex
 	refs int
 }
 
@@ -42,6 +44,33 @@ func (l *PathLocks) Lock(key string) func() {
 	entry.mu.Lock()
 	return func() {
 		entry.mu.Unlock()
+		l.mu.Lock()
+		entry.refs--
+		if entry.refs == 0 {
+			delete(l.keyed, key)
+		}
+		l.mu.Unlock()
+	}
+}
+
+// RLock blocks while a writer holds key, admits other readers concurrently,
+// and returns its unlock function. A nil PathLocks is a no-op.
+func (l *PathLocks) RLock(key string) func() {
+	if l == nil {
+		return func() {}
+	}
+	l.mu.Lock()
+	entry := l.keyed[key]
+	if entry == nil {
+		entry = &pathLock{}
+		l.keyed[key] = entry
+	}
+	entry.refs++
+	l.mu.Unlock()
+
+	entry.mu.RLock()
+	return func() {
+		entry.mu.RUnlock()
 		l.mu.Lock()
 		entry.refs--
 		if entry.refs == 0 {

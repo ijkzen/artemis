@@ -133,7 +133,7 @@ func TestShellNonzeroExitIsSuccessful(t *testing.T) {
 		t.Fatalf("non-zero exit failed the call: %+v", failure)
 	}
 	text := resultText(t, result)
-	if !strings.Contains(text, "out") || !strings.Contains(text, "Exited with code 7") {
+	if !strings.Contains(text, "out") || !strings.HasPrefix(text, "Exit code: 7\n") {
 		t.Fatalf("output = %q, want the command output and exit notice", text)
 	}
 	metadata := shellMetadataOf(t, result.Metadata)
@@ -508,8 +508,8 @@ func TestShellOutputTruncationSpillsToToolOutput(t *testing.T) {
 		t.Fatalf("spilled output has %d lines, want 3000", lines)
 	}
 	text := resultText(t, result)
-	if !strings.Contains(text, "[showing lines 1-2000 of 3000") {
-		t.Fatalf("result lacks the truncation marker: %q", text)
+	if !strings.Contains(text, "full output saved to ") || !strings.Contains(text, "omitted") {
+		t.Fatalf("result lacks the head+tail truncation marker: %q", text)
 	}
 }
 

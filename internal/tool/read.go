@@ -180,6 +180,10 @@ func readTarget(ctx context.Context, env *Env, target *pathjail.Target, display 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	// Share PathLocks with edit/write/patch so a concurrent mutation cannot
+	// tear this read between open/stat and page read (P1-4).
+	unlock := env.Locks.RLock(target.Canonical)
+	defer unlock()
 	// Check the type before opening: opening a FIFO read-only blocks until a
 	// writer appears. Lstat never opens the final component.
 	info, err := target.Info()

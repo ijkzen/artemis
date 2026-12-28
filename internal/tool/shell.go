@@ -46,10 +46,13 @@ func (*Shell) Name() string { return "shell" }
 func (*Shell) Description() string {
 	return "Run a shell command in the session directory or workdir. The command " +
 		"is parsed before it runs; a command the scanner cannot parse fails the call. " +
-		"Exit status and timeout are reported in the result (a timeout appends a retry hint); " +
-		"a signal or spawn failure fails the call. There is no persistent " +
-		"shell state; use workdir instead of cd for separate calls. With background " +
-		"set, the command becomes an ephemeral session job and the call returns at once."
+		"Non-zero exit codes and timeouts are reported on the first line (a timeout " +
+		"also appends a retry hint); a signal or spawn failure fails the call. Large " +
+		"output keeps its head and tail inline and saves full output to a file. There " +
+		"is no persistent shell state; use workdir instead of cd for separate calls. " +
+		"With background set, the command becomes an ephemeral session job and the " +
+		"call returns at once; you are notified automatically when it finishes, so " +
+		"do not poll for completion or write sleep loops to wait on it."
 }
 
 // InputSchema implements Tool.
@@ -641,31 +644,12 @@ func runManagedForeground(ctx context.Context, env *Env, invocation shellInvocat
 		// Our own SIGTERM is not the command's exit condition.
 		exitCode, signal = nil, ""
 	}
-	notice := ""
-	switch {
-	case finished.TimedOut:
-		notice = shellTimeoutNotice(timeoutMs)
-	case signal != "":
-		notice = "Killed by " + signal
-	case exitCode != nil && *exitCode != 0:
-		notice = fmt.Sprintf("Exited with code %d", *exitCode)
-	}
-	output := appendNotice(normalized, notice)
-	if output == "" {
-		output = "Command completed with no output."
-	}
-	maxLines, maxBytes := outputCaps(env)
-	bounded := boundResultText(output, maxLines, maxBytes)
-	outputPath := ""
-	if bounded.Truncated {
-		outputPath = spillToolOutput(env.ToolOutputDir, env.CallID, output)
-		output = truncatedNotice(bounded, outputPath)
-	}
+	output, outputPath, truncated := formatShellOutput(env, invocation.childEnv, normalized, finished.TimedOut, timeoutMs, signal, exitCode)
 
 	metadata := shellResult{
 		Command: in.Command, Workdir: workdir.Canonical, Shell: shell.Path,
 		ExitCode: exitCode, Signal: signal, TimedOut: finished.TimedOut,
-		Truncated: bounded.Truncated, OutputPath: outputPath, OutputBytes: len(normalized), DurationMs: duration,
+		Truncated: truncated, OutputPath: outputPath, OutputBytes: len(normalized), DurationMs: duration,
 	}.metadata()
 
 	if finished.Status == jobs.StatusCancelled {
@@ -775,31 +759,11 @@ func runDirectForeground(ctx context.Context, env *Env, invocation shellInvocati
 
 	normalized := normalizedShellOutput(capture.Bytes(), capture.Overflow())
 
-	notice := ""
-	switch {
-	case timedOut:
-		notice = shellTimeoutNotice(timeoutMs)
-	case signal != "":
-		notice = "Killed by " + signal
-	case exitCode != nil && *exitCode != 0:
-		notice = fmt.Sprintf("Exited with code %d", *exitCode)
-	}
-
-	output := appendNotice(normalized, notice)
-	if output == "" {
-		output = "Command completed with no output."
-	}
-	maxLines, maxBytes := outputCaps(env)
-	bounded := boundResultText(output, maxLines, maxBytes)
-	outputPath := ""
-	if bounded.Truncated {
-		outputPath = spillToolOutput(env.ToolOutputDir, env.CallID, output)
-		output = truncatedNotice(bounded, outputPath)
-	}
+	output, outputPath, truncated := formatShellOutput(env, invocation.childEnv, normalized, timedOut, timeoutMs, signal, exitCode)
 
 	metadata := shellResult{
 		Command: in.Command, Workdir: workdir.Canonical, Shell: shell.Path,
-		ExitCode: exitCode, Signal: signal, TimedOut: timedOut, Truncated: bounded.Truncated,
+		ExitCode: exitCode, Signal: signal, TimedOut: timedOut, Truncated: truncated,
 		OutputPath: outputPath, OutputBytes: len(normalized), DurationMs: duration,
 	}.metadata()
 
@@ -918,16 +882,96 @@ func shellTimeoutNotice(timeoutMs int64) string {
 	return fmt.Sprintf("Command exceeded timeout of %d ms. Retry with a larger timeout if the command is expected to take longer.", timeoutMs)
 }
 
-// appendNotice joins normalized output and an exit notice with one newline.
-func appendNotice(output, notice string) string {
-	if notice == "" {
-		return output
+// formatShellOutput renders one completed foreground shell run's model-facing
+// text: exit code or timeout on the first line, explicit empty-output text,
+// PATH guidance on exit 127, and head+tail truncation with full spill to disk.
+func formatShellOutput(env *Env, childEnv []string, output string, timedOut bool, timeoutMs int64, signal string, exitCode *int) (string, string, bool) {
+	body := strings.TrimRight(output, "\n")
+	header, extra := "", ""
+	switch {
+	case timedOut:
+		header = fmt.Sprintf("Timed out after %d ms (process group terminated)", timeoutMs)
+		extra = shellTimeoutNotice(timeoutMs)
+	case signal != "":
+		header = "Killed by " + signal
+	case exitCode != nil && *exitCode != 0:
+		header = fmt.Sprintf("Exit code: %d", *exitCode)
+		if *exitCode == 127 {
+			extra = "Hint: exit code 127 usually means a command was not found. Check the command name and PATH (" +
+				shellPathSummary(childEnv) + "); install the missing dependency or invoke it by an absolute path."
+		}
 	}
-	output = strings.TrimRight(output, "\n")
-	if output == "" {
-		return notice
+
+	join := func(parts ...string) string {
+		nonEmpty := make([]string, 0, len(parts))
+		for _, part := range parts {
+			if part != "" {
+				nonEmpty = append(nonEmpty, part)
+			}
+		}
+		return strings.Join(nonEmpty, "\n")
 	}
-	return output + "\n" + notice
+	var full string
+	if header != "" && body == "" {
+		full = join(header, "(command produced no output)", extra)
+	} else {
+		full = join(header, body, extra)
+	}
+	if full == "" {
+		full = "Command ran successfully with exit code 0 and produced no output."
+	} else if strings.HasSuffix(output, "\n") && !strings.HasSuffix(full, "\n") {
+		// Keep the trailing newline so spilled line numbers match the original.
+		full += "\n"
+	}
+
+	maxLines, maxBytes := outputCaps(env)
+	// Pin the status header outside the head+tail window so line 1 is always
+	// the status line, even when output is heavily truncated.
+	if header != "" {
+		rest := strings.TrimPrefix(strings.TrimPrefix(full, header), "\n")
+		budgetLines, budgetBytes := maxLines-1, maxBytes-len(header)-1
+		if rest == "" {
+			return full, "", false
+		}
+		if budgetLines >= 2 && budgetBytes >= 64 {
+			if countLines(rest) <= budgetLines && len(rest) <= budgetBytes {
+				return full, "", false
+			}
+			outputPath := spillToolOutput(env.ToolOutputDir, env.CallID, full)
+			bounded, _ := boundShellHeadTail(rest, budgetLines, budgetBytes, outputPath)
+			return header + "\n" + bounded, outputPath, true
+		}
+	}
+	if countLines(full) <= maxLines && len(full) <= maxBytes {
+		return full, "", false
+	}
+	outputPath := spillToolOutput(env.ToolOutputDir, env.CallID, full)
+	out, truncated := boundShellHeadTail(full, maxLines, maxBytes, outputPath)
+	return out, outputPath, truncated
+}
+
+// shellPathSummary lists up to the first five PATH directories (bounded to
+// 240 bytes) so a 127 error tells the model where commands were looked up.
+func shellPathSummary(childEnv []string) string {
+	pathVal := ""
+	for _, entry := range childEnv {
+		if strings.HasPrefix(entry, "PATH=") {
+			pathVal = strings.TrimPrefix(entry, "PATH=")
+			break
+		}
+	}
+	dirs := filepath.SplitList(pathVal)
+	if len(dirs) == 0 {
+		return "PATH unset"
+	}
+	if len(dirs) > 5 {
+		dirs = dirs[:5]
+	}
+	joined := strings.Join(dirs, string(os.PathListSeparator))
+	if len(joined) > 240 {
+		joined = joined[:240] + "..."
+	}
+	return joined
 }
 
 // spawnFailedError is the documented failure for a shell that cannot start.

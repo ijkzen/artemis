@@ -103,6 +103,11 @@ func Build(base []string, opts Options) []string {
 	} else {
 		set("TERM", "dumb")
 		set("NO_COLOR", "1")
+		set("MANPAGER", "cat")
+		set("LESS", "-R")
+		set("PIP_PROGRESS_BAR", "off")
+		set("TQDM_DISABLE", "1")
+		set("PYTHONUNBUFFERED", "1")
 	}
 	set("PAGER", "cat")
 	set("GIT_PAGER", "cat")
