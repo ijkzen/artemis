@@ -1,0 +1,856 @@
+package agent_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/ijkzen/artemis/internal/agent"
+	"github.com/ijkzen/artemis/internal/hook"
+	"github.com/ijkzen/artemis/internal/provider"
+	"github.com/ijkzen/artemis/internal/state"
+	"github.com/ijkzen/artemis/internal/tool"
+	"github.com/ijkzen/artemis/protocol"
+)
+
+// safetyTestTool pairs a test Plan body with explicit SafetyProvider metadata.
+type safetyTestTool struct {
+	name   string
+	safety tool.SafetyInfo
+	body   func(input json.RawMessage) (func(ctx context.Context) (*tool.Result, error), error)
+}
+
+func (s *safetyTestTool) Name() string                 { return s.name }
+func (s *safetyTestTool) Description() string          { return "safety test " + s.name }
+func (s *safetyTestTool) InputSchema() json.RawMessage { return json.RawMessage(`{"type":"object"}`) }
+func (s *safetyTestTool) ToolSafety() tool.SafetyInfo  { return s.safety }
+func (s *safetyTestTool) Prepare(input json.RawMessage, _ *tool.Env) (*tool.Plan, error) {
+	run, err := s.body(input)
+	if err != nil {
+		return nil, err
+	}
+	return &tool.Plan{Run: run}, nil
+}
+
+func tsGateChan(t *testing.T) (chan struct{}, func()) {
+	t.Helper()
+	ch := make(chan struct{})
+	var once sync.Once
+	open := func() { once.Do(func() { close(ch) }) }
+	t.Cleanup(open)
+	return ch, open
+}
+
+func tsWaitTrue(t *testing.T, timeout time.Duration, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", what)
+}
+
+func assertNoSignalWithin[T any](t *testing.T, ch <-chan T, d time.Duration, msg string) {
+	t.Helper()
+	select {
+	case v := <-ch:
+		t.Fatalf("%s (unexpected value %v)", msg, v)
+	case <-time.After(d):
+	}
+}
+
+// Invariant: parallel-safe calls group up to ToolMaxConcurrency (5) into
+// sequential WHOLE-GROUP waves (group w+1 never starts while even ONE body of
+// group w is still running — stronger than a semaphore), across multiple
+// ToolCalls events in one stream, never exceeding maxConcurrency, and model
+// results remain in exact provider order.
+func TestToolSchedulingGroupCapWavesAndProviderOrder(t *testing.T) {
+	t.Parallel()
+
+	par := tool.SafetyInfo{ConcurrentSafe: true, ConcurrentSafeSet: true, SideEffectScope: tool.ScopeNone}
+	var active, maxPeak atomic.Int32
+	entered := make(chan int, 64)
+	tokens := make(chan struct{}, 64)
+	t.Cleanup(func() { close(tokens) })
+	// On clean pass tokens are only sent by this goroutine (never after return),
+	// and close(tokens) on cleanup also unblocks any stuck worker on failure.
+
+	waveTool := &safetyTestTool{name: "pwave", safety: par, body: func(input json.RawMessage) (func(context.Context) (*tool.Result, error), error) {
+		var in struct {
+			Idx int `json:"idx"`
+		}
+		if err := json.Unmarshal(input, &in); err != nil {
+			return nil, err
+		}
+		idx := in.Idx
+		return func(ctx context.Context) (*tool.Result, error) {
+			cur := active.Add(1)
+			for {
+				old := maxPeak.Load()
+				if cur <= old || maxPeak.CompareAndSwap(old, cur) {
+					break
+				}
+			}
+			entered <- idx
+			select {
+			case <-tokens:
+			case <-ctx.Done():
+				active.Add(-1)
+				return nil, ctx.Err()
+			}
+			active.Add(-1)
+			return &tool.Result{Content: []protocol.ToolContentPart{{Type: "text", Text: fmt.Sprintf("result-%d", idx)}}}, nil
+		}, nil
+	}}
+
+	model := &scriptedProvider{streamFor: func(call int, _ provider.Request) provider.Stream {
+		if call == 0 {
+			var c1, c2 []provider.ToolCall
+			for i := 0; i < 20; i++ {
+				tc := provider.ToolCall{ID: fmt.Sprintf("prov-%d", i), Name: "pwave", Input: fmt.Sprintf(`{"idx":%d}`, i)}
+				if i < 9 {
+					c1 = append(c1, tc)
+				} else {
+					c2 = append(c2, tc)
+				}
+			}
+			return &scriptedStream{next: eventSequence([]provider.Event{
+				&provider.ToolCalls{Calls: c1},
+				&provider.ToolCalls{Calls: c2},
+				&provider.Finish{Reason: "tool_calls"},
+			}, nil)}
+		}
+		return &scriptedStream{next: eventSequence([]provider.Event{
+			&provider.TextDelta{Text: "all 20 done"},
+			&provider.Finish{Reason: "stop"},
+		}, nil)}
+	}}
+
+	store, session := newCompactionSession(t)
+	runtime := startStreamingToolRuntime(t, store, model, []tool.Tool{waveTool}, nil, func(o *agent.Options) {
+		o.ToolMaxConcurrency = 5
+	})
+	promptSession(t, store, runtime, session, "run 20 parallel units")
+
+	collectExact := func(w int, startIdx int) {
+		seen := make(map[int]bool)
+		for len(seen) < 5 {
+			select {
+			case idx := <-entered:
+				if idx < startIdx || idx >= startIdx+5 || seen[idx] {
+					t.Fatalf("wave %d got unexpected/duplicate idx %d (want unique in [%d,%d))", w, idx, startIdx, startIdx+5)
+				}
+				seen[idx] = true
+			case <-time.After(5 * time.Second):
+				t.Fatalf("timed out collecting wave %d (got %d/5)", w, len(seen))
+			}
+		}
+	}
+
+	// Wave 0 = indices 0..4.
+	collectExact(0, 0)
+	if got := active.Load(); got != 5 || maxPeak.Load() != 5 {
+		t.Fatalf("wave 0 active=%d maxPeak=%d, want 5/5", got, maxPeak.Load())
+	}
+	// Release only 4 of 5 -> 1 group-0 member still running -> wave 1 must NOT start.
+	for i := 0; i < 4; i++ {
+		tokens <- struct{}{}
+	}
+	tsWaitTrue(t, 3*time.Second, "4 of wave 0 exited leaving 1 running", func() bool { return active.Load() == 1 })
+	assertNoSignalWithin(t, entered, 40*time.Millisecond,
+		"wave 1 started while 1 group-0 member still running (semaphore leak instead of group barrier)")
+
+	// Release last group-0 member -> wave 1 starts and completes in order.
+	tokens <- struct{}{}
+	collectExact(1, 5)
+	for i := 0; i < 5; i++ {
+		tokens <- struct{}{}
+	}
+	collectExact(2, 10)
+	for i := 0; i < 5; i++ {
+		tokens <- struct{}{}
+	}
+	collectExact(3, 15)
+	for i := 0; i < 5; i++ {
+		tokens <- struct{}{}
+	}
+
+	ex := waitTerminalExecution(t, store, session.ID)
+	if ex.Status != protocol.ExecutionStatusSucceeded {
+		t.Fatalf("execution = %+v (%s), want succeeded", ex, ex.Message)
+	}
+	if maxPeak.Load() != 5 {
+		t.Errorf("maxPeak concurrent bodies = %d, want exactly 5", maxPeak.Load())
+	}
+	callIDs, results := assistantToolExchangeMessages(t, model.request(1))
+	if len(callIDs) != 20 || len(results) != 20 {
+		t.Fatalf("callIDs/results len = %d/%d, want 20/20", len(callIDs), len(results))
+	}
+	for i := 0; i < 20; i++ {
+		wantID := fmt.Sprintf("prov-%d", i)
+		wantText := fmt.Sprintf("result-%d", i)
+		if callIDs[i] != wantID || results[i].ToolCallID != wantID || results[i].Text != wantText {
+			t.Errorf("position %d = (%s, %s, %q), want (%s, %s, %q)",
+				i, callIDs[i], results[i].ToolCallID, results[i].Text, wantID, wantID, wantText)
+		}
+	}
+}
+
+// decodeToolSuccessByProviderID finds a tool.success content string for the
+// given model providerCallID in the session durable log.
+func decodeToolSuccessByProviderID(t *testing.T, store *state.Store, sessionID, providerCallID string) (string, bool) {
+	t.Helper()
+	events := allEvents(t, store, sessionID)
+	var internalID string
+	for _, ev := range events {
+		if ev.Type != protocol.EventToolCalled {
+			continue
+		}
+		dec, err := protocol.DecodeEventData(ev.Type, ev.Version, ev.Data)
+		if err != nil {
+			continue
+		}
+		cd := dec.(*protocol.ToolCalledData)
+		if cd.ProviderCallID == providerCallID {
+			internalID = cd.ToolCallID
+		}
+	}
+	if internalID == "" {
+		return "", false
+	}
+	for _, ev := range events {
+		if ev.Type != protocol.EventToolSuccess {
+			continue
+		}
+		dec, err := protocol.DecodeEventData(ev.Type, ev.Version, ev.Data)
+		if err != nil {
+			continue
+		}
+		sd := dec.(*protocol.ToolSuccessData)
+		if sd.ToolCallID != internalID {
+			continue
+		}
+		var b strings.Builder
+		for _, part := range sd.Content {
+			b.WriteString(part.Text)
+		}
+		return b.String(), true
+	}
+	return "", false
+}
+
+type trialScriptProvider struct {
+	mu     sync.Mutex
+	bySess map[string][]provider.Event
+	calls  map[string]int
+}
+
+func (p *trialScriptProvider) Stream(ctx context.Context, req provider.Request) (provider.Stream, error) {
+	scope, _ := provider.HTTPHookScopeFromContext(ctx)
+	p.mu.Lock()
+	if p.calls == nil {
+		p.calls = make(map[string]int)
+	}
+	c := p.calls[scope.SessionID]
+	p.calls[scope.SessionID] = c + 1
+	evs := p.bySess[scope.SessionID]
+	p.mu.Unlock()
+	if len(evs) == 0 {
+		return &scriptedStream{next: eventSequence(nil, nil)}, nil
+	}
+	if c > 0 {
+		return &scriptedStream{next: eventSequence([]provider.Event{
+			&provider.TextDelta{Text: "trial-finished"},
+			&provider.Finish{Reason: "stop"},
+		}, nil)}, nil
+	}
+	return &scriptedStream{next: eventSequence(evs, nil)}, nil
+}
+
+func (p *trialScriptProvider) setScript(sessionID string, toolCalls []provider.ToolCall) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.bySess == nil {
+		p.bySess = make(map[string][]provider.Event)
+	}
+	p.bySess[sessionID] = []provider.Event{
+		&provider.ToolCalls{Calls: toolCalls},
+		&provider.Finish{Reason: "tool_calls"},
+	}
+}
+
+// Invariant (real built-in tools): write(x)->read(x) in one batch never reads a
+// stale pre-write version (0/10 stale on `on`); read BEFORE write preserves causal
+// order (read sees OLD before write in 10/10, zero order inversion, file then NEW).
+// Each trial uses its own fresh session so executions never drain-mix turns.
+func TestToolSchedulingBuiltInWriteReadCausalOrder(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	// Case 1: write -> read on `on` (default ToolMaxConcurrency 0 -> 10).
+	{
+		store, err := state.Open(ctx, t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = store.Close() }()
+		ws, err := store.RegisterWorkspace(ctx, t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		prov := &trialScriptProvider{}
+		rt := startStreamingToolRuntime(t, store, prov, nil, nil, nil)
+
+		stale := 0
+		for trial := 1; trial <= 10; trial++ {
+			if err := os.WriteFile(ws.Root+"/x.txt", []byte("OLD"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			sess, err := store.CreateSession(ctx, ws.ID, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			prov.setScript(sess.ID, []provider.ToolCall{
+				{ID: "prov-write", Name: "write", Input: fmt.Sprintf(`{"path":"x.txt","content":"NEW-%d"}`, trial)},
+				{ID: "prov-read", Name: "read", Input: `{"path":"x.txt"}`},
+			})
+			promptSession(t, store, rt, sess, "trial")
+			ex := waitTerminalExecution(t, store, sess.ID)
+			if ex.Status != protocol.ExecutionStatusSucceeded {
+				t.Fatalf("trial %d status %v (%s)", trial, ex.Status, ex.Message)
+			}
+			body, ok := decodeToolSuccessByProviderID(t, store, sess.ID, "prov-read")
+			if !ok || !strings.Contains(body, fmt.Sprintf("NEW-%d", trial)) {
+				stale++
+				t.Logf("write->read trial %d stale body: ok=%v %q", trial, ok, body)
+			}
+		}
+		if stale != 0 {
+			t.Fatalf("write->read stale verification reads = %d/10, want 0 (barrier ordering failed)", stale)
+		}
+	}
+
+	// Case 2: read BEFORE write in provider order -> read must see OLD (0 order inversions).
+	{
+		store, err := state.Open(ctx, t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = store.Close() }()
+		ws, err := store.RegisterWorkspace(ctx, t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		prov := &trialScriptProvider{}
+		rt := startStreamingToolRuntime(t, store, prov, nil, nil, nil)
+
+		inverted := 0
+		for trial := 1; trial <= 10; trial++ {
+			if err := os.WriteFile(ws.Root+"/x.txt", []byte("OLD"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			sess, err := store.CreateSession(ctx, ws.ID, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			prov.setScript(sess.ID, []provider.ToolCall{
+				{ID: "prov-read", Name: "read", Input: `{"path":"x.txt"}`},
+				{ID: "prov-write", Name: "write", Input: fmt.Sprintf(`{"path":"x.txt","content":"NEW-%d"}`, trial)},
+			})
+			promptSession(t, store, rt, sess, "trial")
+			ex := waitTerminalExecution(t, store, sess.ID)
+			if ex.Status != protocol.ExecutionStatusSucceeded {
+				t.Fatalf("trial %d status %v (%s)", trial, ex.Status, ex.Message)
+			}
+			body, ok := decodeToolSuccessByProviderID(t, store, sess.ID, "prov-read")
+			if !ok || !strings.Contains(body, "OLD") {
+				inverted++
+				t.Logf("read->write order inversion at trial %d: ok=%v body=%q", trial, ok, body)
+			}
+			disk, _ := os.ReadFile(ws.Root + "/x.txt")
+			if string(disk) != fmt.Sprintf("NEW-%d", trial) {
+				t.Fatalf("after turn %d disk content = %q, want NEW-%d (write must complete)", trial, string(disk), trial)
+			}
+		}
+		if inverted != 0 {
+			t.Fatalf("read-before-write order inversions = %d/10, want 0", inverted)
+		}
+	}
+}
+
+// Invariant (real built-in edit + shell): edit(x) then shell(cat x) always lets
+// shell verification see the post-edit content (0 stale shell reads); shell(x)
+// BEFORE edit in provider order always reads pre-edit content.
+func TestToolSchedulingBuiltInEditShellBarrier(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	for _, reverse := range []bool{false, true} {
+		name := "edit-then-shell"
+		if reverse {
+			name = "shell-before-edit"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			store, err := state.Open(ctx, t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = store.Close() }()
+			ws, err := store.RegisterWorkspace(ctx, t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			prov := &trialScriptProvider{}
+			rt := startStreamingToolRuntime(t, store, prov, nil, nil, nil)
+
+			for trial := 1; trial <= 10; trial++ {
+				if err := os.WriteFile(ws.Root+"/e.txt", []byte("OLD-MARK\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				sess, err := store.CreateSession(ctx, ws.ID, "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				editCall := provider.ToolCall{
+					ID: "prov-edit", Name: "edit",
+					Input: `{"path":"e.txt","oldString":"OLD-MARK","newString":"NEW-MARK"}`,
+				}
+				shCall := provider.ToolCall{
+					ID: "prov-shell", Name: "shell",
+					Input: `{"command":"cat e.txt"}`,
+				}
+				batch := []provider.ToolCall{editCall, shCall}
+				if reverse {
+					batch = []provider.ToolCall{shCall, editCall}
+				}
+				prov.setScript(sess.ID, batch)
+				promptSession(t, store, rt, sess, "trial")
+				ex := waitTerminalExecution(t, store, sess.ID)
+				if ex.Status != protocol.ExecutionStatusSucceeded {
+					t.Fatalf("trial %d failed: %+v", trial, ex)
+				}
+				shOut, ok := decodeToolSuccessByProviderID(t, store, sess.ID, "prov-shell")
+				if !ok {
+					t.Fatalf("trial %d shell success missing", trial)
+				}
+				if !reverse && !strings.Contains(shOut, "NEW-MARK") {
+					t.Fatalf("edit->shell stale verification at trial %d: shell saw %q (want NEW-MARK)", trial, shOut)
+				}
+				if reverse && !strings.Contains(shOut, "OLD-MARK") {
+					t.Fatalf("shell-before-edit trial %d shell did not read OLD content: saw %q", trial, shOut)
+				}
+			}
+		})
+	}
+}
+
+type intervalRecord struct {
+	key        string
+	start, end int64 // UnixNano
+}
+
+func intervalsOverlap(a, b intervalRecord) bool {
+	return a.start < b.end && b.start < a.end
+}
+
+func findInterval(recs []intervalRecord, key string) intervalRecord {
+	for _, r := range recs {
+		if r.key == key {
+			return r
+		}
+	}
+	return intervalRecord{}
+}
+
+// Invariant: safe parallel calls in the same group overlap in wall-clock Run
+// intervals while any pair separated by a barrier group has ZERO interval
+// overlap; an execute.before hook conservatively turns parallel calls into
+// serial barriers (hook rename guard).
+func TestToolSchedulingIntervalBarriersParallelOverlapAndHookGuard(t *testing.T) {
+	t.Parallel()
+
+	par := tool.SafetyInfo{ConcurrentSafe: true, ConcurrentSafeSet: true, SideEffectScope: tool.ScopeNone}
+	bar := tool.SafetyInfo{ConcurrentSafe: false, ConcurrentSafeSet: true, SideEffectScope: tool.ScopeWorkspace}
+
+	// Create distinct keys via input key field so parallel calls of the same tool name work.
+	mkTools := func(recs *[]intervalRecord, mu *sync.Mutex) []tool.Tool {
+		mk := func(name string, s tool.SafetyInfo) tool.Tool {
+			return &safetyTestTool{name: name, safety: s, body: func(input json.RawMessage) (func(context.Context) (*tool.Result, error), error) {
+				var in struct {
+					K string `json:"k"`
+				}
+				_ = json.Unmarshal(input, &in)
+				return func(context.Context) (*tool.Result, error) {
+					start := time.Now().UnixNano()
+					time.Sleep(8 * time.Millisecond)
+					end := time.Now().UnixNano()
+					mu.Lock()
+					*recs = append(*recs, intervalRecord{key: in.K, start: start, end: end})
+					mu.Unlock()
+					return &tool.Result{Content: []protocol.ToolContentPart{{Type: "text", Text: in.K}}}, nil
+				}, nil
+			}}
+		}
+		return []tool.Tool{mk("pread", par), mk("pmut", bar)}
+	}
+
+	callsWithKeys := func(spec [][2]string) []provider.ToolCall {
+		out := make([]provider.ToolCall, 0, len(spec))
+		for i, sp := range spec {
+			out = append(out, provider.ToolCall{ID: fmt.Sprintf("c%d", i), Name: sp[0], Input: fmt.Sprintf(`{"k":%q}`, sp[1])})
+		}
+		return out
+	}
+
+	runOnce := func(spec [][2]string, hooks *hook.Registry) []intervalRecord {
+		var mu sync.Mutex
+		var recs []intervalRecord
+		tools := mkTools(&recs, &mu)
+		model := &scriptedProvider{streamFor: func(call int, _ provider.Request) provider.Stream {
+			if call == 0 {
+				return &scriptedStream{next: eventSequence([]provider.Event{
+					&provider.ToolCalls{Calls: callsWithKeys(spec)},
+					&provider.Finish{Reason: "tool_calls"},
+				}, nil)}
+			}
+			return &scriptedStream{next: eventSequence([]provider.Event{
+				&provider.TextDelta{Text: "done"},
+				&provider.Finish{Reason: "stop"},
+			}, nil)}
+		}}
+		store, session := newCompactionSession(t)
+		rt := startStreamingToolRuntime(t, store, model, tools, nil, func(o *agent.Options) {
+			o.ToolMaxConcurrency = 4
+			o.Hooks = hooks
+		})
+		promptSession(t, store, rt, session, "go")
+		ex := waitTerminalExecution(t, store, session.ID)
+		if ex.Status != protocol.ExecutionStatusSucceeded {
+			t.Fatalf("execution failed: %+v", ex)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]intervalRecord(nil), recs...)
+	}
+
+	spec := [][2]string{
+		{"pread", "A"}, {"pread", "B"},
+		{"pmut", "M"},
+		{"pread", "C"}, {"pread", "D"},
+	}
+	recs := runOnce(spec, nil)
+	if len(recs) != 5 {
+		t.Fatalf("interval records = %d, want 5", len(recs))
+	}
+	// Non-vacuous: parallel pairs inside group 0 and group 2 overlap.
+	if !intervalsOverlap(findInterval(recs, "A"), findInterval(recs, "B")) {
+		t.Error("parallel group 0 A and B did NOT overlap — read parallelism lost")
+	}
+	if !intervalsOverlap(findInterval(recs, "C"), findInterval(recs, "D")) {
+		t.Error("parallel group 2 C and D did NOT overlap — read parallelism lost")
+	}
+	// Cross-group / across-barrier overlaps must be exactly 0.
+	crossPairs := [][2]string{{"A", "M"}, {"B", "M"}, {"A", "C"}, {"B", "D"}, {"M", "C"}, {"M", "D"}, {"A", "D"}, {"B", "C"}}
+	crossCount := 0
+	for _, p := range crossPairs {
+		if intervalsOverlap(findInterval(recs, p[0]), findInterval(recs, p[1])) {
+			crossCount++
+		}
+	}
+	if crossCount != 0 {
+		t.Errorf("dangerous cross-group interval overlaps = %d, want 0", crossCount)
+	}
+
+	// A/B with execute.before hook: two parallel-tagged tools must serialize.
+	par2Spec := [][2]string{{"pread", "A"}, {"pread", "B"}}
+	recsNoHook := runOnce(par2Spec, nil)
+	hookReg := hook.NewRegistry()
+	hookReg.OnToolExecuteBefore(func(*hook.ToolExecuteBefore) error { return nil })
+	recsHook := runOnce(par2Spec, hookReg)
+	if !intervalsOverlap(findInterval(recsNoHook, "A"), findInterval(recsNoHook, "B")) {
+		t.Fatal("control without hook: two parallel tools should overlap")
+	}
+	if intervalsOverlap(findInterval(recsHook, "A"), findInterval(recsHook, "B")) {
+		t.Error("with execute.before hook: parallel-tagged tools overlapped (hook rename guard inactive)")
+	}
+}
+
+// Invariant (streaming cross-ToolCalls-event barriers while stream is still
+// open): incremental groups across separate ToolCalls events respect barriers
+// in BOTH directions BEFORE stream Finish — a barrier group started after an
+// in-flight parallel group waits for that group to finish, and subsequent
+// parallel tools in a later stream event never start while the barrier tool
+// is still running. Streaming parallel start before Finish is preserved.
+func TestToolSchedulingStreamingCrossEventIncrementalBarrier(t *testing.T) {
+	t.Parallel()
+
+	par := tool.SafetyInfo{ConcurrentSafe: true, ConcurrentSafeSet: true, SideEffectScope: tool.ScopeNone}
+	bar := tool.SafetyInfo{ConcurrentSafe: false, ConcurrentSafeSet: true, SideEffectScope: tool.ScopeWorkspace}
+
+	releaseR, openR := tsGateChan(t)
+	releaseB, openB := tsGateChan(t)
+	releaseR3, openR3 := tsGateChan(t)
+	gates := map[string]<-chan struct{}{
+		"R1": releaseR, "R2": releaseR, "B": releaseB, "R3": releaseR3,
+	}
+	sendEv1 := make(chan struct{}, 1)
+	sendEv2 := make(chan struct{}, 1)
+	startedCh := make(chan string, 16)
+
+	preadTool := &safetyTestTool{name: "pread", safety: par, body: func(input json.RawMessage) (func(context.Context) (*tool.Result, error), error) {
+		var in struct {
+			K string `json:"k"`
+		}
+		if err := json.Unmarshal(input, &in); err != nil {
+			return nil, err
+		}
+		return func(ctx context.Context) (*tool.Result, error) {
+			startedCh <- in.K
+			select {
+			case <-gates[in.K]:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			return &tool.Result{Content: []protocol.ToolContentPart{{Type: "text", Text: "res-" + in.K}}}, nil
+		}, nil
+	}}
+	bmutTool := &safetyTestTool{name: "bmut", safety: bar, body: func(input json.RawMessage) (func(context.Context) (*tool.Result, error), error) {
+		var in struct {
+			K string `json:"k"`
+		}
+		if err := json.Unmarshal(input, &in); err != nil {
+			return nil, err
+		}
+		return func(ctx context.Context) (*tool.Result, error) {
+			startedCh <- in.K
+			select {
+			case <-gates[in.K]:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			return &tool.Result{Content: []protocol.ToolContentPart{{Type: "text", Text: "res-" + in.K}}}, nil
+		}, nil
+	}}
+
+	model := &scriptedProvider{streamFor: func(call int, _ provider.Request) provider.Stream {
+		if call == 0 {
+			return &scriptedStream{next: func(ctx context.Context, index int) (provider.Event, error) {
+				switch index {
+				case 0:
+					return &provider.ToolCalls{Calls: []provider.ToolCall{
+						{ID: "prov-1", Name: "pread", Input: `{"k":"R1"}`},
+						{ID: "prov-2", Name: "pread", Input: `{"k":"R2"}`},
+					}}, nil
+				case 1:
+					select {
+					case <-sendEv1:
+						return &provider.ToolCalls{Calls: []provider.ToolCall{
+							{ID: "prov-3", Name: "bmut", Input: `{"k":"B"}`},
+						}}, nil
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					}
+				case 2:
+					select {
+					case <-sendEv2:
+						return &provider.ToolCalls{Calls: []provider.ToolCall{
+							{ID: "prov-4", Name: "pread", Input: `{"k":"R3"}`},
+						}}, nil
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					}
+				case 3:
+					return &provider.Finish{Reason: "tool_calls"}, nil
+				default:
+					return nil, io.EOF
+				}
+			}}
+		}
+		return &scriptedStream{next: eventSequence([]provider.Event{
+			&provider.TextDelta{Text: "all-stream-tools-done"},
+			&provider.Finish{Reason: "stop"},
+		}, nil)}
+	}}
+
+	store, session := newCompactionSession(t)
+	sub := store.SubscribeSession(session.ID)
+	defer sub.Close()
+
+	rt := startStreamingToolRuntime(t, store, model, []tool.Tool{preadTool, bmutTool}, nil, func(o *agent.Options) {
+		o.ToolMaxConcurrency = 10
+	})
+	promptSession(t, store, rt, session, "streaming barrier chain")
+
+	waitStartedKey := func(want string) {
+		t.Helper()
+		select {
+		case got := <-startedCh:
+			if got != want {
+				t.Fatalf("started key = %q, want %q", got, want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("timed out waiting for started key %q", want)
+		}
+	}
+	assertNoStartedWithin := func(d time.Duration, msg string) {
+		t.Helper()
+		select {
+		case got := <-startedCh:
+			t.Fatalf("%s (unexpected started key %q)", msg, got)
+		case <-time.After(d):
+		}
+	}
+
+	// 1. Parallel group G0 starts BEFORE stream Finish (streaming overlap preserved).
+	seenFirst := map[string]bool{}
+	for len(seenFirst) < 2 {
+		select {
+		case k := <-startedCh:
+			if k != "R1" && k != "R2" {
+				t.Fatalf("unexpected first-wave key %q", k)
+			}
+			seenFirst[k] = true
+		case <-time.After(5 * time.Second):
+			t.Fatalf("parallel tools did not both start before Finish: %v", seenFirst)
+		}
+	}
+
+	// 2. Emit second ToolCalls event [B barrier] while R1/R2 held open.
+	sendEv1 <- struct{}{}
+	_ = receiveEvent(t, sub, func(ev state.Event) bool {
+		if ev.Type != protocol.EventToolCalled {
+			return false
+		}
+		d, err := protocol.DecodeEventData(ev.Type, ev.Version, ev.Data)
+		return err == nil && d.(*protocol.ToolCalledData).ProviderCallID == "prov-3"
+	})
+	assertNoStartedWithin(40*time.Millisecond, "barrier B started while group 0 R1/R2 still running")
+
+	// 3. Release group 0 -> B starts next (exact order).
+	openR()
+	waitStartedKey("B")
+
+	// 4. Emit third ToolCalls event [R3 parallel] while B barrier held open.
+	sendEv2 <- struct{}{}
+	_ = receiveEvent(t, sub, func(ev state.Event) bool {
+		if ev.Type != protocol.EventToolCalled {
+			return false
+		}
+		d, err := protocol.DecodeEventData(ev.Type, ev.Version, ev.Data)
+		return err == nil && d.(*protocol.ToolCalledData).ProviderCallID == "prov-4"
+	})
+	assertNoStartedWithin(40*time.Millisecond, "parallel R3 started while barrier B still running")
+
+	openB()
+	waitStartedKey("R3")
+	openR3()
+
+	ex := waitTerminalExecution(t, store, session.ID)
+	if ex.Status != protocol.ExecutionStatusSucceeded {
+		t.Fatalf("execution = %+v (%s), want succeeded", ex, ex.Message)
+	}
+	callIDs, results := assistantToolExchangeMessages(t, model.request(1))
+	wantIDs := []string{"prov-1", "prov-2", "prov-3", "prov-4"}
+	wantTexts := []string{"res-R1", "res-R2", "res-B", "res-R3"}
+	if len(callIDs) != 4 || len(results) != 4 {
+		t.Fatalf("callIDs/results len = %d/%d, want 4/4", len(callIDs), len(results))
+	}
+	for i := 0; i < 4; i++ {
+		if callIDs[i] != wantIDs[i] || results[i].Text != wantTexts[i] {
+			t.Errorf("pos %d = (%s, %q), want (%s, %q)", i, callIDs[i], results[i].Text, wantIDs[i], wantTexts[i])
+		}
+	}
+}
+
+// Invariant: cancelling/Interrupt while a parallel group is queued behind an
+// in-flight barrier tool unblocks group waiters via ctx, never runs their tool
+// bodies (side effects suppressed), and settles every called slot with exactly
+// one durable terminal fact (no outcome_unknown on prompt cooperative stop).
+func TestToolSchedulingInterruptBehindBarrierSuppressesQueuedBodies(t *testing.T) {
+	t.Parallel()
+
+	par := tool.SafetyInfo{ConcurrentSafe: true, ConcurrentSafeSet: true, SideEffectScope: tool.ScopeNone}
+	bar := tool.SafetyInfo{ConcurrentSafe: false, ConcurrentSafeSet: true, SideEffectScope: tool.ScopeWorkspace}
+
+	bEntered := make(chan struct{}, 1)
+	var qRan atomic.Int32
+	bTool := &safetyTestTool{name: "bhold", safety: bar, body: func(json.RawMessage) (func(context.Context) (*tool.Result, error), error) {
+		return func(ctx context.Context) (*tool.Result, error) {
+			bEntered <- struct{}{}
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}, nil
+	}}
+	qTool := &safetyTestTool{name: "queued", safety: par, body: func(json.RawMessage) (func(context.Context) (*tool.Result, error), error) {
+		return func(context.Context) (*tool.Result, error) {
+			qRan.Add(1)
+			return &tool.Result{Content: []protocol.ToolContentPart{{Type: "text", Text: "q"}}}, nil
+		}, nil
+	}}
+
+	model := &scriptedProvider{streamFor: func(call int, _ provider.Request) provider.Stream {
+		if call == 0 {
+			return &scriptedStream{next: eventSequence([]provider.Event{
+				&provider.ToolCalls{Calls: []provider.ToolCall{
+					{ID: "pb", Name: "bhold", Input: `{}`},
+					{ID: "pq1", Name: "queued", Input: `{}`},
+					{ID: "pq2", Name: "queued", Input: `{}`},
+				}},
+				&provider.Finish{Reason: "tool_calls"},
+			}, nil)}
+		}
+		return &scriptedStream{next: eventSequence([]provider.Event{
+			&provider.TextDelta{Text: "should not reach step 2"},
+			&provider.Finish{Reason: "stop"},
+		}, nil)}
+	}}
+
+	store, session := newCompactionSession(t)
+	rt := startStreamingToolRuntime(t, store, model, []tool.Tool{bTool, qTool}, nil, nil)
+	promptSession(t, store, rt, session, "start")
+
+	select {
+	case <-bEntered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("barrier blocker did not enter")
+	}
+	assertNoSignalWithin(t, bEntered, 30*time.Millisecond, "extra barrier entries")
+	if got := qRan.Load(); got != 0 {
+		t.Fatalf("queued tools ran behind barrier before interrupt: qRan=%d", got)
+	}
+	if !rt.Interrupt(session.ID) {
+		t.Fatal("Interrupt returned false")
+	}
+	ex := waitTerminalExecution(t, store, session.ID)
+	if ex.Status != protocol.ExecutionStatusInterrupted || ex.Reason != protocol.InterruptReasonUser {
+		t.Fatalf("execution = %+v, want interrupted/user", ex)
+	}
+	if got := qRan.Load(); got != 0 {
+		t.Errorf("queued tool bodies ran after interrupt: qRan=%d, want 0 (side effects after cancel!)", got)
+	}
+	summary := summarizeToolEvents(t, allEvents(t, store, session.ID))
+	if len(summary.called) != 3 || summary.endedCount != 1 {
+		t.Fatalf("called=%d endedCount=%d, want 3 called and 1 step.ended", len(summary.called), summary.endedCount)
+	}
+	for _, c := range summary.called {
+		if len(summary.terminals[c.ToolCallID]) != 1 {
+			t.Errorf("call %s terminals = %d, want exactly 1", c.ToolCallID, len(summary.terminals[c.ToolCallID]))
+		}
+		for _, ft := range summary.failTypes[c.ToolCallID] {
+			if ft == "outcome_unknown" {
+				t.Errorf("cooperative cancel produced outcome_unknown for %s (unnecessary straggler)", c.ToolCallID)
+			}
+		}
+	}
+}

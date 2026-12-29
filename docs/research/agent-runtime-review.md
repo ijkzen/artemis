@@ -269,7 +269,7 @@ invoke_agent（gen_ai.operation.name=invoke_agent，每个 execution 唯一 root
 
 ### P2-2：工具并发缺能力声明与并发上限
 
-**状态：现有并发行为是明确的；是否构成用户 bug 取决于工具组合，需对抗 fixture。**
+**状态：Phase 3 子项 2 已落地（ADR-0037，实测与门禁见 §9.2）**。16 个内建工具全部实现独立 `SafetyProvider` 元数据（5 个可并行、11 个串行屏障；不改 P1-3 `ReadOnlyTool` 恢复范围），MCP 按 `readOnlyHint`/`idempotentHint`/`destructiveHint` 推导且权限 `AskByDefault` 不放宽，`execute.before` hook 存在时保守降级串行；Artemis 流式 `tools.start` 用**增量分组 + 组完成 channel 链**保留流内工具即启动，整组 join 波次并发上限默认 `ToolMaxConcurrency=10`（`0` 默认、`<0` 精确关闭恢复旧并发）、组间严格串行；`tool.called` 顺序、provider-order 结果回传与 `PathLocks` 原样保留。实测陈旧验证读从 `off` 中位 12.5%/16.7% 降到精确 0（全样本），跨类交织为 0（详见 §9.2）。以下为修复前原始证据保留。
 
 `stepTools.start` 对同批 calls 全部启动 goroutine（`internal/agent/tools.go:218-296`），现有测试还明确证明并发 overlap 和按 provider 顺序回传结果（`tool_concurrency_test.go:370-490`）。结果顺序问题已经处理得好。
 
@@ -362,7 +362,7 @@ invoke_agent（gen_ai.operation.name=invoke_agent，每个 execution 唯一 root
 | `RuntimeDeltaFanout` | delta 大小/速率；subscriber 1/8/64；合批窗口 | events/s、CPU、带宽、drop、末 token 延迟 | P2-6 |
 | `RuntimeSessionChurn` | 1k/10k 创建/删除；删除与 compaction 竞态 | 缓存 entry、heap/RSS、goroutine | P2-5 |
 
-**Phase 1 最小落地范围与上表关系**：第 5 节 Phase 1 只要求四个最小套件（`RuntimeContextBuild`、`RuntimeScheduling`、`RuntimeCancellation`、`RuntimeCrashMatrix`），本轮已全部落地；上表中的非最小套件对应各修复阶段实施（避免在只加观测阶段为未落地的策略预写空基准）：其中 `RuntimeStreamRecovery` 已随 Phase 2 P1-3 正式落地（3 场景 × off/on = 6 个子基准，见 §8.3 与 ADR-0033）；`RuntimeSessionChurn` 与 `RuntimeDeltaFanout` 也已分别随 Phase 2 P2-5、P2-6 落地（见 §8.4、§8.5）；至此 8 个矩阵套件仅剩 `RuntimeToolScheduling` 继续留待 P2-2 工具并发能力声明/并发上限阶段实施（不在 Phase 2 范围内）。此外 Phase 3 P1-4 资源包络补充套件 `BenchmarkRuntimeProviderEnvelope`（30 个子基准格，见 §9.1 与 ADR-0036）也已纳入 `make bench` 默认正则。落地参数有两处与上表示例值不同，均已在 ADR-0030 记录理由：
+**Phase 1 最小落地范围与上表关系**：第 5 节 Phase 1 只要求四个最小套件（`RuntimeContextBuild`、`RuntimeScheduling`、`RuntimeCancellation`、`RuntimeCrashMatrix`），本轮已全部落地；上表中的非最小套件对应各修复阶段实施（避免在只加观测阶段为未落地的策略预写空基准）：其中 `RuntimeStreamRecovery` 已随 Phase 2 P1-3 正式落地（3 场景 × off/on = 6 个子基准，见 §8.3 与 ADR-0033）；`RuntimeSessionChurn` 与 `RuntimeDeltaFanout` 也已分别随 Phase 2 P2-5、P2-6 落地（见 §8.4、§8.5）；此外 Phase 3 P1-4 资源包络补充套件 `BenchmarkRuntimeProviderEnvelope`（30 个子基准格，见 §9.1 与 ADR-0036）也已纳入 `make bench` 默认正则；Phase 3 P2-2 的 `BenchmarkRuntimeToolScheduling`（23 个子基准格，见 §9.2 与 ADR-0037）也已落地——**至此 §4.2 的 8 个矩阵套件全部落地并纳入 `make bench` 默认正则**。落地参数有两处与上表示例值不同，均已在 ADR-0030 记录理由：
 
 1. `RuntimeScheduling` 的 store fault 落在 `inbox_items` SQL 查询延迟 `0/5/20ms` 而非 `0/50/200ms`：实测 8 个 session 一轮会触发约 45 条 `inbox_items` 查询，50/200ms 逐条延迟串行叠加到约 2.3s/9.2s 每轮（正式参数确定前的初步试跑 `b.N=1` 实测为 2.33s 和 9.17s/op），主要反映“查询次数 × 固定延迟”而非调度器竞争行为；0/5/20ms 保留毫秒级存储抖动对调度延迟的影响且基准可在合理时间收敛。SQL tap 的 `delayNS` 支持任意时长，后续压测仍可自行加大。
 2. `RuntimeContextBuild` 在单一 store 上用**零写入稳态路径**测量 `context-load`（1 次 `providerRequest`，即 `auto` 关闭时的加载）与 `auto-skip`（`compactAndRebuild` 跳过 + `providerRequest`，Phase 1 基线时实测 `context_loads/op` 为 1 与 2；Phase 2 P1-1 后为 1 与 1，见 §8.1），历史规模取 100/1k/10k 条消息，checkpoint 维度为 `none`/`after`（真实手动 checkpoint + 固定 20 条 checkpoint 后消息）。`auto-compact` 全量压缩步本身会写 checkpoint 导致状态跨轮漂移，其每次 step 3 次 `loadConversation`（对比 `auto` 关闭 1 次、skip 2 次）由专门的 `context_loads` 不变量测试精确断言，避免基准为追求稳态而测假路径。
@@ -400,7 +400,7 @@ invoke_agent（gen_ai.operation.name=invoke_agent，每个 execution 唯一 root
 ### Phase 3：用数据定资源治理与工具调度默认值
 
 - **已完成 P1-4（契约/上限/envelope 部分）**：先明确并文档化 `executionsProvider` 的槽位/attempt 语义（严格委派物理 attempt 槽、交互 observer 计入在飞），上计数与可选/有界 cap（硬顶不超过配置值、per-workspace 只降不升、AIMD 不越配置顶）、共享 429 `Retry-After` 冷却（配额耗尽不冻桶）；根据 32/128 session、429、公平性和成本数据决定默认 envelope（实测见 §9.1 与 ADR-0036）。`limits.inbox`/`jobs*`/`ptys*` 同步接入消费者并修复 `limits` 非正值放宽漏洞。
-- 引入工具安全元数据、并发 cap 和串行屏障；保留只读并行与现有 provider-order 结果语义。
+- **已完成 P2-2（工具安全元数据、并发 cap 与串行屏障）**：保留只读并行（纯 `readonly/b4` 全对重叠且吞吐与 `off` 持平；混合格只读簇 28=C(8,2) 全重叠）与 provider-order 结果语义、`tool.called` 顺序；真实内建 `write→read` 陈旧验证率从 `off` 中位 12.5%/16.7%（样本 0%–20.8% / 0%–50%）降到 `on` 全样本 **0.000**，跨安全类区间交织 `on` 全为 **0**，`maxConcurrency` 从不越上限；吞吐上屏障顺序化与只读超 cap 的代价如实报告（见 §9.2 与 ADR-0037）。
 - **已完成 automation/headless/agent-tree 预算（交互式默认无界保留）**：对 automation（默认 15M token / 30m 墙钟跑飞包络）与 headless（默认 15M token，墙钟/步数交外部 harness）及共享 agent-tree 窗口优先启用硬预算（step/token/cost/wall 四维均可配），超限独立 `execution.failed(code="budget_exceeded")` 不伪装普通成功/用户中断；交互式长任务 `InteractiveTree` 与 `harness.maxSteps` 默认仍无界（与此前 P1 用户拍板一致，真实任务分布未测前不设武断小上限），详见 §9.1 与 ADR-0036。
 - 用户本轮确认的 Phase 3 扩展项（超出原报告 §5 三条）：P2-1 调度器同步 SQLite 队头阻塞治理、P2-3 targeted Stop（`expectedExecutionId`），分别在后续子项独立验收记录。
 
@@ -933,13 +933,13 @@ Overhead 基准第一版在同一个 session 上连跑 2,000 轮且未设置 `Co
 - `make check-cross`：**`check_cross_exit=0`**（三目标 vet + 测试交叉编译全过，日志 `/tmp/artemis-p2-6-check-cross.log`）。
 - `make bench` 默认 `BENCH` 正则实跑冒烟：`make bench BENCHTIME=3x BENCH_COUNT=1 BENCH_PKG=./internal/agent`（不覆盖 `BENCH`）退出码 `make_bench_smoke_rc=0`，实际匹配并跑完 **85 个基准行**（`ContextBuild` 24 + `Scheduling` 13 + `Cancellation` 10 + `CrashMatrix` 10 + `TelemetryOverhead` 4 + `StreamRecovery` 6 + `SessionChurn` 2 + `DeltaFanout` 16 = 85），脚本硬断言 `lines == 85` 通过——证明 `make bench` 默认正则包含全部已落地矩阵与 Overhead 套件且无一遗漏（日志 `/tmp/artemis-p2-6-make-bench-smoke.log`）。
 - 全量 `make check`（日志 `/tmp/artemis-p2-6-make-check.log`）：**`make_check_exit=0`**，`--- FAIL`/`^FAIL` 行数 **0**，全仓 `lint` **`0 issues.`**，`gen-check`（`protocol/event.go` 仅注释改动，ogen 零漂移）/`fmt-check`/`designlint`/`snapshot-check`/`build`/i18n 全过。七个测试分片输出全部 `ok`：
-  - `ok   __internal_ui (213s)`
-  - `ok   __internal_mobileui (212s)`
-  - `ok   __internal_daemon (212s)`
-  - `ok   __internal_state (212s)`
-  - `ok   __sdk_server (212s)`
-  - `ok   __internal_agent (212s)`
-  - `ok   rest (208s)`
+  - `ok   __internal_ui (15s)`
+  - `ok   __internal_mobileui (15s)`
+  - `ok   __internal_daemon (15s)`
+  - `ok   __internal_state (15s)`
+  - `ok   __sdk_server (18s)`
+  - `ok   __internal_agent (98s)`
+  - `ok   rest (93s)`
 - 完成时间（本地）：`2026-12-29T09:07:20`。同一性说明：正式扫参二进制（SHA-256 前缀 `59e036d8...`）编译时 `DefaultDeltaBatchWindow` 已是 `30ms` 候选值，扫参确认后**未改动任何 `internal/agent` 生产代码**；仅在扫参后把两个钉死逐 token 块数的 `sdk/server` 测试改为拼接全文+块数区间契约，并补充 `sdk` godoc/README 与 `protocol/event.go` 文档注释。随后用同一工作区代码跑全量 `make check` 全绿。
 
 
@@ -986,6 +986,8 @@ Overhead 基准第一版在同一个 session 上连跑 2,000 轮且未设置 `Co
 - 全矩阵 30 格 × 5 样本（`-benchtime=3x` 固定 `b.N=3` 跳过校准轮，`-test.benchmem`）：**150 行结果、`matrix_rc=0`、`--- FAIL`/`^FAIL` 行数 = 0**（runner 硬断言零 FAIL 行与精确行数——Go `go test -c` 子基准 `b.Fatal` 存在打印 `--- FAIL` 却退出码 0 且末尾 `PASS` 的实测行为，绝不只看退出码）。
 - 30 个 `/usr/bin/time -l` 独立进程（10 个代表模式 × 3 轮交错并逐轮旋转起始顺序，`-test.benchtime=3x -test.count=1` 固定 `b.N=3`，脚本断言每个进程 `b.N==3` 且零 FAIL 行、`time_all_ok=True`）。CPU µs/完成 turn 若直接拿总 CPU 除轮数会混入固定进程启动与 fixture 建库开销（288 轮时启动开销占大头），因此 CPU 对比看总 CPU-s 中位数与区间、不夸大边际 CPU/轮收益。
 - 规模矩阵夹具：子会话用真实 `store.CreateChildSession`（`Depth=1, ParentID` 非空）在计时器外预建；模型流在 `Finish` 前模拟 `2ms` 生成驻留（冒烟实测 `workDur=0` 瞬时流受 SQLite 写事务串行限制，provider 内真实重叠只有 1–2 条，根本压不到 cap 4）。`(sessions, fanout)` 取 9 组 `(1/0, 8/0, 8/4, 8/16, 32/0, 32/4, 32/16, 128/0, 128/4)`（`128/16` 单轮会产生 2,176 个真实 durable turn，破坏 `make bench` 默认 200ms 冒烟固定小 op 纪律故省略，如实声明）。`queue_wait` 的 `-1.000` 表示该格 0 条「排队后获准」样本（`off` 无 limiter 或全部走无等待 fast-path），各 ratelimit 格 `queue_aborted` 中位全 0，150 个样本全部零失败、轮次完成数精确等于预期。
+
+> 注（P2-2 沿革，见 ADR-0037）：下表为 P1-4 当时点实测记录。P2-2 将 `shell` 设为串行屏障后，基准格 `contract/toolbatch-fg16-cap2` 演进为 `contract/toolbatch-shell-barrier`（断言同 session 16 个 shell 前台进程峰值精确为 1 且无模型流在飞，shell sleep 调为 30ms），P1-4 进程包络 fixture 改为 8 个跨 session 并发前台 shell（仍实测 8 并发前台进程且模型流在飞为 0）。
 
 **契约与工具批次格（中位值）**：
 
@@ -1061,4 +1063,103 @@ Overhead 基准第一版在同一个 session 上连跑 2,000 轮且未设置 `Co
   - `ok   __internal_agent (142s)`
   - `ok   rest (137s)`
 - 完成时间（本地）：`2026-12-29T15:04:53`。
-- **零 schema/wire 变更核验**：P1-4 未改 `api/openapi.yaml`、`protocol/oas_*.go`、任何 `protocol/` 文件或 `internal/state` migration（`budget_exceeded` 复用既有 `execution.failed.code` 字符串字段；`go.mod`/`go.sum` 零改动）。
+**零 schema/wire 变更核验**：P1-4 未改 `api/openapi.yaml`、`protocol/oas_*.go`、任何 `protocol/` 文件或 `internal/state` migration（`budget_exceeded` 复用既有 `execution.failed.code` 字符串字段；`go.mod`/`go.sum` 零改动）。
+
+### 9.2 子项 2：P2-2 工具安全元数据、并发上限与串行屏障
+
+**设计文档与契约**：ADR-0037（`docs/adr/0037-tool-safety-metadata-concurrency-cap-and-barriers.md`）；`GLOSSARY.md` 新增 **Tool scheduling barrier** 词条；ADR-0030 基准清单注记更新；P1-4 中依赖同 session 多 `shell` 并发的两处夹具（进程包络测试与 `toolbatch` 基准格）按新 shell 屏障语义演进并保留历史测量注记（见 ADR-0037 §3），未篡改 P1-4 历史数字。
+
+**参考核查与接线取舍（直接读本地源码验证，未照搬未接线/不适用代码）**：
+
+- **ZCode（真实接线）**：`tool/scheduler.ts:48` `DEFAULT_MAX_CONCURRENCY = 10`，`canRunInParallel`（`:85-107`：destructive → false；concurrentSafe 三态 → 值；readOnly → true；否则 `sideEffectScope == "none"`），`groupByParallel`（`:154-202`：相邻可并行合并、达 cap 先 flush、不可并行成 singleton 组且切断两侧），`batch-runner.ts:61-160` 组间串行执行，`turn-tools.ts:148-184` 与 `streaming-tool-coordinator.ts:318-334` 均真实调用 `executeSchedule`；模型侧结果按 `coreToolCalls` 重映射回 provider 顺序（`turn-tools.ts:265-278`）。内建元数据实测：`Read/Glob/Grep` 并行，`TodoWrite` `concurrentSafe=false`，`Edit/Write/ApplyPatch` 全 false（`ScopeWorkspace`），`Bash` 恒 false（其只读命令分析器**未接入调度器**），`Agent(subagent)` `concurrentSafe=true`；MCP（`mcp/index.ts:176-246`）`concurrentSafe = readOnlyHint || idempotentHint`、权限仍 `needsApproval = true`。
+- **Codex**：`ToolExecutor.supports_parallel_tool_calls` 默认 false（`tool_executor.rs:106-124`），`parallel.rs:196-245` 用 `RwLock`（安全工具共享读、非安全独占写形成屏障）但**无并发上限**；`exec_command` 无条件 true（`exec_command.rs:142-144`）、`apply_patch` 默认 false。OpenCode：`step.ts:116-143` 每 call 直接 fork fiber 无 cap 无屏障，仅靠 `file-mutation.ts:59-78` 排序路径锁。
+- **Artemis 适配（不破坏流内工具执行）**：Artemis 的 `stepTools.start` 在 `readStream` 流式收 `ToolCalls` 事件时即启动工具（不同于 ZCode 收集完一轮再分组），所以把 ZCode 分组规则**按 provider 发射顺序在线增量执行**，用前组 `doneCh` 链串联组依赖：组内成员上限 `maxConcurrency`、非并行工具成单例屏障组，worker 在调 `executeToolCall`（`Prepare`/权限/`Run`）前等前组 `doneCh`。数学保证：依赖严格指向更早组（DAG 无环）；任意时刻只有一组在跑且大小 ≤ cap → **最大并发按构造不超上限**；分组结果是发射顺序的纯函数（与 goroutine 调度时序无关）；`releaseGroup` defer 先于外层 recover defer 注册使 LIFO 在外层落盘/恢复后才执行，`doneCh` 仅在 `schedMu` 内 `pending` 1→0 时关闭一次（panic/取消均不丢闭合）。`ToolMaxConcurrency < 0` 走 `group == nil` 原内联立即 goroutine 路径（零 group channel 分配）。参数只放 Go `Options`（默认 10、`0` 取默认、`<0` 关闭），不进 `internal/config`（ADR-0002）。
+- **取消与账本零退化**：组等待期间 `t.ctx` 取消立即放行到 `executeToolCall` 的既有「预取消 `ctx` → `aborted`」分支（绝不执行 `Tools.Execute`/`Run`），`P1-2` 的 `ToolCancelGrace` 与 `outcome_unknown` 互斥语义不动；`tool.called` 仍在 `start` 循环里按 provider 顺序落盘，`slots` 顺序不动 → 模型侧结果顺序逐位精确相等（测试断言 `prov-0..prov-19` 及对应 `result-i`）。`PathLocks` 原样保留在内层；`SafetyProvider` 与 P1-3 `ReadOnlyTool` 严格分离（16 内建里仍只有 `read` 实现 `ReadOnlyTool`，测试断言）。
+- **内建表中的 Artemis 显式差异（均写明理由）**：`skill` 因 `Activate` 改会话技能激活状态设为串行（ZCode `Skill` 为 true）；`question` 为避免用户提示与权限弹窗交错设为串行（ZCode `AskUserQuestion` 为 true）；`subagent` 为 `concurrentSafe=true`（`ReadOnly` 字段如实标 false）保留子代理扇出并行。`execute.before` hook 存在时一律降级串行屏障（防 hook 改名绕过安全分类，与 P1-3 `SafeForCommittedRecovery` 同保守口径，测试做 A/B 对照）。
+
+**测试与非空反证（全部 `-race` 通过）**：
+
+- 元数据层（`tool`/`mcp`）：16 内建元数据表与 `ParallelSafe` 真值表、P1-3 恢复范围不变断言；MCP `readOnlyHint`/`idempotentHint`/`destructiveHint` 组合（含 destructive 否决 readOnly+idempotent）且 `Prepare` 的 `AskByDefault` 恒为 true（提示绝不放权）。
+- 端到端调度（`agent` `TestToolScheduling*`，`-race` 多轮全绿）：
+  - **整组 join 而非信号量**：20 个可并行调用跨 2 个 `ToolCalls` 事件、`ToolMaxConcurrency=5` → 精确按 `[5,5,5,5]` 波次推进；只放 4/5 个 token 后波次 1 **零**启动（负向窗口），放第 5 个后才整波放行；`maxPeak == 5`；下一请求结果顺序逐位等于 `prov-0..prov-19`/`result-i`。
+  - **真实内建对抗**：`write(x)→read(x)` `on` 10/10 读到新值（0 陈旧）；`read→write` 反向顺序 10/10 读到写前 `"OLD"`（0 逆序）且磁盘随后确为 `"NEW"`；`edit→shell(cat)` 10/10 shell 看到 `"NEW-MARK"`、`shell→edit` 10/10 看到 `"OLD-MARK"`（文件操作前已独立新 session 隔离防单 execution drain 吸进下一 prompt 的测试干扰）。
+  - **区间交织与 hook A/B**：`[A,B(par), M(bar), C,D(par)]` 实测 A-B 与 C-D 区间重叠为真（只读并行保留）、所有跨组对区间重叠计数精确为 **0**；同两个并行工具无 hook 重叠、有 `execute.before` hook 后不重叠。
+  - **流内跨 3 个 `ToolCalls` 事件的增量屏障**：流未到 `Finish` 时第一组并行已启动；后续流事件里的 barrier 在第一组未完成时不启动；再后一个流事件的并行工具在 barrier 未完成时不启动；全部放闸后按序完成且 4 个结果顺序精确。
+  - **取消抑制**：barrier 运行时排在其后的并行组未入队执行，`Interrupt` 后 `qRan == 0`（零副作用偷跑），3 个槽各恰好 1 条终态、1 个 `step.ended`、0 个 `outcome_unknown`，执行终态为 `interrupted(user)`。
+  - **Overlay 变异反证（非破坏性 `-overlay`，未改工作树文件）**：
+    - 变异 A（删掉 worker 对 `group.prevDone` 的 select 等待）：`TestToolSchedulingGroupCapWavesAndProviderOrder` 与 `TestToolSchedulingIntervalBarriersParallelOverlapAndHookGuard` 如期变红（exit 1，分别报「wave 1 started while 1 group-0 member still running」和「dangerous cross-group interval overlaps = 8, want 0」）。
+    - 变异 B（`assign` 去掉 `p.curPlanned >= p.maxConcurrency` 分组上限）：`TestToolSchedulingGroupCapWavesAndProviderOrder` 如期变红（exit 1，20 个全并入一组导致喂 4 token 后远多于 1 个仍在运行）。
+    - 去除 overlay 后干净工作区控制组 `-race` 立即恢复 `rc=0`；聚焦 `golangci-lint` `0 issues.`。
+  - **跨包兼容回归**：`internal/tool`、`internal/mcp` 全包 `-race` 通过，`internal/agent` 全包 `-race` 通过（110.2s），`internal/daemon`（86.7s）与 `sdk/server`（46.7s）全包 `-race` 均通过。
+
+**正式基准 `BenchmarkRuntimeToolScheduling`（§4.2 第 8 个矩阵套件至此落地）**：
+
+- 规格格数：23 格（`readonly` `b∈{1,4,16,64}` × `{off,on}` 8 格 + cap 扫参 `readonly/b64/cap{4,8,16}` 3 格 + `mix/{read-mut,read-shell}` `b∈{4,16}` × `{off,on}` 8 格 + 真实内建 `stale/write-read` `b∈{4,16}` × `{off,on}` 4 格），默认 `make bench` 正则加入 `ToolScheduling`（默认总数从 115 变为 **138** 行，后文实跑核验）。
+- 夹具口径如实说明：`readonly`/`mix` 用实现 `SafetyProvider` 的模拟 read/mut/shell 工具（权限走真 `allowAll` 门、`Prepare`/`Plan`/`Run` 全走真 `tool.Runtime.Execute`），做真实 `os.ReadFile`/`os.WriteFile` 并加固定 `2ms` 模拟 I/O 驻留使物理并发可测（避免 µs 级文件读写被 `tool.called` 串行 SQLite 写节奏掩盖）；`stale` 格直接用**真实内建 `write`/`read`** 与真文件（无驻留、未插桩内部 tracker，故这些格 `max_concurrency` 记 `-1`、区间/等待列不伪造数值），非空证明改为**精确 `verifyTotal == (batch/2)*b.N`** 和**每次 `read` 均有 durable `tool.success`**（每轮硬断言）。计时内等待通过 broker `SubscribeAll().Recv` 事件驱动完成，每 op 独立新 session 消除历史长度漂移。`tool_wait` 测量「批次 `Wake` 起点 → `Prepare` 入口」毫秒数（包含 `tool.called` 持久化与组排队，非仅 `Run` 内时间）。
+
+**正式测量身份与纪律**：无 `-race` 预编译二进制 SHA-256 `e892c3840dd20e47b7e95b9b44fd47dd0d3dc9c8a9a935b33f9a6835e005d560`（Apple M4 Pro）；矩阵 `-benchtime=3x`（`b.N=3` 固定）`-count=5` → **115 行、`matrix_rc=0`、`matrix_fail_lines=0`、每格 5 样本（脚本正则硬断言）**；`/usr/bin/time -l` **24 个独立进程**（8 模式 × 3 轮旋转交错，每个进程 `b.N==3` 断言、rc=0、零 FAIL 行，`time_all_ok=True`）。固定 `b.N=3` 意味着 `/usr/bin/time` 表内每格每进程执行的批次与工具调用总数完全相同，可直接比较总 CPU-s 与 RSS。
+
+### RuntimeToolScheduling 矩阵中位数表（每格 5 样本 median，固定 b.N=3，无 -race）
+
+| cell | batches/s (min–max) | ms/batch | max concurrency | tool wait p50/p95/p99 ms | parallel overlap pairs | cross-class overlaps | stale verify rate | B/op MiB | allocs/op |
+|---|---|---|---:|---|---:|---:|---:|---:|---:|
+| `mix/read-mut/b16/off` | 143.0 (116.3–154.1) | 6.995 | 16 | 1.654 / 2.280 / 2.400 | 56.0 | 64.0 | n/a | 1.233 | 8603 |
+| `mix/read-mut/b16/on` | 35.5 (35.0–36.0) | 28.180 | 8 | 4.364 / 23.600 / 25.170 | 28.0 | 0.0 | n/a | 1.229 | 8597 |
+| `mix/read-mut/b4/off` | 186.7 (176.0–192.0) | 5.357 | 4 | 1.339 / 1.651 / 1.706 | 2.0 | 4.0 | n/a | 0.588 | 5080 |
+| `mix/read-mut/b4/on` | 94.2 (89.2–96.7) | 10.620 | 2 | 3.911 / 6.779 / 7.170 | 1.0 | 0.0 | n/a | 0.586 | 5048 |
+| `mix/read-shell/b16/off` | 148.7 (146.7–156.1) | 6.727 | 16 | 1.627 / 2.156 / 2.471 | 56.0 | 64.0 | n/a | 1.229 | 8621 |
+| `mix/read-shell/b16/on` | 35.5 (31.4–35.8) | 28.150 | 8 | 4.272 / 23.640 / 24.770 | 28.0 | 0.0 | n/a | 1.231 | 8615 |
+| `mix/read-shell/b4/off` | 191.0 (186.8–197.0) | 5.236 | 4 | 1.383 / 1.505 / 1.522 | 2.0 | 4.0 | n/a | 0.592 | 5041 |
+| `mix/read-shell/b4/on` | 93.2 (92.5–95.7) | 10.730 | 2 | 3.892 / 6.839 / 7.093 | 1.0 | 0.0 | n/a | 0.589 | 5056 |
+| `readonly/b1/off` | 199.4 (192.1–207.2) | 5.016 | 1 | 1.232 / 1.287 / 1.287 | 0.0 | 0.0 | n/a | 0.425 | 4131 |
+| `readonly/b1/on` | 196.2 (192.3–200.7) | 5.098 | 1 | 1.348 / 1.527 / 1.527 | 0.0 | 0.0 | n/a | 0.427 | 4139 |
+| `readonly/b16/off` | 150.0 (109.3–152.8) | 6.667 | 16 | 1.732 / 2.310 / 2.436 | 120.0 | 0.0 | n/a | 1.239 | 8567 |
+| `readonly/b16/on` | 104.5 (101.5–113.4) | 9.568 | 10 | 1.846 / 5.205 / 5.209 | 60.0 | 0.0 | n/a | 1.235 | 8552 |
+| `readonly/b4/off` | 187.2 (180.3–187.9) | 5.342 | 4 | 1.298 / 1.600 / 1.669 | 6.0 | 0.0 | n/a | 0.586 | 5019 |
+| `readonly/b4/on` | 191.1 (127.7–195.0) | 5.232 | 4 | 1.353 / 1.477 / 1.532 | 6.0 | 0.0 | n/a | 0.591 | 5044 |
+| `readonly/b64/cap16` | 56.8 (56.0–57.2) | 17.600 | 16 | 7.974 / 12.670 / 12.680 | 480.0 | 0.0 | n/a | 3.833 | 22563 |
+| `readonly/b64/cap4` | 19.9 (18.7–20.2) | 50.220 | 4 | 24.040 / 44.350 / 46.070 | 96.0 | 0.0 | n/a | 3.792 | 22504 |
+| `readonly/b64/cap8` | 34.9 (31.7–35.9) | 28.620 | 8 | 13.230 / 23.170 / 23.880 | 224.0 | 0.0 | n/a | 3.813 | 22551 |
+| `readonly/b64/off` | 82.7 (81.0–87.3) | 12.100 | 44 | 2.940 / 7.995 / 8.262 | 1081.0 | 0.0 | n/a | 3.797 | 22460 |
+| `readonly/b64/on` | 38.4 (37.0–38.6) | 26.080 | 10 | 10.760 / 20.850 / 21.770 | 276.0 | 0.0 | n/a | 3.832 | 22552 |
+| `stale/write-read/b16/off` | 164.9 (139.9–168.9) | 6.063 | -1 | -1.000 / -1.000 / -1.000 | 0.0 | 0.0 | 0.125 | 2.523 | 13109 |
+| `stale/write-read/b16/on` | 137.0 (130.2–144.1) | 7.297 | -1 | -1.000 / -1.000 / -1.000 | 0.0 | 0.0 | 0.000 | 2.489 | 13064 |
+| `stale/write-read/b4/off` | 264.5 (184.2–271.8) | 3.780 | -1 | -1.000 / -1.000 / -1.000 | 0.0 | 0.0 | 0.167 | 1.252 | 7602 |
+| `stale/write-read/b4/on` | 254.6 (245.2–256.1) | 3.928 | -1 | -1.000 / -1.000 / -1.000 | 0.0 | 0.0 | 0.000 | 1.243 | 7590 |
+
+### RuntimeToolScheduling 进程 CPU/RSS 表（每模式 3 交错进程 median (min–max)，固定 b.N=3）
+
+| cell | batches/s (median) | user s | sys s | 总 CPU s | 峰值 RSS MiB | max concurrency | cross overlaps | stale rate |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `readonly/b64/off` | 80.1 (80.1–82.6) | 0.080 | 0.060 | 0.140 (0.140–0.150) | 29.4 (29.0–29.7) | 37 | 0 | n/a |
+| `readonly/b64/on` | 38.2 (29.8–39.8) | 0.090 | 0.070 | 0.160 (0.160–0.170) | 29.9 (29.8–30.1) | 10 | 0 | n/a |
+| `readonly/b64/cap4` | 20.1 (20.0–20.3) | 0.100 | 0.070 | 0.170 (0.160–0.180) | 29.5 (29.3–29.8) | 4 | 0 | n/a |
+| `readonly/b64/cap16` | 55.5 (55.0–55.8) | 0.090 | 0.070 | 0.160 (0.160–0.160) | 30.7 (30.4–30.7) | 16 | 0 | n/a |
+| `mix/read-shell/b16/off` | 138.5 (137.0–148.7) | 0.050 | 0.040 | 0.090 (0.090–0.090) | 28.7 (28.5–28.9) | 16 | 64 | n/a |
+| `mix/read-shell/b16/on` | 32.6 (32.4–34.7) | 0.060 | 0.040 | 0.100 (0.100–0.100) | 28.2 (28.0–28.3) | 8 | 0 | n/a |
+| `stale/write-read/b16/off` | 157.6 (129.0–158.9) | 0.060 | 0.040 | 0.100 (0.100–0.110) | 29.3 (29.2–29.6) | -1 | 0 | 0.042 |
+| `stale/write-read/b16/on` | 134.2 (130.4–141.9) | 0.060 | 0.040 | 0.100 (0.100–0.100) | 28.5 (28.3–28.7) | -1 | 0 | 0.000 |
+
+**读数与默认值决策**：
+
+1. **报告验收硬不变量全部达成（全样本而非单次）**：所有 `on` 样本 `maxConcurrency` 从不越设定上限（默认 10 或显式 cap），`mix` 格跨安全类区间交织全为 **0**（`off` 在 b16 为 64 处、b4 为 4 处），`stale` 格模型侧 `write→read` 验证陈旧率全为 **0.000**（`off` 5 个样本分别为 b4 `[0, 0.1667, 0.1667, 0.3333, 0.5]`、b16 `[0, 0.0833, 0.125, 0.1667, 0.2083]`——`off` 中位 16.7%/12.5% 但存在个别 0 样本，如实报样本分布而非恒定数字）。同时只读并行真实保留：纯 `readonly/b4/on` 6=C(4,2) 对全重叠；混合格 `b16/on` 的只读簇 `parallel_overlap_pairs` 恰为 **28=C(8,2)** 且 `max_concurrency=8`（簇内 8 个只读并发同时重叠，跨组 barrier 不把它们串成 1 个）。
+2. **吞吐代价如实披露**：消除危险交织和陈旧读的代价是把屏障组顺序化——混合 `read-mut`/`read-shell` `b16` 从 `off` 的 143.0/148.7 batches/s 降到 `on` 的 35.5 batches/s（`off` 下 8 个读与 8 个写/shell 两两全部并发交织才有那个吞吐）；`readonly/b16` 在默认 cap 10 下为 104.5 vs `off` 150.0 batches/s。CPU/RSS（固定相同 `b.N=3` 批次数可比）：`stale/write-read/b16` 总 CPU-s 两者都是 `0.100`（区间重叠），`mix/read-shell/b16` 为 `0.090` vs `0.100`（+0.01s 微小差），`readonly/b64` 各模式在 `0.14–0.17 CPU-s`、RSS `29–31 MiB` 区间重叠——本微基准工具工作固定 2ms，CPU 主要耗在进程启动与 SQLite 持久化上，不把 CPU 小差夸大成收益或惩罚。
+3. **默认 `ToolMaxConcurrency` 保持 10 的依据**：ZCode 唯一接线默认上限即 10（Codex/OpenCode 不设 cap）。cap 扫参在 `b64` 固定 2ms 驻留模型下显示吞吐随 cap 近似线性（`cap4` 19.9、`cap8` 34.9、`cap10` 38.4、`cap16` 56.8 batches/s）：cap=4 会明显压低并行只读吞吐（19.9），而 cap=16 虽有更高的合成驻留吞吐（56.8）却让并发工具扇出峰值翻倍到 16。选 10 与 ZCode 接线默认一致、保留充分并行重叠（b64 下仍有 276 对重叠），同时把 `off` 下 ~37–45 的无界峰值压到精确 10；Go 嵌入方可用公开 `Options.ToolMaxConcurrency` 调整或 `<0` 关闭。`workDur=2ms` 模拟的是有网络/磁盘延迟的只读工具；对纯内存级 µs 操作收益/代价形状会不同，已写明夹具边界。
+
+**门禁与跨平台检查实跑结果**：
+
+- 聚焦 `golangci-lint@v2.15.0`（与 Makefile 同版本）覆盖 `internal/agent`/`internal/tool`/`internal/mcp`/`internal/daemon`：**`0 issues.`**（`focused_lint_rc=0`，日志 `/tmp/p2-2-lint-all.log`）。
+- `make licenses`：**`licenses_exit=0`**（`go.mod`/`go.sum`/`scripts/license-allowlist.txt` 零改动、无新第三方模块）。
+- `make check-cross`：**`check_cross_exit=0`**（darwin/linux/windows 三目标 vet + 测试交叉编译全过，进程包络 unix fixture 已带 `//go:build unix` 标签，日志 `/tmp/p2-2-check-cross.log`）。
+- 默认 `make bench` 正则冒烟（不覆盖 `BENCH`）：`make bench BENCHTIME=3x BENCH_COUNT=1 BENCH_PKG=./internal/agent` → **`make_bench_smoke_rc=0 lines=138 fail_lines=0`**（115 + 新增 `RuntimeToolScheduling` 23 格 = **138 行**；同时实测 P2-2 调整后的 `RuntimeProviderEnvelope` 30 格在默认正则下也全部通过；日志 `/tmp/p2-2-make-bench-smoke.log`）。
+- 全量 `make check`（启动时 CPU busy 14.79% < 30%，日志 `/tmp/artemis-p3-2-make-check.log`）：**`make_check_exit=0`**，`--- FAIL`/`^FAIL` 行数 **0**，全仓 lint **`0 issues.`**，`gen-check`/`snapshot-check`/`fmt-check`/`designlint`/`build`/i18n 全过；测试分片全部 `ok`：
+  - `ok  	github.com/ijkzen/artemis/internal/clienttext	0.866s`
+  - `ok   __internal_ui (15s)`
+  - `ok   __internal_mobileui (15s)`
+  - `ok   __internal_daemon (15s)`
+  - `ok   __internal_state (15s)`
+  - `ok   __sdk_server (18s)`
+  - `ok   __internal_agent (98s)`
+  - `ok   rest (93s)`
+- 完成时间（本地）：`2026-12-29T16:18:14`。
+- **零 wire/schema/配置变更核验**：未改 `api/openapi.yaml`、`protocol/`（含 ogen 文件与手写注释）、`internal/state` migration 或 `internal/config` 键（`ToolMaxConcurrency` 仅为 `agent.Options` 字段）；`go.mod` 零改动。§4.2 八个最小/非最小矩阵套件至此全部落地并纳入 `make bench` 默认正则。

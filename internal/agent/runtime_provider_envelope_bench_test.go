@@ -80,7 +80,7 @@ func (p *envBenchProvider) Stream(ctx context.Context, req provider.Request) (pr
 			toolCallTurn = true
 			// Fixed prebuilt-style JSON (no per-call fmt allocation for command).
 			for i := 0; i < p.toolBatch; i++ {
-				tools = append(tools, provider.ToolCall{ID: fmt.Sprintf("b_%d_%d", callNum, i), Name: "shell", Input: `{"command":"sleep 0.15"}`})
+				tools = append(tools, provider.ToolCall{ID: fmt.Sprintf("b_%d_%d", callNum, i), Name: "shell", Input: `{"command":"sleep 0.03"}`})
 			}
 		}
 	}
@@ -176,7 +176,7 @@ func envelopeBenchCells() []envBenchCell {
 		// unthrottled at 12 sessions; process envelope 16 foreground shells.
 		{name: "contract/cap2-strict8", sessions: 8, executionsProv: 2, headless: true, workDur: 2 * time.Millisecond, modelCallsPerTurn: 1},
 		{name: "contract/observer-interactive12", sessions: 12, executionsProv: 2, headless: false, workDur: 40 * time.Millisecond, modelCallsPerTurn: 1},
-		{name: "contract/toolbatch-fg16-cap2", sessions: 1, executionsProv: 2, headless: true, toolBatch: 16, modelCallsPerTurn: 2},
+		{name: "contract/toolbatch-shell-barrier", sessions: 1, executionsProv: 2, headless: true, toolBatch: 16, modelCallsPerTurn: 2},
 	}
 	// Rate-limit overload cells (9): 32 concurrent strict sessions hammer a
 	// backend with physical capacity 4 that answers 429 above 4.
@@ -364,7 +364,7 @@ func runEnvelopeBenchmarkCell(b *testing.B, c envBenchCell) {
 							break
 						}
 					}
-					if int(fg) >= c.toolBatch {
+					if fg >= 1 {
 						env := rt.ResourceEnvelope()
 						if env.ActiveModelStreams == 0 {
 							fgAtZeroModel.Store(1)
@@ -503,8 +503,10 @@ func runEnvelopeBenchmarkCell(b *testing.B, c envBenchCell) {
 	}
 
 	if c.toolBatch > 0 {
-		if int(fgPeak.Load()) != c.toolBatch {
-			b.Fatalf("foreground process peak = %d, want %d", fgPeak.Load(), c.toolBatch)
+		// P2-2 serial shell barrier: within ONE session 16 shell calls execute
+		// serially -> peak foreground process count is exactly 1, never 16.
+		if fgPeak.Load() != 1 {
+			b.Fatalf("shell serial barrier foreground process peak = %d, want 1 (P2-2 serial shell)", fgPeak.Load())
 		}
 		if fgAtZeroModel.Load() != 1 {
 			b.Fatal("process envelope: never observed full foreground batch with 0 model streams in flight")

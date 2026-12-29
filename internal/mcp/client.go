@@ -194,6 +194,11 @@ type Tool struct {
 	// ReadOnly is the untrusted readOnlyHint. It classifies concurrency and
 	// never authorizes a call.
 	ReadOnly bool
+	// Idempotent and Destructive are untrusted idempotentHint/destructiveHint
+	// metadata for concurrency scheduling only (ZCode mcp/index.ts). They never
+	// authorize a call and do not affect DefinitionHash/approval pins.
+	Idempotent  bool
+	Destructive bool
 	// DefinitionHash pins the model name, description, and schema.
 	DefinitionHash string
 }
@@ -457,6 +462,8 @@ func (c *Conn) refreshTools(ctx context.Context) error {
 			description = "The " + tool.Name + " tool of the " + c.cfg.Name + " MCP server."
 		}
 		readOnly := tool.Annotations != nil && tool.Annotations.ReadOnlyHint
+		idempotent := tool.Annotations != nil && tool.Annotations.IdempotentHint
+		destructive := tool.Annotations != nil && tool.Annotations.DestructiveHint != nil && *tool.Annotations.DestructiveHint
 		tools = append(tools, Tool{
 			Name:           tool.Name,
 			ModelName:      modelName,
@@ -464,6 +471,8 @@ func (c *Conn) refreshTools(ctx context.Context) error {
 			InputSchema:    schema,
 			OutputSchema:   outputSchema,
 			ReadOnly:       readOnly,
+			Idempotent:     idempotent,
+			Destructive:    destructive,
 			DefinitionHash: DefinitionHash(modelName, description, schema),
 		})
 	}

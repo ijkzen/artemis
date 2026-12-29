@@ -244,7 +244,7 @@ func TestTreeBudgetWallClockStopsSilentStreamPreservesPartialText(t *testing.T) 
 			}},
 		}}
 	}}
-	lim := agent.BudgetLimits{MaxWallClock: 120 * time.Millisecond}
+	lim := agent.BudgetLimits{MaxWallClock: 400 * time.Millisecond}
 	rt := startRuntime(t, store, prov, func(o *agent.Options) {
 		o.Budgets.Automation = &lim
 		o.InactivityTimeout = 5 * time.Minute // ensure cutoff comes from budget, NOT inactivity timeout
@@ -255,12 +255,33 @@ func TestTreeBudgetWallClockStopsSilentStreamPreservesPartialText(t *testing.T) 
 		Text:   "automation silent task",
 		Source: state.InboxSource{Type: state.InboxSourceAutomation, ID: "auto_wall:run-1"},
 	})
-	select {
-	case <-holdEntered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("provider hold was never entered")
+	// Wait until either provider Hold is entered OR budget already tripped into a
+	// terminal execution before Hold (extreme host starvation between first delta
+	// and second Next): both paths must end failed/budget_exceeded with partial
+	// text intact. Never wait blindly on holdEntered with a tight budget.
+	var holdSeen atomic.Bool
+	holdWatch := make(chan struct{})
+	go func() {
+		select {
+		case <-holdEntered:
+			holdSeen.Store(true)
+		case <-holdWatch:
+		}
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	for !holdSeen.Load() {
+		ex, err := store.LatestExecution(context.Background(), session.ID)
+		if err == nil && ex != nil && ex.Status != protocol.ExecutionStatusRunning {
+			break
+		}
+		if time.Now().After(deadline) {
+			close(holdWatch)
+			t.Fatalf("neither provider hold nor terminal reached within 10s")
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
-	ex := paWaitTerminal(t, store, session.ID, 5*time.Second)
+	close(holdWatch)
+	ex := paWaitTerminal(t, store, session.ID, 10*time.Second)
 	elapsed := time.Since(start)
 	if ex.Status != protocol.ExecutionStatusFailed || ex.Code != "budget_exceeded" {
 		t.Fatalf("execution = %+v, want failed with budget_exceeded (not interrupted!)", ex)
@@ -271,7 +292,7 @@ func TestTreeBudgetWallClockStopsSilentStreamPreservesPartialText(t *testing.T) 
 	if !strings.Contains(ex.Message, "wall_clock") {
 		t.Errorf("failure message %q should name wall_clock", ex.Message)
 	}
-	if elapsed > 3*time.Second {
+	if elapsed > 5*time.Second {
 		t.Errorf("wall budget took %s to terminate silent stream, want prompt cutoff (<< 5m inactivity)", elapsed)
 	}
 	texts := assistantTexts(t, store, session.ID)

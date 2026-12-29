@@ -314,6 +314,16 @@ type stepTools struct {
 	cancel  context.CancelFunc
 	stopped bool // execution-goroutine only: stop() grace already applied once
 
+	// Tool scheduling (P2-2, ADR-0037). planner and safetyMemo are only touched
+	// by the execution actor goroutine in start(); schedMu guards group.pending
+	// between start() and worker releaseGroup(). Lazy-created on first start()
+	// when toolMaxConcurrency > 0 so tool-less turns allocate nothing extra.
+	toolMaxConcurrency int
+	schedCapOnly       bool
+	schedMu            sync.Mutex
+	planner            *toolGroupPlanner
+	safetyMemo         map[string]bool
+
 	// env is built lazily on the first call and shared read-only: Execute
 	// copies it per call. slots holds one heap slot per started call.
 	env   *tool.Env
@@ -324,18 +334,20 @@ type stepTools struct {
 func newStepTools(ctx context.Context, r *Runtime, sessionID, workspaceID string, execution *activeExecution) *stepTools {
 	child, cancel := context.WithCancel(ctx)
 	return &stepTools{
-		runtime:        r,
-		sessionID:      sessionID,
-		workspaceID:    workspaceID,
-		skills:         execution.skills,
-		profile:        execution.profile,
-		agentRules:     execution.agentRules,
-		model:          execution.model,
-		automationID:   execution.automationID,
-		automationTurn: execution.automationTurn,
-		disableAll:     execution.maxStepsFinal,
-		ctx:            child,
-		cancel:         cancel,
+		runtime:            r,
+		sessionID:          sessionID,
+		workspaceID:        workspaceID,
+		skills:             execution.skills,
+		profile:            execution.profile,
+		agentRules:         execution.agentRules,
+		model:              execution.model,
+		automationID:       execution.automationID,
+		automationTurn:     execution.automationTurn,
+		disableAll:         execution.maxStepsFinal,
+		toolMaxConcurrency: r.opts.ToolMaxConcurrency,
+		schedCapOnly:       r.opts.toolSchedCapOnly,
+		ctx:                child,
+		cancel:             cancel,
 	}
 }
 
@@ -407,9 +419,34 @@ func (t *stepTools) start(messageID string, calls []provider.ToolCall) error {
 
 		slot := newToolRunSlot(call, callID)
 		t.slots = append(t.slots, slot)
+
+		// Streaming-safe group planning (P2-2): group membership is decided
+		// deterministically in provider order and its pending count incremented
+		// BEFORE spawning the goroutine so the worker can never release early.
+		// toolMaxConcurrency < 0 leaves group nil (exact legacy immediate run).
+		var group *toolGroup
+		if t.toolMaxConcurrency > 0 {
+			if t.planner == nil {
+				t.planner = newToolGroupPlanner(t.toolMaxConcurrency, t.schedCapOnly)
+				t.safetyMemo = make(map[string]bool)
+			}
+			parallel, ok := t.safetyMemo[call.Name]
+			if !ok {
+				parallel = t.runtime.toolCallParallelSafe(call.Name, t.workspaceID)
+				t.safetyMemo[call.Name] = parallel
+			}
+			group = t.planner.assign(parallel, &t.schedMu)
+		}
+
 		env := t.env
 		t.wg.Add(1)
-		go func(call provider.ToolCall, slot *toolRunSlot) {
+		go func(call provider.ToolCall, slot *toolRunSlot, group *toolGroup) {
+			// Registered FIRST so LIFO runs it AFTER slot terminal commit and
+			// panic recovery: next group starts only after prior group's durable
+			// facts are settled (and never hangs when a tool panics).
+			if group != nil {
+				defer t.releaseGroup(group)
+			}
 			// Tool goroutines run outside execute's recover. Contain a panic
 			// here so the process survives, the call still gets at most one
 			// terminal fact, and the turn fails instead of leaving it open.
@@ -432,6 +469,15 @@ func (t *stepTools) start(messageID string, calls []provider.ToolCall) error {
 				slot.closeDone()
 				t.wg.Done()
 			}()
+			if group != nil {
+				// Wait for predecessor group completion before starting tool work
+				// (Prepare/permission/Run). On ctx cancellation unblock immediately:
+				// executeToolCall's pre-cancelled ctx branch settles standard aborted.
+				select {
+				case <-group.prevDone:
+				case <-t.ctx.Done():
+				}
+			}
 			out, term, callErr := t.runtime.executeToolCall(t.ctx, env, t.profile, t.sessionID, call, slot.callID, slot)
 			if slot.commitTerminal(t.ctx, t.runtime, t.sessionID, out, term, callErr) &&
 				errors.Is(callErr, tool.ErrControlInterrupt) {
@@ -439,7 +485,7 @@ func (t *stepTools) start(messageID string, calls []provider.ToolCall) error {
 				// the step: cancel sibling tools and the stream reader on t.ctx.
 				t.cancel()
 			}
-		}(call, slot)
+		}(call, slot, group)
 	}
 	return nil
 }

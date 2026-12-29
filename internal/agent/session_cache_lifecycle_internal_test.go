@@ -242,7 +242,9 @@ func TestCleanupSessionAndWorkspaceCaches(t *testing.T) {
 // Runtime cache maps at baseline (0), with no goroutine growth. Runs in make check
 // with N=1,000 (non-git) and N=150 (git snapshot repos).
 func TestSessionChurnReturnsCachesToBaseline(t *testing.T) {
-	t.Parallel()
+	// Intentionally NOT t.Parallel: process-wide runtime.NumGoroutine delta is
+	// asserted, so run sequentially while parallel tests are paused to avoid
+	// other tests' transient goroutines polluting the count. Cache assertions unchanged.
 
 	ctx := context.Background()
 	rt, store, mgr := cacheTestRuntime(t)
@@ -312,12 +314,11 @@ func goroutinesSettled() int {
 // inside make check (-race) for both non-git and git modes so benchmarks cannot
 // silently exercise a broken cache-leak path.
 func TestSessionChurnBenchmarkFixtureResiduesZero(t *testing.T) {
-	t.Parallel()
-
+	// Sequential (and sequential subtests) so NumGoroutine is process-clean;
+	// delta <= 2 and cache == 0 assertions are unchanged.
 	for _, mode := range []string{"non-git", "git"} {
 		mode := mode
 		t.Run(mode, func(t *testing.T) {
-			t.Parallel()
 			rt, store, mgr := cacheTestRuntime(t)
 			wsDir := t.TempDir()
 			if mode == "git" {

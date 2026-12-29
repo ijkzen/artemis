@@ -100,6 +100,12 @@ func NewListResourcesTool(workspaceID string, caller ResourceCaller) *ListResour
 // Name implements tool.Tool.
 func (*ListResourcesTool) Name() string { return permission.ActionMCPListResources }
 
+// ToolSafety implements tool.SafetyProvider: listing resources is read-only
+// (Codex list_mcp_resources supports_parallel_tool_calls = true, ADR-0037).
+func (*ListResourcesTool) ToolSafety() tool.SafetyInfo {
+	return tool.SafetyInfo{ReadOnly: true, ConcurrentSafe: true, ConcurrentSafeSet: true, SideEffectScope: tool.ScopeNetwork}
+}
+
 // Description implements tool.Tool.
 func (*ListResourcesTool) Description() string {
 	return "List documents, records, and other data exposed by MCP servers, plus resource " +
@@ -332,6 +338,12 @@ func NewReadResourceTool(workspaceID string, caller ResourceCaller) *ReadResourc
 
 // Name implements tool.Tool.
 func (*ReadResourceTool) Name() string { return permission.ActionMCPReadResource }
+
+// ToolSafety implements tool.SafetyProvider: reading a resource is read-only
+// (Codex read_mcp_resource supports_parallel_tool_calls = true, ADR-0037).
+func (*ReadResourceTool) ToolSafety() tool.SafetyInfo {
+	return tool.SafetyInfo{ReadOnly: true, ConcurrentSafe: true, ConcurrentSafeSet: true, SideEffectScope: tool.ScopeNetwork}
+}
 
 // Description implements tool.Tool.
 func (*ReadResourceTool) Description() string {

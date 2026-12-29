@@ -38,8 +38,13 @@ const (
 	// baselines from Phase 1 RuntimeCancellation (Codex's 100ms relies on Go-less
 	// JoinHandle future drop and is intentionally not claimed here).
 	DefaultToolCancelGrace = 250 * time.Millisecond
-	DefaultMaxRetries      = 10
-	DefaultModel           = "default"
+	// DefaultToolMaxConcurrency bounds concurrently executing tool calls inside
+	// one parallel scheduling group (ZCode scheduler.ts:48 DEFAULT_MAX_CONCURRENCY
+	// = 10, verified wired in turn-tools.ts). Non-parallel tools act as singleton
+	// serial barriers between groups (P2-2, ADR-0037).
+	DefaultToolMaxConcurrency = 10
+	DefaultMaxRetries         = 10
+	DefaultModel              = "default"
 	// DefaultMaxSubagentDepth is how many child levels are allowed: a root
 	// session (depth 0) may start a child, and that child may not start
 	// another.
@@ -171,6 +176,17 @@ type Options struct {
 	// are never set by production daemon or config files.
 	providerDisableAIMD     bool
 	providerDisableCooldown bool
+	// ToolMaxConcurrency caps parallel tool execution groups at this size while
+	// non-parallel tools (per tool.SafetyInfo metadata) act as singleton serial
+	// barriers between groups (P2-2, ADR-0037). Zero uses
+	// DefaultToolMaxConcurrency (10); a negative value DISABLES tool scheduling
+	// (exact legacy immediate goroutine-per-call fan-out, zero group channels).
+	// Go Options only — not an internal/config key. Parallel grouping never
+	// changes durable tool.called order or provider-order result return.
+	ToolMaxConcurrency int
+	// toolSchedCapOnly is an unexported benchmark ablation knob: apply group
+	// chunking/cap without serial barriers (all calls classified parallel).
+	toolSchedCapOnly bool
 	// MaxRetries bounds how many times one step retries a failed or stalled
 	// provider request. Zero uses DefaultMaxRetries (10); a negative value
 	// disables retries.
@@ -402,6 +418,9 @@ func (o Options) withDefaults() Options {
 	if o.Budgets.Headless == nil {
 		v := DefaultHeadlessBudget
 		o.Budgets.Headless = &v
+	}
+	if o.ToolMaxConcurrency == 0 {
+		o.ToolMaxConcurrency = DefaultToolMaxConcurrency
 	}
 	if o.MaxRetries == 0 {
 		o.MaxRetries = DefaultMaxRetries

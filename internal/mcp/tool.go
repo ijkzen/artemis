@@ -45,6 +45,22 @@ func (a *ToolAdapter) InputSchema() json.RawMessage {
 	return json.RawMessage(a.tool.InputSchema)
 }
 
+// ToolSafety implements tool.SafetyProvider for MCP concurrency scheduling
+// only (ADR-0037, ZCode mcp/index.ts:176-246): concurrentSafe = readOnlyHint ||
+// idempotentHint; destructive = destructiveHint === true (vetoes parallel in
+// SafetyInfo.ParallelSafe); sideEffectScope = network. Permission remains
+// AskByDefault on every MCP call regardless of these hints.
+func (a *ToolAdapter) ToolSafety() tool.SafetyInfo {
+	concurrentSafe := a.tool.ReadOnly || a.tool.Idempotent
+	return tool.SafetyInfo{
+		ReadOnly:          a.tool.ReadOnly,
+		Destructive:       a.tool.Destructive,
+		ConcurrentSafe:    concurrentSafe,
+		ConcurrentSafeSet: true,
+		SideEffectScope:   tool.ScopeNetwork,
+	}
+}
+
 // OutputSchema implements tool.OutputSchemaProvider. A server that declares
 // no output schema yields nil, so the runtime treats the tool as having no
 // structured output contract.
