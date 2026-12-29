@@ -177,7 +177,7 @@ ZCode 的参考路径不是简单重放原请求：先收齐/合成已接受工�
 
 ### P1-4：provider 限流配置未接线，常驻 Server 也缺统一资源包络
 
-**状态：死配置和资源边界由源码确定，严重度必须通过压测定级；不是建议立刻任意设一个小上限。**
+**状态：Phase 3 子项 1 已落地（ADR-0036，实测与门禁见 §9.1）**。`executionsProvider` 契约为**按 provider 的严格（委派：子代理/automation/headless）物理模型流尝试并发上限**（非会话槽位、不在工具/退避期占槽），交互根会话走 ZCode observer（首发直发计入 `inFlight`、重试共享冷却）；项目配置只能调低且 `limits.*` 一律要求 `>=1`（顺带修复项目用 `0`/负数放宽 limits 的 ADR-0002 漏洞）；jobs 前台进程纳入进程包络与 `RecentFinished` 生命周期、转后台重查 cap 并迁移计数；automation/headless/agent-tree 窗口树预算超限落 `execution.failed(code="budget_exceeded")`（非伪装成功/中断）。以下为修复前原始证据保留。
 
 当前边界分散且没有覆盖整条执行树：
 
@@ -362,7 +362,7 @@ invoke_agent（gen_ai.operation.name=invoke_agent，每个 execution 唯一 root
 | `RuntimeDeltaFanout` | delta 大小/速率；subscriber 1/8/64；合批窗口 | events/s、CPU、带宽、drop、末 token 延迟 | P2-6 |
 | `RuntimeSessionChurn` | 1k/10k 创建/删除；删除与 compaction 竞态 | 缓存 entry、heap/RSS、goroutine | P2-5 |
 
-**Phase 1 最小落地范围与上表关系**：第 5 节 Phase 1 只要求四个最小套件（`RuntimeContextBuild`、`RuntimeScheduling`、`RuntimeCancellation`、`RuntimeCrashMatrix`），本轮已全部落地；上表中的非最小套件对应各修复阶段实施（避免在只加观测阶段为未落地的策略预写空基准）：其中 `RuntimeStreamRecovery` 已随 Phase 2 P1-3 正式落地（3 场景 × off/on = 6 个子基准，见 §8.3 与 ADR-0033）；`RuntimeSessionChurn` 与 `RuntimeDeltaFanout` 也已分别随 Phase 2 P2-5、P2-6 落地（见 §8.4、§8.5）；至此 8 个矩阵套件仅剩 `RuntimeToolScheduling` 继续留待 P2-2 工具并发能力声明/并发上限阶段实施（不在 Phase 2 范围内）。落地参数有两处与上表示例值不同，均已在 ADR-0030 记录理由：
+**Phase 1 最小落地范围与上表关系**：第 5 节 Phase 1 只要求四个最小套件（`RuntimeContextBuild`、`RuntimeScheduling`、`RuntimeCancellation`、`RuntimeCrashMatrix`），本轮已全部落地；上表中的非最小套件对应各修复阶段实施（避免在只加观测阶段为未落地的策略预写空基准）：其中 `RuntimeStreamRecovery` 已随 Phase 2 P1-3 正式落地（3 场景 × off/on = 6 个子基准，见 §8.3 与 ADR-0033）；`RuntimeSessionChurn` 与 `RuntimeDeltaFanout` 也已分别随 Phase 2 P2-5、P2-6 落地（见 §8.4、§8.5）；至此 8 个矩阵套件仅剩 `RuntimeToolScheduling` 继续留待 P2-2 工具并发能力声明/并发上限阶段实施（不在 Phase 2 范围内）。此外 Phase 3 P1-4 资源包络补充套件 `BenchmarkRuntimeProviderEnvelope`（30 个子基准格，见 §9.1 与 ADR-0036）也已纳入 `make bench` 默认正则。落地参数有两处与上表示例值不同，均已在 ADR-0030 记录理由：
 
 1. `RuntimeScheduling` 的 store fault 落在 `inbox_items` SQL 查询延迟 `0/5/20ms` 而非 `0/50/200ms`：实测 8 个 session 一轮会触发约 45 条 `inbox_items` 查询，50/200ms 逐条延迟串行叠加到约 2.3s/9.2s 每轮（正式参数确定前的初步试跑 `b.N=1` 实测为 2.33s 和 9.17s/op），主要反映“查询次数 × 固定延迟”而非调度器竞争行为；0/5/20ms 保留毫秒级存储抖动对调度延迟的影响且基准可在合理时间收敛。SQL tap 的 `delayNS` 支持任意时长，后续压测仍可自行加大。
 2. `RuntimeContextBuild` 在单一 store 上用**零写入稳态路径**测量 `context-load`（1 次 `providerRequest`，即 `auto` 关闭时的加载）与 `auto-skip`（`compactAndRebuild` 跳过 + `providerRequest`，Phase 1 基线时实测 `context_loads/op` 为 1 与 2；Phase 2 P1-1 后为 1 与 1，见 §8.1），历史规模取 100/1k/10k 条消息，checkpoint 维度为 `none`/`after`（真实手动 checkpoint + 固定 20 条 checkpoint 后消息）。`auto-compact` 全量压缩步本身会写 checkpoint 导致状态跨轮漂移，其每次 step 3 次 `loadConversation`（对比 `auto` 关闭 1 次、skip 2 次）由专门的 `context_loads` 不变量测试精确断言，避免基准为追求稳态而测假路径。
@@ -399,9 +399,10 @@ invoke_agent（gen_ai.operation.name=invoke_agent，每个 execution 唯一 root
 
 ### Phase 3：用数据定资源治理与工具调度默认值
 
-- 先明确并文档化 `executionsProvider` 的槽位/attempt 语义，再上计数和可选 cap；根据 32/128 session、429、公平性和成本数据决定默认 envelope。
+- **已完成 P1-4（契约/上限/envelope 部分）**：先明确并文档化 `executionsProvider` 的槽位/attempt 语义（严格委派物理 attempt 槽、交互 observer 计入在飞），上计数与可选/有界 cap（硬顶不超过配置值、per-workspace 只降不升、AIMD 不越配置顶）、共享 429 `Retry-After` 冷却（配额耗尽不冻桶）；根据 32/128 session、429、公平性和成本数据决定默认 envelope（实测见 §9.1 与 ADR-0036）。`limits.inbox`/`jobs*`/`ptys*` 同步接入消费者并修复 `limits` 非正值放宽漏洞。
 - 引入工具安全元数据、并发 cap 和串行屏障；保留只读并行与现有 provider-order 结果语义。
-- 对 automation/headless/agent-tree 优先启用预算；交互式长任务的默认值由真实任务分布决定。
+- **已完成 automation/headless/agent-tree 预算（交互式默认无界保留）**：对 automation（默认 15M token / 30m 墙钟跑飞包络）与 headless（默认 15M token，墙钟/步数交外部 harness）及共享 agent-tree 窗口优先启用硬预算（step/token/cost/wall 四维均可配），超限独立 `execution.failed(code="budget_exceeded")` 不伪装普通成功/用户中断；交互式长任务 `InteractiveTree` 与 `harness.maxSteps` 默认仍无界（与此前 P1 用户拍板一致，真实任务分布未测前不设武断小上限），详见 §9.1 与 ADR-0036。
+- 用户本轮确认的 Phase 3 扩展项（超出原报告 §5 三条）：P2-1 调度器同步 SQLite 队头阻塞治理、P2-3 targeted Stop（`expectedExecutionId`），分别在后续子项独立验收记录。
 
 ## 6. 不应误报为缺陷的事项
 
@@ -954,4 +955,110 @@ Overhead 基准第一版在同一个 session 上连跑 2,000 轮且未设置 `Co
 | P2-5 会话内存缓存生命周期 | `0abfbfd` | `compactLocks` 引用计数锁池 `refs==0` 自洁；`Manager.repos` 租约+retire 保证单实例安全逐出；`snapshotDisabled` 随 session/workspace 删除清理并接入 daemon。`RuntimeSessionChurn` N=1k/10k/1k 实测残余条目全 0、goroutine 零增长 | ADR-0034 |
 | P2-6 delta 合批参数与治理 | 本笔提交（hash 见 `git log`） | 30ms trailing 窗口 + 4096B/128 阈值 + 工具边界/流尾强制 flush，单 `readStream` 生命周期 worker，`Window<0` 可关。delta 事件 -98.8%~-99.3%，慢订阅者 drop 1→0，30ms 窗口下中/高速进程 CPU -86.9% / -78.2%，64 订阅者分配 -94.4%，拼文 SHA-256 零误差 | ADR-0035 |
 
-**Phase 2 边界与未做项（如实声明）**：未改 P1-4（provider 限流配置与资源包络）与 P2-1（调度器同步 SQLite 队头阻塞，属 Phase 3 用数据定资源治理范围）、P2-2（工具并发能力声明与并发上限，故 §4.2 的 `RuntimeToolScheduling` 套件仍留待 P2-2 阶段，§4.2 的 8 个矩阵套件除留给 P2-2 的 `RuntimeToolScheduling` 外其余 7 个均已落地：`RuntimeContextBuild`、`RuntimeScheduling`、`RuntimeCancellation`、`RuntimeCrashMatrix`、`RuntimeStreamRecovery`、`RuntimeSessionChurn`、`RuntimeDeltaFanout` 均已实现并纳入 `make bench` 默认正则）；未做真实模型任务 A/B（Phase 2 微基准全部用固定 fake provider 测量 runtime 机制收益，任务通过率影响仍需真实模型 A/B 才能下结论，不拿微基准替代任务质量结论）。
+**Phase 2 边界与未做项（如实声明）**：未改 P1-4（provider 限流配置与资源包络）与 P2-1（调度器同步 SQLite 队头阻塞，属 Phase 3 用数据定资源治理范围）、P2-2（工具并发能力声明与并发上限，故 §4.2 的 `RuntimeToolScheduling` 套件仍留待 P2-2 阶段，§4.2 的 8 个矩阵套件除留给 P2-2 的 `RuntimeToolScheduling` 外其余 7 个均已落地：`RuntimeContextBuild`、`RuntimeScheduling`、`RuntimeCancellation`、`RuntimeCrashMatrix`、`RuntimeStreamRecovery`、`RuntimeSessionChurn`、`RuntimeDeltaFanout` 均已实现并纳入 `make bench` 默认正则）；未做真实模型任务 A/B（Phase 2 微基准全部用固定 fake provider 测量 runtime 机制收益，任务通过率影响仍需真实模型 A/B 才能下结论，不拿微基准替代任务质量结论）。**注**：上段 P1-4 未做项属 Phase 2 收尾时点的历史记录，现已在 Phase 3 子项 1 落地（见 §9.1 与 ADR-0036）。
+
+## 9. Phase 3 逐项实施与量化验收记录
+
+### 9.1 子项 1：P1-4 provider 准入契约/资源包络与 automation/headless/agent-tree 预算
+
+**设计文档与契约**：ADR-0036（`docs/adr/0036-provider-admission-budget-and-envelope.md`）、ADR-0002 正值 limits 修订、ADR-0030 白名单/基准增补、`GLOSSARY.md`（**Provider admission (executionsProvider)** 与 **Tree budget** 两词条）、`docs/spec/core-tools.md`、`docs/security/threat-model.md`（CFG-1/DOS-10）。
+
+**已定契约摘要**（详细推导与参考源码行号见 ADR-0036）：
+
+- **`limits.executionsProvider` 单位与作用对象**：按 `providerID` 分桶的**严格（委派）物理模型流尝试并发预算**，不是逻辑会话执行槽，绝不在工具执行或重试退避期间占槽（模型流在 `Finish`/错误/`Close` 首次发生时即释放 permit，退避零持槽）。**严格委派类** = 子代理会话（`Depth>0`，按父会话 ID 聚合成 `\0subagents:<parentID>` 公平队列，ZCode `sessionSubagents` 同款）、automation turn（按具体 run ID 轮转）、headless `artemisd run`（`agent.Options.Headless=true` 注入）。
+- **交互根会话 = observer**：OpenCode V2「有活即可运行、不做全局/工作区会话配额」保持不变——交互根 turn（及其会话外 sidecar）首发不排队不看冷却立即放行，但**计入桶 `inFlight`**、把 429 喂入共享 AIMD/冷却桶，且**重试等待取 `max(本地退避, 共享剩余冷却)`**（冷却抬升延迟时加 `min(rem/5, 5s)` 正向抖动并封顶 15m，ZCode `runner-retry.ts:92-111` 对齐）。`TestSchedulerRunsBeyondRetiredGlobalAndWorkspaceQuotas`（12 会话）与 `TestAdmissionHasNoGlobalOrWorkspaceExecutionCap`（10 会话）零改动通过。
+- **硬不变量与公平**：配置顶 `N` 永不越（`growthLimit=initial=N`，严格 `strictInFlight <= inFlight <= effectiveCap <= N` 即便同时有 observer 流也成立）；项目配置只能把 `limits.executionsProvider` 降到正整数 `M <= N`（per-workspace 子 cap 不越 `min(N,M)` 且某 workspace 子 cap 满不会队头阻塞其他 workspace）；严格队列按 `runID` FIFO + `runOrder` 轮转（对齐 JS Map 插入序的 ZCode `nextRunWithWaiters`），fast-path 仅 `waiters==0` 不插队；ctx 取消 O(1) 链表摘除，grant 与 cancel 竞态时立即以 `ended` 释放 permit 防漏槽；`admissionTicket` 自身 `sync.Once` 恰好一次结算，冷却 timer 每桶至多一个（`timerGen` 防陈旧回调）且仅在有 waiter 且冷却有效时挂载，空闲零 timer，`Shutdown` 停全部 timer 并唤醒全部排队者。
+- **429 冷却口径**：只有 `CodeRateLimited` 且 `RetryAfter > 0`（≤15m 上限）才延长桶 `cooldownUntil`；**配额耗尽（`CodeQuota` 即便 HTTP 429 带数小时 Retry-After）、认证/不可重试错误、用户取消一律 `ended` 不冻桶不减 cap**（规避 ZCode `mintTicket` 注释实锤的配额 429 冻结全桶事故）；无 Retry-After 的 429 只做 AIMD 降 cap 不杜撰冷却。
+- **树预算（硬执行非死管道）**：按 `rootSessionID` 共享同一存活窗口（引用计数 `refs`，`refs==0` 从 map 删项，空闲零残留），支持 `MaxSteps`/`MaxTokens`/`MaxCostUSD`/`MaxWallClock` 四维；每次物理流结算时按与 `message.completed` **同一个 `r.normalizeUsage`** 入账最后一次 Usage 快照一次（账本 token/cost 完全一致，多 Usage 事件不累加）。超限时**绝不取消 `execution.ctx`**、绝不掩盖用户取消，走 `runStep` 既有 `localFailure` 分支先 `closeOpenMessage` 保住 partial 正文（账本恰好一次）再落 `execution.failed(code="budget_exceeded")` + `pauseOnError`（与 `step_limit` 同路，`sdk.RunResult.Code`、`run --json` `code`/`detail`、automation run 失败状态自动透出，**零 OpenAPI/wire/migration 变更**）。默认包络：automation 15M token（ZCode `TOTAL_TOKENS_BUDGET`）+ 30m 墙钟（3× 10m shell 默认超时）；headless 15M token（墙钟/步数交外部 harness/`harness.maxSteps`）；交互树默认无界（与此前用户拍板 `harness.maxSteps` 默认 0 一致，真实任务分布未测不武断设小 cap）。
+- **统一 envelope 与 limits 全接线**：`Runtime.ResourceEnvelope()` 分开报告逻辑执行（root/subagent）、物理流（按 primary/compaction/title/generate 四类）与各 provider 桶 AIMD cap/在飞/排队/冷却/高水位与进程包络（`jobs.ProcessStats()` 前台/后台分开）；`Runtime.ActiveTreeBudgets()` 提供窗口快照。`limits.executionsProvider`（含项目级 `CachedOrResolveSettings` 缓存解析，不每次读盘解析）、`limits.inbox`、`limits.jobsSession/jobsGlobal`、`limits.ptysWorkspace/ptysGlobal` 全部接入消费者（仅填调用方未显式设置的零值字段，Go 显式正/负哨兵不覆盖）。`jobs` 前台进程计入独立计数、`finishLocked` 移到 `close(j.done)` 前使 `Block` 返回即计数已结清、finished 前台 job 纳入 `RecentFinished` 回收防 `byID`/`bySession` 无限滞留、`BackgroundAll` 重查后台 cap（满则 `ErrLimit` 前缀返回、未转前台原样不动）并原子迁移计数、`removeWhere` 立即释放计数且 `fgCounted/bgCounted` 标志保证恰好一次不重复减。
+- **顺带修复 ADR-0002 真实绕过漏洞**：原 `lowerSection` 只挡 `number > baseNumber`，项目可写 `inbox: -5`（下游禁用 inbox cap）或 `subagentFanOut: 0`（回落默认 4 把全局收紧的 2 放宽回 4）。现 `normalizeLimits` 要求全部 8 个活跃 `limits` 整数 `>=1`（项目 `<1` 报 `config_project_scope_violation` 丢弃、全局 `<1` 报 `config_invalid_type` 丢弃，保留继承正值），有 6 组项目反例 + 全局非法值回退正反测试。
+
+**非空不变量与变异反证（tests-prove-behaviour）**：
+
+- 全部新测试在 `-race` 下多轮通过（`TestProviderCapTwoEightStrictSessionsReportSeparately` 实测分报 `activeLogicalExecutions=8, activePhysicalAttempts=2, queuedStrict=6`；`TestProviderCapProjectWorkspaceLowerLimitRespected` 实测 wsA=2/wsB=4 双阈值；`TestSubagentStreamsGovernedByStrictPoolCap` 4 个子代理并发跑在 strict pool 下 ground-truth child 峰值=2；预算 4 维度超限全部 `failed/budget_exceeded`，`MaxSteps` 拒绝第 3 步时 durable `step.started=2, step.ended=2`，树共享测试实测同窗口 `ActiveTurns=2` 且子代理 150 token 消费使父会话在子代理完成后直接以 `budget_exceeded` 终止、父第 2 次模型调用为 0；`TestTreeBudgetNeverMasksUserInterrupt` 确认用户 Interrupt 仍为 `interrupted(user)`）。
+- **Overlay 非破坏性变异两次实测**：
+  1. 预算死管道变异（`BudgetLimits.isZero()` 改为恒 `true`）：预算三组维度测试全部如期变红（exit 1，`Status:succeeded ... want failed budget_exceeded`）——证明抓得住 ZCode 式 `maxTurns` 接线不执行的死管道。
+  2. 全局桶 cap 检查变异（`canAdmitBucketLocked` 去掉 `inFlight < b.cap` 保留 `wsStrict` 子 cap）：首次跑单工作区夹具**变异存活**（`exit 0`）——单工作区子 cap 恰好也是 2 冗余兜住了。随后新增多工作区区分测试 `TestProviderLimiterGlobalBucketCapBoundsSumOfWorkspaceSubCaps`（全局 cap=3、两个 workspace 子 cap 各为 4，第 4 个请求必须排队且用 `paWaitCond` 先等入队消除读取竞态）：干净代码 `-race` ×5 全绿，变异版本如期变红且失败现场明确为 `cap=3 ... strict=4 inFlight=4`（确因超全局硬顶而红）。
+
+**正式基准测量（`BenchmarkRuntimeProviderEnvelope`）设计与身份**：
+
+- 同一无 `-race` 预编译二进制，SHA-256 `407715267e386f7d41dc37d04c49305b7bf177af96a144a529cfd2b5eec1b37d`（包含最终生产代码与最终断言），Apple M4 Pro（darwin/arm64），测量时系统 CPU idle 约 78–83%。
+- 全矩阵 30 格 × 5 样本（`-benchtime=3x` 固定 `b.N=3` 跳过校准轮，`-test.benchmem`）：**150 行结果、`matrix_rc=0`、`--- FAIL`/`^FAIL` 行数 = 0**（runner 硬断言零 FAIL 行与精确行数——Go `go test -c` 子基准 `b.Fatal` 存在打印 `--- FAIL` 却退出码 0 且末尾 `PASS` 的实测行为，绝不只看退出码）。
+- 30 个 `/usr/bin/time -l` 独立进程（10 个代表模式 × 3 轮交错并逐轮旋转起始顺序，`-test.benchtime=3x -test.count=1` 固定 `b.N=3`，脚本断言每个进程 `b.N==3` 且零 FAIL 行、`time_all_ok=True`）。CPU µs/完成 turn 若直接拿总 CPU 除轮数会混入固定进程启动与 fixture 建库开销（288 轮时启动开销占大头），因此 CPU 对比看总 CPU-s 中位数与区间、不夸大边际 CPU/轮收益。
+- 规模矩阵夹具：子会话用真实 `store.CreateChildSession`（`Depth=1, ParentID` 非空）在计时器外预建；模型流在 `Finish` 前模拟 `2ms` 生成驻留（冒烟实测 `workDur=0` 瞬时流受 SQLite 写事务串行限制，provider 内真实重叠只有 1–2 条，根本压不到 cap 4）。`(sessions, fanout)` 取 9 组 `(1/0, 8/0, 8/4, 8/16, 32/0, 32/4, 32/16, 128/0, 128/4)`（`128/16` 单轮会产生 2,176 个真实 durable turn，破坏 `make bench` 默认 200ms 冒烟固定小 op 纪律故省略，如实声明）。`queue_wait` 的 `-1.000` 表示该格 0 条「排队后获准」样本（`off` 无 limiter 或全部走无等待 fast-path），各 ratelimit 格 `queue_aborted` 中位全 0，150 个样本全部零失败、轮次完成数精确等于预期。
+
+**契约与工具批次格（中位值）**：
+
+| cell | 关键契约断言（基准内硬断言通过） | 中位吞吐 / ms/turn | phys calls/turn | 排队 wait p50/p95/p99 ms | max strict / max total |
+|---|---|---|---|---|---|
+| `contract/cap2-strict8` | cap=2 不破，barrier 单测另证精确 2 压满与 6 排队 | 542.4 turns/s / 1.844 ms | 1.000 | 1.288 / 3.038 / 3.965 | 2 / 2 |
+| `contract/observer-interactive12` | `maxStrict=0`，`maxTotal=12 > 2`（12 交互流全重叠直发） | 230.9 turns/s / 4.330 ms | 1.000 | 无排队样本（observer） | 0 / 12 |
+| `contract/toolbatch-fg16-cap2` | 16 个前台 shell 并发跑时进程包络计满 16 且**模型流在飞为 0**（`fgPeak=16` 且 `fgAtZeroModel=1` 硬断言） | 5.3 turns/s / 189.4 ms（含 150ms sleep） | 2.000 | 无排队样本（需求 1<cap 2） | 1 / 1 |
+
+**429 压力消融与 cap 扫参表**（32 个严格会话，后端容量=4 超 4 拒 429，`RetryDelay` 本地退避统一 2ms，`MaxRetries=25`）：
+
+| cell | turns/s median (min–max) | phys calls/turn | 429 rate | queue wait p50/p95/p99 ms | max strict | 后端峰值中位 |
+|---|---:|---:|---:|---|---:|---:|
+| `ra5ms/off`（`ExecutionsProvider=-1`） | 752.0 (742.9–794.6) | 1.240 | 0.193 | -1 | 0（limiter 关） | 5（第 5 路开启即被拒） |
+| `ra5ms/cap2-full` | 718.5 (702.5–746.3) | 1.000 | 0.000 | 2.796 / 10.370 / 12.260 | 2 | 2 |
+| `ra5ms/cap4-caponly`（仅静态 cap） | 813.0 (797.6–836.4) | 1.000 | 0.000 | 1.092 / 2.537 / 2.715 | 4 | 4 |
+| `ra5ms/cap4-capcool`（cap+冷却，无 AIMD） | 793.5 (771.1–857.4) | 1.000 | 0.000 | 1.126 / 2.885 / 3.017 | 4 | 4 |
+| `ra5ms/cap4-full`（默认形态） | 814.4 (736.3–867.0) | 1.000 | 0.000 | 1.176 / 2.973 / 3.240 | 4 | 4 |
+| `ra5ms/cap8-full`（初始 cap 超后端容量） | 730.5 (700.6–751.8) | 1.073 | 0.068 | 5.087 / 7.461 / 7.567 | 6（AIMD 从 8 压低后高水位） | 5 |
+| `ra5ms/cap16-full`（初始 cap 远高于容量） | 711.6 (673.4–736.3) | 1.104 | 0.094 | 4.844 / 9.349 / 10.020 | 8（从 16 压低后高水位） | 5 |
+| `ra0ms/off`（429 无 Retry-After） | 799.5 (766.8–818.2) | 1.271 | 0.213 | -1 | 0 | 5 |
+| `ra0ms/cap4-full`（429 无 Retry-After） | 824.6 (760.7–879.7) | 1.000 | 0.000 | 1.125 / 2.707 / 2.996 | 4 | 4 |
+
+每 96 个完成轮多发出的无效 HTTP 请求数（`(calls/turn - 1) × 96` 中位换算）：`ra5ms/off` **+23 个**、`ra0ms/off` **+26 个**，而所有 `cap4` 模式为 **0**（`cap4` 的 `1.000` 在每个样本成立）。初始 cap 高于后端容量（8/16）即便有 AIMD 也会产生 6.8%/9.4% 的 429 和更多无效请求（初始探针先撞墙 AIMD 才来得及降）——这是**不提高默认 cap**的直接数据依据。
+
+**规模矩阵完整中位数表（每格 5 样本 median；`off` 下 limiter 关闭故 `max strict`/`max total` 为 0，另列真实后端并发峰值）**：
+
+| shape (sessions/fanout) | `off` turns/s median (min–max) | `cap4` turns/s median (min–max) | `off` 后端峰值中位 (min–max) | `cap4` 后端峰值 / max strict | `cap4` queue wait p50/p95/p99 ms | `B/op` MiB `off`/`cap4` |
+|---|---|---|---|---|---|---|
+| `s1-f0` | 268.0 (264.9–273.8) | 270.6 (267.3–273.6) | 1 (1–1) | 1 / 1 | 无排队样本 | 0.325 / 0.326 |
+| `s8-f0` | 677.9 (627.5–763.5) | 689.7 (624.5–751.8) | 7 (5–7) | 4 / 4 | 0.528 / 0.960 / 0.960 | 2.722 / 2.733 |
+| `s8-f4` | 827.9 (806.8–838.8) | 799.8 (788.3–815.9) | 13 (12–15) | 4 / 4 | 1.677 / 4.964 / 5.573 | 13.658 / 13.701 |
+| `s8-f16` | 799.8 (780.1–814.7) | 787.4 (782.7–816.8) | 15 (14–16) | 4 / 4 | 6.427 / 16.420 / 18.830 | 46.539 / 46.625 |
+| `s32-f0` | 851.5 (830.2–868.2) | 848.0 (769.6–898.9) | 11 (10–12) | 4 / 4 | 1.302 / 2.828 / 3.378 | 10.845 / 10.885 |
+| `s32-f4` | 786.4 (730.2–800.9) | 891.4 (843.0–899.1) | 15 (14–17) | 4 / 4 | 6.646 / 22.590 / 23.680 | 54.682 / 54.659 |
+| `s32-f16` | 864.1 (861.1–866.9) | 857.7 (855.1–873.1) | 17 (17–18) | 4 / 4 | 23.890 / 71.490 / 77.320 | 185.844 / 185.666 |
+| `s128-f0` | 897.8 (883.0–908.0) | 897.0 (863.0–937.0) | 15 (15–17) | 4 / 4 | 6.800 / 14.760 / 15.950 | 43.384 / 43.419 |
+| `s128-f4` | 853.0 (838.6–858.1) | 855.1 (845.7–859.4) | 18 (17–18) | 4 / 4 | 35.650 / 91.870 / 98.880 | 218.332 / 217.946 |
+
+**规模吞吐/CPU 结论（如实区分硬收益与噪声）**：`cap4` 把后端物理并发峰值从 `off` 的 15–18 条（32/128 会话）压到精确 **4**（全部 18 格 `max strict` 不越 4）；但在无 429 的非过载后端下，`off` 与 `cap4` 吞吐中位大多接近（如 `s32-f16` 864.1 vs 857.7、`s128-f0` 897.8 vs 897.0、`s128-f4` 853.0 vs 855.1 turns/s），个别中位差（如 `s32-f4` 786.4→891.4 或 `s8-f4` 827.9→799.8）的 5 样本区间相互重叠，属调度噪声，**不宣称限流提升非过载吞吐**。
+
+**进程 CPU/RSS 表（每模式 3 个交错独立进程 median (min–max)，固定 `b.N=3`，含进程启动与 fixture 固定成本）**：
+
+| cell | user s (median, min–max) | sys s (median, min–max) | 总 CPU s (median, min–max) | 峰值 RSS MiB (median, min–max) |
+|---|---|---|---|---|
+| `ratelimit/ra5ms/off` | 0.440 (0.440–0.470) | 0.150 (0.150–0.160) | 0.590 (0.590–0.630) | 52.1 (51.2–55.8) |
+| `ratelimit/ra5ms/cap2-full` | 0.420 (0.410–0.430) | 0.140 (0.140–0.140) | 0.560 (0.550–0.570) | 54.2 (51.3–55.0) |
+| `ratelimit/ra5ms/cap4-caponly` | 0.430 (0.420–0.440) | 0.150 (0.140–0.150) | 0.580 (0.560–0.590) | 55.1 (51.1–55.5) |
+| `ratelimit/ra5ms/cap4-capcool` | 0.440 (0.430–0.440) | 0.150 (0.150–0.150) | 0.590 (0.580–0.590) | 55.3 (54.6–55.4) |
+| `ratelimit/ra5ms/cap4-full` | 0.440 (0.410–0.450) | 0.150 (0.140–0.150) | 0.590 (0.550–0.600) | 51.5 (51.5–56.0) |
+| `ratelimit/ra5ms/cap8-full` | 0.430 (0.420–0.450) | 0.140 (0.140–0.150) | 0.570 (0.560–0.600) | 51.1 (51.0–51.8) |
+| `scale/s32-f4/off` | 2.040 (2.030–2.080) | 0.720 (0.710–0.720) | 2.750 (2.750–2.800) | 62.3 (61.0–68.2) |
+| `scale/s32-f4/cap4` | 2.050 (2.030–2.070) | 0.710 (0.700–0.720) | 2.760 (2.730–2.790) | 68.3 (62.1–68.4) |
+| `scale/s32-f16/off` | 6.990 (6.860–7.020) | 2.430 (2.410–2.440) | 9.420 (9.270–9.460) | 85.4 (84.9–91.5) |
+| `scale/s32-f16/cap4` | 6.920 (6.880–6.990) | 2.430 (2.420–2.430) | 9.350 (9.300–9.420) | 85.0 (84.9–89.5) |
+
+- CPU 对比看总 CPU-s 与区间：`ra5ms` 各格中位在 `0.56–0.59 CPU-s` 且区间重叠（如 `off` 0.59 (0.59–0.63) vs `cap4-full` 0.59 (0.55–0.60)）；`scale/s32-f4` 2.75 vs 2.76 CPU-s、`s32-f16` 9.42 vs 9.35 CPU-s、RSS 区间也基本重叠——**非过载夹具下限流器既不省 CPU 也不增 CPU/RSS（±1% 内噪声）**。
+
+**默认 envelope 决策（用数据回答）**：保持 `executionsProvider` 默认 **4**（既有 config 默认，与 ZCode floor 4 一致）并默认启用完整形态（硬顶 + AIMD + 共享 Retry-After 冷却，`Options.ExecutionsProvider < 0` 供 Go 调用方显式关闭）：① 在匹配后端容量的 4 档下，它把 429 率从 19.3%/21.3% 降到 **0.000**、每轮物理调用从 1.240/1.271 降到 **1.000**（少发 ~23–26 个无效 HTTP 请求/96 轮），排队 p99 仅 ~3.0ms；② 比盲目调高默认 cap（8/16 反而引发 6.8%/9.4% 429 且吞吐中位更差）或压到 2（吞吐中位降到 718.5、只利用一半后端容量）都更合理；③ 不拿区间重叠的吞吐中位差或 CPU 差冒充提速收益。预算默认包络在全部正常 turn 测试与全部 150 个基准样本中零误触发且窗口无残留，交互式默认保持无界待真实任务分布证据。
+
+**门禁与静态/跨平台检查实跑结果**（日志路径均为本机实跑日志）：
+
+- 全部新增 Go 测试合并 `-race`：跨 `config`/`telemetry`/`jobs`/`agent` 正显式 `-run` 全量跑通 `all_new_tests_race_rc=0`（`/tmp/p3-1-all-new-tests.log`）；`daemon` 新接线测试 `-race` ×2 与单跑均 `daemon_new_tests_race_rc=0`（`/tmp/p3-1-daemon-new-tests.log`）。聚焦 `golangci-lint@v2.15.0`（同 Makefile `GOLANGCI_LINT_VERSION`）对全部改动包跑 **`0 issues.`**（`/tmp/p3-1-focused-lint2.log`）。
+- `make licenses`：**`licenses_exit=0`**（零新增第三方模块，`go.mod`/`go.sum`/`scripts/license-allowlist.txt` 未改）。
+- `make check-cross`：**`check_cross_exit=0`**（darwin/linux/windows 三目标 vet + 测试交叉编译全过，日志 `/tmp/p3-1-check-cross.log`）。
+- 默认 `make bench` 正则实跑冒烟（不覆盖 `BENCH`，`make bench BENCHTIME=3x BENCH_COUNT=1 BENCH_PKG=./internal/agent`）：`make_bench_smoke_rc=0 lines=115 fail_lines=0`（85 + 新增 `ProviderEnvelope` 30 格 = **115 行基准**，默认正则精确覆盖，`/tmp/p3-1-make-bench-smoke.log`）。
+- 全量 `make check`（CPU busy 16.44% < 30% 时启动，日志 `/tmp/artemis-p3-1-make-check.log`）：**`make_check_exit=0`**，`--- FAIL`/`^FAIL` 行数 **0**，全仓 lint **`0 issues.`**，`gen-check`/`snapshot-check`/`fmt-check`/`designlint`/`build`/i18n 全过；测试分片输出全部 `ok`：
+  - `ok   __internal_ui (13s)`
+  - `ok   __internal_mobileui (13s)`
+  - `ok   __internal_daemon (111s)`
+  - `ok   __internal_state (111s)`
+  - `ok   __sdk_server (111s)`
+  - `ok   __internal_agent (142s)`
+  - `ok   rest (137s)`
+- 完成时间（本地）：`2026-12-29T15:04:53`。
+- **零 schema/wire 变更核验**：P1-4 未改 `api/openapi.yaml`、`protocol/oas_*.go`、任何 `protocol/` 文件或 `internal/state` migration（`budget_exceeded` 复用既有 `execution.failed.code` 字符串字段；`go.mod`/`go.sum` 零改动）。

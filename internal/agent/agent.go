@@ -142,6 +142,35 @@ type Options struct {
 	// provider deltas arrive since the last flush (ZCode 128). Zero or negative
 	// uses default 128.
 	DeltaBatchMaxEvents int
+	// ExecutionsProvider configures the per-provider physical model-attempt
+	// admission cap for STRICT (delegated: subagent, automation, headless) model
+	// streams (ADR-0036). Zero uses DefaultExecutionsProvider (4); a negative
+	// value DISABLES the admission limiter and shared cooldown gate entirely
+	// (exact inline providerStream path, zero limiter/timers). Interactive root
+	// turns run in observer mode: immediately admitted (preserving OpenCode V2
+	// no-session-quota semantics) while still counted in provider inFlight and
+	// participating in shared 429 Retry-After cooldown on retries.
+	// Slots are physical stream attempts and are never held during tool runs or
+	// retry backoff sleeps. Wired from config limits.executionsProvider by daemon.
+	ExecutionsProvider int
+	// ExecutionsProviderForWorkspace optionally resolves the effective strict
+	// per-workspace provider cap (project config may only lower global limits,
+	// ADR-0002). Nil uses ExecutionsProvider for every workspace. Called once
+	// per turn, never per delta. Must return a positive value (<=0 falls back to
+	// ExecutionsProvider).
+	ExecutionsProviderForWorkspace func(ctx context.Context, workspaceID string) int
+	// Headless marks a headless runtime (artemisd run): turns use strict provider
+	// admission and DefaultHeadlessBudget (unless Budgets.Headless overridden).
+	Headless bool
+	// Budgets configures hard step/token/cost/wall-clock budgets shared across
+	// one live agent-tree window. Automation and headless default to non-zero
+	// runaway envelopes (ADR-0036); InteractiveTree defaults to nil (unbounded).
+	Budgets BudgetOptions
+	// providerDisableAIMD and providerDisableCooldown are unexported
+	// test/benchmark ablation knobs for BenchmarkRuntimeProviderEnvelope; they
+	// are never set by production daemon or config files.
+	providerDisableAIMD     bool
+	providerDisableCooldown bool
 	// MaxRetries bounds how many times one step retries a failed or stalled
 	// provider request. Zero uses DefaultMaxRetries (10); a negative value
 	// disables retries.
@@ -363,6 +392,17 @@ func (o Options) withDefaults() Options {
 	if o.DeltaBatchMaxEvents <= 0 {
 		o.DeltaBatchMaxEvents = DefaultDeltaBatchMaxEvents
 	}
+	if o.ExecutionsProvider == 0 {
+		o.ExecutionsProvider = DefaultExecutionsProvider
+	}
+	if o.Budgets.Automation == nil {
+		v := DefaultAutomationBudget
+		o.Budgets.Automation = &v
+	}
+	if o.Budgets.Headless == nil {
+		v := DefaultHeadlessBudget
+		o.Budgets.Headless = &v
+	}
 	if o.MaxRetries == 0 {
 		o.MaxRetries = DefaultMaxRetries
 	} else if o.MaxRetries < 0 {
@@ -437,6 +477,14 @@ type Runtime struct {
 	// coexist and idle sessions leave zero map entries (P2-5, ADR-0034).
 	compactLockMu sync.Mutex
 	compactLocks  map[string]*compactLockEntry
+	// limiter is the per-provider model-attempt admission controller and shared
+	// 429 cooldown gate. Nil when Options.ExecutionsProvider < 0 (disabled).
+	limiter *providerLimiter
+	// budgets holds live tree budget windows by rootSessionID, guarded by
+	// budgetMu (lock order r.budgetMu -> treeBudget.mu). Entries are deleted as
+	// soon as refs reaches 0; map allocated lazily on first budgeted window.
+	budgetMu sync.Mutex
+	budgets  map[string]*treeBudget
 	// compactWaiters are in-memory completion notifications for durable manual
 	// compaction controls, keyed by control/compaction ID.
 	compactWaiters map[string][]chan struct{}
@@ -531,6 +579,15 @@ type activeExecution struct {
 	// the crashed turn's item was already consumed, runs one continuation turn
 	// without an inbox item. Only the execution goroutine touches it.
 	recovering bool
+	// sessionDepth is atomic because ResourceEnvelope reads it under r.mu while
+	// the execution goroutine sets it once on first turn resolution.
+	sessionDepth atomic.Int64
+	// parentID, rootSessionID, and treePosLoaded are touched only by the
+	// execution goroutine in runTurn. parentID/rootSessionID are immutable
+	// properties of the session row and cached on first turn lookup.
+	parentID      string
+	rootSessionID string
+	treePosLoaded bool
 }
 
 func (e *activeExecution) setReason(reason protocol.InterruptReason) {
@@ -547,7 +604,7 @@ func (e *activeExecution) interruptReason() protocol.InterruptReason {
 // New returns a runtime. Call Start before serving requests.
 func New(store *state.Store, opts Options) *Runtime {
 	opts = opts.withDefaults()
-	return &Runtime{
+	r := &Runtime{
 		store:               store,
 		opts:                opts,
 		log:                 opts.Logger,
@@ -564,6 +621,12 @@ func New(store *state.Store, opts Options) *Runtime {
 		streaming:           map[string]streamState{},
 		stopped:             make(chan struct{}),
 	}
+	if opts.ExecutionsProvider > 0 {
+		r.limiter = newProviderLimiter(opts.ExecutionsProvider, opts.Telemetry)
+		r.limiter.disableAIMD = opts.providerDisableAIMD
+		r.limiter.disableCooldown = opts.providerDisableCooldown
+	}
+	return r
 }
 
 // Start launches the scheduler. It does not perform restart recovery itself;
@@ -942,6 +1005,9 @@ func (r *Runtime) Shutdown(ctx context.Context) error {
 	if r.cancel != nil {
 		r.cancel()
 	}
+	// Release cooldown timers and fail queued strict waiters immediately so
+	// providerStream callers blocked on admission wake and join on r.wg.
+	r.limiter.close()
 	if first {
 		go func() {
 			r.wg.Wait()

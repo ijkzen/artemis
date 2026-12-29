@@ -638,6 +638,52 @@ func (r *Runtime) appendEvents(ctx context.Context, sessionID string, inputs ...
 // step, and a compaction that lands mid-turn applies to every later step.
 func (r *Runtime) runTurn(ctx context.Context, sessionID, workspaceID string, execution *activeExecution,
 	turn TurnRequest, firstContext *TurnContext) error {
+	r.ensureExecutionTreePos(ctx, sessionID, execution)
+	isAutomation := turn.SourceType == state.InboxSourceAutomation
+	meta := &turnAdmissionMeta{
+		wsID:    workspaceID,
+		wsLimit: r.opts.ExecutionsProvider,
+	}
+	if r.opts.ExecutionsProviderForWorkspace != nil {
+		if v := r.opts.ExecutionsProviderForWorkspace(ctx, workspaceID); v > 0 {
+			meta.wsLimit = v
+		}
+	}
+	switch {
+	case execution.sessionDepth.Load() > 0:
+		// Delegated subagent work (any depth > 0) is strict and fair-queued in
+		// its direct parent session's pool (ZCode sessionSubagents(parentId)).
+		meta.class = admissionStrict
+		parent := execution.parentID
+		if parent == "" {
+			parent = sessionID
+		}
+		meta.runID = subagentPoolRunPrefix + parent
+	case isAutomation:
+		// Scheduled automation runs queue strictly; round-robin key is the
+		// concrete automation run ID so runs fair-share with other runs/pools.
+		meta.class = admissionStrict
+		meta.runID = turn.SourceID
+		if meta.runID == "" {
+			meta.runID = "automation:" + sessionID
+		}
+	case r.opts.Headless:
+		// Headless (`artemisd run`) turns are non-interactive: strict admission.
+		meta.class = admissionStrict
+		meta.runID = "headless:" + sessionID
+	default:
+		// Interactive root main-agent turns: ZCode observer (never queued on
+		// first send, counted in inFlight, shared cooldown on retries).
+		meta.class = admissionObserver
+		meta.runID = observerRunID
+	}
+
+	budgetLimits := r.budgetLimitsForTurn(isAutomation)
+	meta.budget = r.attachTreeBudget(execution.rootSessionID, budgetLimits)
+	defer r.detachTreeBudget(execution.rootSessionID, meta.budget)
+	tb := meta.budget
+	ctx = withTurnAdmissionMeta(ctx, meta)
+
 	lengthContinuations := 0
 	emptyContinuations := 0
 	guard := newTurnHarnessGuard(r.opts.Harness)
@@ -676,6 +722,13 @@ func (r *Runtime) runTurn(ctx context.Context, sessionID, workspaceID string, ex
 		execution.automationTurn = turn.SourceType == state.InboxSourceAutomation
 		execution.automationID = automationIDFromSource(turn.SourceType, turn.SourceID)
 
+		// Hard budget step check runs BEFORE runStep persists step.started, so a
+		// step-budget trip never leaves an unclosed durable step.started behind.
+		if tb != nil {
+			if err := tb.preStep(ctx, time.Now()); err != nil {
+				return err
+			}
+		}
 		execution.maxStepsFinal = r.opts.Harness.MaxSteps > 0 && execution.step+1 >= int64(r.opts.Harness.MaxSteps)
 		step, err := r.runStep(ctx, sessionID, workspaceID, turn, execution)
 		// Normal and error returns clear the live stream before the step boundary.
@@ -694,6 +747,13 @@ func (r *Runtime) runTurn(ctx context.Context, sessionID, workspaceID string, ex
 		}
 		if err != nil {
 			return err
+		}
+		if tb != nil && ctx.Err() == nil {
+			// Usage from this step's physical streams (and concurrent tree
+			// branches) is already charged; fail explicitly if budget tripped.
+			if reason := tb.exceededReason(time.Now()); reason != "" {
+				return tb.newTurnFailure(reason)
+			}
 		}
 		guardReminder := guard.observeStep(execution, step.outcomes)
 		if execution.maxStepsFinal {
@@ -1154,7 +1214,7 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, tu
 		// safe recovery and fall through to normal failure with explicit note.
 		if kind == retry && code != provider.CodeRepetitionLoop && ctx.Err() == nil &&
 			attemptTools.len() > 0 && recoveryPolicy == recoveryPolicyRecoverable && canRetry {
-			delay := r.retryDelay(attempts+1, err)
+			delay := r.retryDelayWithAdmissionCooldown(modelRef(model).ProviderID, attempts+1, err)
 			attempts++
 			traceFromContext(ctx).addCommittedRecovery()
 			r.publishRetryScheduled(sessionID, workspaceID, attempts, r.opts.MaxRetries, delay, code)
@@ -1196,7 +1256,7 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, tu
 			// from transport retries (ZCode repetitionLoopMaxResends).
 			proposedRetry = proposedRetry && repetitionResends < maxRepetitionResends
 		}
-		delay := r.retryDelay(attempts+1, err)
+		delay := r.retryDelayWithAdmissionCooldown(modelRef(model).ProviderID, attempts+1, err)
 		decisionRetry := proposedRetry
 		hookApplies := canRetry && attemptTools.len() == 0 && len(calls) == 0 && kind != failureInterrupted &&
 			code != provider.CodeContextOverflow
@@ -1331,6 +1391,87 @@ func (r *Runtime) retryDelay(attempt int, err error) time.Duration {
 		}
 	}
 	return delay
+}
+
+// retryDelayWithAdmissionCooldown raises a retry's local delay to the shared
+// provider Retry-After cooldown when the bucket is cooling (ZCode
+// runner-retry.ts:92-111 retryDelayWithAdmissionCooldown: positive jitter of
+// min(wait/5, 5s) is added only when cooldown exceeds local backoff, capped at
+// 15 minutes). Limiter disabled (nil) keeps exact legacy retryDelay behavior.
+func (r *Runtime) retryDelayWithAdmissionCooldown(providerID string, attempt int, err error) time.Duration {
+	delay := r.retryDelay(attempt, err)
+	if r.limiter == nil {
+		return delay
+	}
+	rem := r.limiter.retryCooldownRemaining(providerID)
+	if rem <= delay {
+		return delay
+	}
+	spread := min(rem/5, 5*time.Second)
+	jittered := rem + time.Duration(jitter()*float64(spread))
+	return min(jittered, maxRetryAfterHonored)
+}
+
+// budgetLimitsForTurn selects configured BudgetLimits for a turn origin.
+func (r *Runtime) budgetLimitsForTurn(isAutomation bool) BudgetLimits {
+	switch {
+	case isAutomation && r.opts.Budgets.Automation != nil:
+		return *r.opts.Budgets.Automation
+	case r.opts.Headless && r.opts.Budgets.Headless != nil:
+		return *r.opts.Budgets.Headless
+	case !isAutomation && !r.opts.Headless && r.opts.Budgets.InteractiveTree != nil:
+		return *r.opts.Budgets.InteractiveTree
+	default:
+		return BudgetLimits{}
+	}
+}
+
+// ensureExecutionTreePos loads session Depth/ParentID/root ancestor once per
+// activeExecution on the execution actor goroutine (sessions never change
+// parent after creation, so caching is exact and does zero repeat SQL).
+func (r *Runtime) ensureExecutionTreePos(ctx context.Context, sessionID string, execution *activeExecution) {
+	if execution.treePosLoaded {
+		return
+	}
+	if r.store == nil || sessionID == "" {
+		execution.sessionDepth.Store(0)
+		execution.parentID = ""
+		execution.rootSessionID = sessionID
+		execution.treePosLoaded = true
+		return
+	}
+	s, err := r.store.GetSession(ctx, sessionID)
+	if err != nil || s == nil {
+		// Fallback for this turn without caching a failed lookup: treat as
+		// root session so interactive admission is not blocked by a read hiccup.
+		execution.sessionDepth.Store(0)
+		execution.parentID = ""
+		execution.rootSessionID = sessionID
+		return
+	}
+	execution.parentID = s.ParentID
+	depth := s.Depth
+	rootID := s.ID
+	if s.ParentID != "" {
+		cur := s.ParentID
+		visited := map[string]bool{sessionID: true}
+		for hops := 0; cur != "" && hops < 32 && !visited[cur]; hops++ {
+			visited[cur] = true
+			p, perr := r.store.GetSession(ctx, cur)
+			if perr != nil || p == nil {
+				rootID = cur
+				break
+			}
+			rootID = p.ID
+			cur = p.ParentID
+		}
+		if depth < 1 {
+			depth = 1
+		}
+	}
+	execution.sessionDepth.Store(depth)
+	execution.rootSessionID = rootID
+	execution.treePosLoaded = true
 }
 
 // publishRetryScheduled emits the live-only session.retry SSE status event.

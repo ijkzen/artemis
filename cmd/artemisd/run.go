@@ -211,7 +211,7 @@ func runHeadless(args []string) int {
 		DisableConfigWatch: true,
 		Listen:             "",
 		Logger:             logger,
-		Agent:              agent.Options{Telemetry: traceRec},
+		Agent:              agent.Options{Telemetry: traceRec, Headless: true},
 		Permissions: permission.Config{
 			Global: []permission.Rule{
 				{Action: permission.ActionAll, Resource: "*", Effect: permission.Allow, Layer: permission.LayerGlobal},

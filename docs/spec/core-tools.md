@@ -306,6 +306,22 @@ contract, keeping Artemis's `<subagent>` result envelope and #2/#3 event orderin
   removed, so every idle session with runnable work starts immediately and only same-session
   executions serialize. Legacy `limits.executionsGlobal` and `limits.executionsWorkspace` keys are
   ignored with a warning; `executionsProvider` and the other resource limits still apply.
+  Every active `limits.*` integer value must be **`>= 1`**: non-positive or non-integer
+  values are dropped with an error diagnostic (`config_project_scope_violation` for project
+  values `< 1`, because 0/negative disables or resets caps downstream rather than
+  tightening), so the inherited positive value survives (ADR-0002 amendment, ADR-0036).
+  `executionsProvider` (default 4) bounds **per-provider physical model-stream attempts**
+  for **strict** (subagent `depth > 0`, automation, headless) work — never logical session
+  executions, and never held during tool runs or retry backoff: strict waits queue fairly
+  (per-run FIFO, round-robin across run IDs) under an AIMD effective cap hard-bounded by
+  `min(global executionsProvider, per-workspace effective executionsProvider)` and shared
+  `Retry-After` cooldown (rate-limit only, never quota-exhaustion 429). Interactive root
+  user turns run in observer mode (immediately admitted, counted in provider `inFlight`,
+  shared cooldown on retries). Daemon also maps `limits.inbox`, `limits.jobsSession`/
+  `jobsGlobal` (background job slots; converted foreground jobs re-check caps and count on
+  handoff), and `limits.ptysWorkspace`/`ptysGlobal` when Go callers do not explicitly inject
+  those limits. Foreground shells count in the process envelope and obey `RecentFinished`
+  retention without consuming background slots. Details and defaults in ADR-0036.
 - **Foreground, background, and Job join**:
   - Foreground creates or joins the child's execution and blocks the tool call until the admitted
     inbox item reaches a consumed terminal boundary and the child actor has flushed its terminal

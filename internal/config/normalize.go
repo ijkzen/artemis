@@ -161,10 +161,29 @@ func normalizeExperimental(value any, out map[string]any, ctx *diagnosticContext
 	}
 }
 
+// activeLimitKeys are the positive-integer bounds in limits. Every one of them
+// treats 0 or negative values as "use default" or "disable cap" downstream
+// (e.g. InboxLimit <0 disables inbox cap, SubagentFanOut <=0 restores default 4),
+// so a non-positive project value would loosen rather than tighten a global
+// bound (ADR-0002). All limits.* integers must therefore be >= 1.
+var activeLimitKeys = map[string]bool{
+	"executionsProvider": true,
+	"jobsSession":        true,
+	"jobsGlobal":         true,
+	"ptysWorkspace":      true,
+	"ptysGlobal":         true,
+	"inbox":              true,
+	"subagentDepth":      true,
+	"subagentFanOut":     true,
+}
+
 // normalizeLimits drops legacy global/workspace execution quota keys with a
 // warning before project rules or decoding see them, so old global and project
 // documents still load without a scope or type error. Scheduling follows
 // OpenCode V2: executions serialize per session with no global/workspace cap.
+// Active limits must be positive integers (>= 1); non-positive or non-integer
+// values are dropped with an error diagnostic so the inherited positive value
+// survives instead of silently disabling or resetting the limit.
 func normalizeLimits(value any, path string, ctx *diagnosticContext) map[string]any {
 	object, ok := asMap(value)
 	if !ok {
@@ -178,6 +197,22 @@ func normalizeLimits(value any, path string, ctx *diagnosticContext) map[string]
 			ctx.add(SeverityWarning, CodeUnknownKey, joinPath(path, key),
 				"legacy execution limit is ignored; global and per-workspace execution quotas were removed")
 		default:
+			if activeLimitKeys[key] {
+				number, isInt := asInt64(object[key])
+				if !isInt {
+					ctx.add(SeverityError, CodeInvalidType, joinPath(path, key), "limit value must be an integer >= 1")
+					continue
+				}
+				if number < 1 {
+					if ctx.scope == ScopeProject {
+						ctx.add(SeverityError, CodeScopeViolation, joinPath(path, key),
+							"project limit must be a positive integer (>= 1); non-positive values can disable or reset limits and are not a tightening")
+					} else {
+						ctx.add(SeverityError, CodeInvalidType, joinPath(path, key), "limit value must be an integer >= 1")
+					}
+					continue
+				}
+			}
 			out[key] = object[key]
 		}
 	}

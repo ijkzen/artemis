@@ -196,12 +196,14 @@ type Manager struct {
 	onComplete func(Completion)
 	bgStore    BackgroundStore
 
-	mu             sync.Mutex
-	byID           map[string]*job
-	bySession      map[string][]*job
-	runningSession map[string]int
-	runningGlobal  int
-	closed         bool
+	mu               sync.Mutex
+	byID             map[string]*job
+	bySession        map[string][]*job
+	runningSession   map[string]int
+	runningGlobal    int
+	fgRunningSession map[string]int
+	fgRunningGlobal  int
+	closed           bool
 }
 
 // New returns a manager. Job logs live under Dir and join the tool-output
@@ -219,15 +221,16 @@ func New(opts Options) *Manager {
 		onComplete = func(Completion) {}
 	}
 	return &Manager{
-		limits:         opts.Limits.withDefaults(),
-		dir:            opts.Dir,
-		log:            opts.Logger,
-		onUpdate:       onUpdate,
-		onComplete:     onComplete,
-		bgStore:        opts.BackgroundStore,
-		byID:           map[string]*job{},
-		bySession:      map[string][]*job{},
-		runningSession: map[string]int{},
+		limits:           opts.Limits.withDefaults(),
+		dir:              opts.Dir,
+		log:              opts.Logger,
+		onUpdate:         onUpdate,
+		onComplete:       onComplete,
+		bgStore:          opts.BackgroundStore,
+		byID:             map[string]*job{},
+		bySession:        map[string][]*job{},
+		runningSession:   map[string]int{},
+		fgRunningSession: map[string]int{},
 	}
 }
 
@@ -355,7 +358,12 @@ func (m *Manager) start(req StartRequest, foreground bool) (*Snapshot, error) {
 	}
 	m.byID[id] = j
 	m.bySession[req.SessionID] = append(m.bySession[req.SessionID], j)
-	if !foreground {
+	if foreground {
+		j.fgCounted = true
+		m.fgRunningSession[req.SessionID]++
+		m.fgRunningGlobal++
+	} else {
+		j.bgCounted = true
 		m.runningSession[req.SessionID]++
 		m.runningGlobal++
 	}
@@ -522,9 +530,40 @@ func (m *Manager) lookup(sessionID, id string) *job {
 	return j
 }
 
+// ProcessStats reports the live process envelope (foreground and background
+// shell processes currently running) separately from background cap slots.
+type ProcessStats struct {
+	ForegroundGlobal int
+	BackgroundGlobal int
+	TotalGlobal      int
+	// ForegroundBySession is a copy of currently running foreground process
+	// counts per session (allocated per call on cold observation paths only).
+	ForegroundBySession map[string]int
+}
+
+// ProcessStats returns current running process counts across the server. It is
+// safe to call at any time and allocates only the small per-session copy map.
+func (m *Manager) ProcessStats() ProcessStats {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	fg := make(map[string]int, len(m.fgRunningSession))
+	for k, v := range m.fgRunningSession {
+		fg[k] = v
+	}
+	return ProcessStats{
+		ForegroundGlobal:    m.fgRunningGlobal,
+		BackgroundGlobal:    m.runningGlobal,
+		TotalGlobal:         m.fgRunningGlobal + m.runningGlobal,
+		ForegroundBySession: fg,
+	}
+}
+
 // forgetLocked removes one job from the manager's indexes. The caller holds
-// m.mu.
+// m.mu. Counter slots are released idempotently here so removeWhere on a still
+// running job never leaks process or background counts when its goroutine exits.
 func (m *Manager) forgetLocked(j *job) {
+	m.releaseCountsLocked(j)
+	j.forgotten = true
 	delete(m.byID, j.id)
 	sessions := m.bySession[j.session]
 	for i, candidate := range sessions {
@@ -540,20 +579,42 @@ func (m *Manager) forgetLocked(j *job) {
 	}
 }
 
-// finishLocked trims a session's finished jobs to the retention limit and
-// decrements the active counters for one finished job. The caller holds m.mu.
+// releaseCountsLocked releases whichever active counter slots j still holds.
+// The flags are guarded exclusively by m.mu. Caller holds m.mu.
+func (m *Manager) releaseCountsLocked(j *job) {
+	if j.fgCounted {
+		j.fgCounted = false
+		if m.fgRunningSession[j.session] > 0 {
+			m.fgRunningSession[j.session]--
+		}
+		if m.fgRunningSession[j.session] == 0 {
+			delete(m.fgRunningSession, j.session)
+		}
+		if m.fgRunningGlobal > 0 {
+			m.fgRunningGlobal--
+		}
+	}
+	if j.bgCounted {
+		j.bgCounted = false
+		if m.runningSession[j.session] > 0 {
+			m.runningSession[j.session]--
+		}
+		if m.runningSession[j.session] == 0 {
+			delete(m.runningSession, j.session)
+		}
+		if m.runningGlobal > 0 {
+			m.runningGlobal--
+		}
+	}
+}
+
+// finishLocked releases active counters once and trims a session's finished
+// jobs (foreground and background alike) to RecentFinished. The caller holds
+// m.mu.
 func (m *Manager) finishLocked(j *job) {
-	if j.foreground {
+	m.releaseCountsLocked(j)
+	if j.forgotten {
 		return
-	}
-	if m.runningSession[j.session] > 0 {
-		m.runningSession[j.session]--
-	}
-	if m.runningSession[j.session] == 0 {
-		delete(m.runningSession, j.session)
-	}
-	if m.runningGlobal > 0 {
-		m.runningGlobal--
 	}
 
 	sessions := m.bySession[j.session]
@@ -576,6 +637,11 @@ type job struct {
 	session    string
 	workspace  string
 	foreground bool
+
+	// fgCounted, bgCounted, and forgotten are guarded by Manager.mu only.
+	fgCounted bool
+	bgCounted bool
+	forgotten bool
 
 	mu              sync.Mutex
 	snap            Snapshot
@@ -764,11 +830,13 @@ func (j *job) wait(readEnd *os.File) {
 		}
 	}
 
-	close(j.done)
+	// Run finish accounting (counters + RecentFinished retention) before
+	// closing done so a caller unblocked by <-j.done observes settled counts.
 	j.manager.mu.Lock()
 	j.manager.finishLocked(j)
 	closing := j.manager.closed
 	j.manager.mu.Unlock()
+	close(j.done)
 	if closing || (j.foreground && !converted) {
 		// Shutdown (or an unconverted foreground run) must not deliver a
 		// background completion note. A converted job's persisted marker lets

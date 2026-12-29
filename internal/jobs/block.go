@@ -12,7 +12,9 @@ import (
 // StartForeground launches a foreground shell process under the manager's
 // process-group, log-file, and timeout lifecycle without persisting a
 // background notification marker or consuming background active-job slots.
-// It can later be converted to background through BackgroundAll.
+// Running foreground processes are tracked in the process envelope
+// (ProcessStats) and finished ones join RecentFinished retention. The job can
+// later be converted to background through BackgroundAll.
 func (m *Manager) StartForeground(req StartRequest) (*Snapshot, error) {
 	return m.start(req, true)
 }
@@ -58,9 +60,14 @@ func (m *Manager) Block(ctx context.Context, sessionID, jobID string) (snap *Sna
 // BackgroundAll converts every currently running foreground shell job that is
 // blocking on sessionID into a durable background job. Each conversion persists
 // its running notification marker BEFORE publishing the handoff, disables the
-// foreground timeout, and wakes Block waiters; already-background jobs and
+// foreground timeout, transfers its process slot from foreground to background
+// accounting, and wakes Block waiters; already-background jobs and
 // already-converted jobs are left untouched, so an empty session is an
-// idempotent no-op.
+// idempotent no-op. Unlike pre-envelope behavior, conversion enforces the
+// background per-session and global active caps: when background slots are full
+// it stops converting and returns ErrLimit with the successfully converted
+// prefix, leaving the unconverted foreground job running untouched.
+// Lock order is always m.mu then j.mu.
 func (m *Manager) BackgroundAll(sessionID string) ([]Snapshot, error) {
 	m.mu.Lock()
 	if m.closed {
@@ -72,10 +79,20 @@ func (m *Manager) BackgroundAll(sessionID string) ([]Snapshot, error) {
 
 	out := make([]Snapshot, 0)
 	for _, j := range candidates {
+		m.mu.Lock()
 		j.mu.Lock()
 		if !j.foreground || j.converted || j.snap.Status != StatusRunning {
 			j.mu.Unlock()
+			m.mu.Unlock()
 			continue
+		}
+		if m.runningSession[sessionID] >= m.limits.ActivePerSession || m.runningGlobal >= m.limits.ActiveGlobal {
+			runningSession := m.runningSession[sessionID]
+			runningGlobal := m.runningGlobal
+			j.mu.Unlock()
+			m.mu.Unlock()
+			return out, fmt.Errorf("%w: handoff would exceed background active limits (session %d/%d, global %d/%d)",
+				ErrLimit, runningSession, m.limits.ActivePerSession, runningGlobal, m.limits.ActiveGlobal)
 		}
 		notificationID := j.snap.NotificationID
 		if notificationID == "" {
@@ -97,6 +114,7 @@ func (m *Manager) BackgroundAll(sessionID string) ([]Snapshot, error) {
 			pcancel()
 			if err != nil {
 				j.mu.Unlock()
+				m.mu.Unlock()
 				return out, fmt.Errorf("jobs: persist handoff marker for %s: %w", j.id, err)
 			}
 		}
@@ -107,8 +125,15 @@ func (m *Manager) BackgroundAll(sessionID string) ([]Snapshot, error) {
 			j.timer.Stop()
 			j.timer = nil
 		}
+		// Transfer counters atomically under m.mu before Block wakes: the job
+		// leaves the foreground process count and enters the background slot count.
+		m.releaseCountsLocked(j)
+		j.bgCounted = true
+		m.runningSession[sessionID]++
+		m.runningGlobal++
 		snapshot := j.snap
 		j.mu.Unlock()
+		m.mu.Unlock()
 
 		close(j.backgrounded)
 		m.onUpdate(snapshot)
