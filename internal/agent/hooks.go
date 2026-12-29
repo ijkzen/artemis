@@ -653,113 +653,15 @@ func (r *Runtime) providerStream(ctx context.Context, sessionID, agentID string,
 		agentID = protocol.DefaultAgentID
 	}
 	ref := modelRef(request.Model)
-	providerID := ref.ProviderID
-	if providerID == "" {
-		providerID = "default"
-	}
-	kindStr := string(kind)
 	ctx = provider.WithHTTPHookScope(ctx, provider.HTTPHookScope{
 		SessionID:  sessionID,
 		Agent:      agentID,
 		ProviderID: ref.ProviderID,
 		ModelID:    ref.ID,
 		Variant:    ref.Variant,
-		Kind:       kindStr,
+		Kind:       string(kind),
 	})
-
-	var (
-		ticket  *admissionTicket
-		err     error
-		strict  bool
-		runID   string
-		wsID    = request.WorkspaceID
-		wsLimit = r.opts.ExecutionsProvider
-		budget  *treeBudget
-	)
-	if meta := turnAdmissionMetaFromContext(ctx); meta != nil {
-		strict = meta.class == admissionStrict
-		runID = meta.runID
-		if meta.wsID != "" {
-			wsID = meta.wsID
-		}
-		if meta.wsLimit > 0 {
-			wsLimit = meta.wsLimit
-		}
-		budget = meta.budget
-	} else {
-		// Out-of-turn stream (title after turn, GenerateSession, or manual
-		// compaction outside runTurn): classify by session depth once.
-		strict, runID = r.outOfTurnAdmissionClass(ctx, sessionID)
-		if wsID != "" && r.opts.ExecutionsProviderForWorkspace != nil {
-			if v := r.opts.ExecutionsProviderForWorkspace(ctx, wsID); v > 0 {
-				wsLimit = v
-			}
-		}
-	}
-
-	if r.limiter != nil {
-		if strict {
-			if wsLimit <= 0 {
-				wsLimit = r.opts.ExecutionsProvider
-			}
-			if runID == "" {
-				runID = "session:" + sessionID
-			}
-			ticket, err = r.limiter.acquireStrict(ctx, providerID, runID, wsID, kindStr, wsLimit)
-		} else {
-			ticket, err = r.limiter.acquireObserver(providerID, kindStr)
-		}
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
-			if errors.Is(err, errProviderAdmissionClosed) {
-				return nil, context.Canceled
-			}
-			return nil, err
-		}
-	}
-
-	stream, err := r.opts.Provider.Stream(ctx, request)
-	if err != nil {
-		if ticket != nil {
-			sig, ra := classifyAdmissionError(err, ctx.Err())
-			ticket.settle(sig, ra)
-		}
-		return nil, err
-	}
-	if stream == nil {
-		if ticket != nil {
-			ticket.settle(admitSettleEnded, 0)
-		}
-		return nil, &provider.Error{Code: provider.CodeUnavailable, Message: "provider returned a nil stream"}
-	}
-	if ticket == nil && budget == nil {
-		return stream, nil
-	}
-	return newGovernedStream(stream, ticket, context.WithoutCancel(ctx), wsID, request.Model, kindStr, budget), nil
-}
-
-// outOfTurnAdmissionClass classifies streams opened outside runTurn (title,
-// generate, manual compaction): root sessions use observer admission like
-// ZCode sidecars inheriting the main runtime's port; subagent sessions use the
-// parent's strict subagent pool.
-func (r *Runtime) outOfTurnAdmissionClass(ctx context.Context, sessionID string) (bool, string) {
-	if r.store == nil || sessionID == "" {
-		return false, observerRunID
-	}
-	s, err := r.store.GetSession(ctx, sessionID)
-	if err != nil || s == nil {
-		return false, observerRunID
-	}
-	if s.Depth > 0 || s.ParentID != "" {
-		runID := subagentPoolRunPrefix + s.ParentID
-		if s.ParentID == "" {
-			runID = subagentPoolRunPrefix + sessionID
-		}
-		return true, runID
-	}
-	return false, observerRunID
+	return r.opts.Provider.Stream(ctx, request)
 }
 
 // applyModelRequestHook runs session.model.request immediately before a model

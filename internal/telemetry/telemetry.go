@@ -668,34 +668,6 @@ func (r *Recorder) ObserveModelCallAttempts(role string, attempts int64) {
 	r.metrics.observeAttempts("artemis.model.call.attempts", attempts, role)
 }
 
-// ObserveProviderAdmissionWait records one strict provider admission queue
-// wait with outcome "granted" or "aborted" (labels normalized to allowlist).
-func (r *Recorder) ObserveProviderAdmissionWait(outcome string, d time.Duration) {
-	if r == nil {
-		return
-	}
-	r.metrics.observeDuration("artemis.provider.admission.queue_wait.duration", d, outcome)
-}
-
-// AddProviderAdmissionAttempt records one physical provider attempt settled
-// with a controller signal (kind: primary/compaction/title/generate; outcome:
-// succeeded/throttled/failed_transient/ended).
-func (r *Recorder) AddProviderAdmissionAttempt(kind, outcome string) {
-	if r == nil {
-		return
-	}
-	r.metrics.addCounter("artemis.provider.admission.attempts", 1, kind, outcome)
-}
-
-// AddBudgetExceeded records one hard tree budget trip for a dimension
-// (steps/tokens/cost_usd/wall_clock).
-func (r *Recorder) AddBudgetExceeded(dimension string) {
-	if r == nil {
-		return
-	}
-	r.metrics.addCounter("artemis.agent.budget.exceeded", 1, dimension)
-}
-
 // ObserveModelAttemptTimings records TTFT / first-event / first-text / max-idle
 // stream timings once per completed physical attempt.
 func (r *Recorder) ObserveModelAttemptTimings(role string, ttft, firstEvent, firstText, maxIdle time.Duration, hasTTFT, hasFirstEvent, hasFirstText bool) {

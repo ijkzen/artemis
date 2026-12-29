@@ -191,8 +191,9 @@ func TestShellManagedForegroundTimeoutReturnsCompletedResult(t *testing.T) {
 	completed := make(chan jobs.Completion, 4)
 	mgr := jobs.New(jobs.Options{
 		Dir: t.TempDir(),
-		OnComplete: func(c jobs.Completion) {
+		OnComplete: func(c jobs.Completion) bool {
 			completed <- c
+			return true
 		},
 	})
 	t.Cleanup(func() { _ = mgr.Shutdown(context.Background()) })

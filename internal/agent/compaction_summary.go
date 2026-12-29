@@ -393,7 +393,7 @@ func (r *Runtime) deliverSummary(ctx context.Context, base provider.Request, tar
 		kind, code, message := r.classify(ctx, err)
 		canRetry := attempts < r.opts.MaxRetries
 		proposedRetry := canRetry && kind == retry
-		delay := r.retryDelayWithAdmissionCooldown(modelRef(model).ProviderID, attempts+1, err)
+		delay := r.retryDelay(attempts+1, err)
 		decisionRetry := proposedRetry
 		hookApplies := canRetry && kind != failureInterrupted && kind != failureInactivity &&
 			isProviderError && code != provider.CodeContextOverflow

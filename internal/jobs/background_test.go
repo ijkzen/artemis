@@ -87,10 +87,11 @@ func TestBackgroundStorePersistsBeforeSpawnAndComplete(t *testing.T) {
 	manager := jobs.New(jobs.Options{
 		Dir:             filepath.Join(t.TempDir(), "logs"),
 		BackgroundStore: store,
-		OnComplete: func(c jobs.Completion) {
+		OnComplete: func(c jobs.Completion) bool {
 			store.mu.Lock()
 			store.order = append(store.order, "complete")
 			store.mu.Unlock()
+			return true
 		},
 	})
 
@@ -193,7 +194,7 @@ func TestBackgroundShutdownPersistsStatusWithoutComplete(t *testing.T) {
 	manager := jobs.New(jobs.Options{
 		Dir:             t.TempDir(),
 		BackgroundStore: store,
-		OnComplete:      func(c jobs.Completion) { completed <- c },
+		OnComplete:      func(c jobs.Completion) bool { completed <- c; return true },
 	})
 
 	snap, err := manager.Start(jobs.StartRequest{
@@ -230,7 +231,7 @@ func TestBackgroundJobTimeoutPersistsCompletedMarkerAndNotifiesOnce(t *testing.T
 	manager := jobs.New(jobs.Options{
 		Dir:             t.TempDir(),
 		BackgroundStore: store,
-		OnComplete:      func(c jobs.Completion) { completed <- c },
+		OnComplete:      func(c jobs.Completion) bool { completed <- c; return true },
 	})
 	t.Cleanup(func() { _ = manager.Shutdown(context.Background()) })
 

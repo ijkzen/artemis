@@ -48,12 +48,6 @@ func decodeSettings(tree map[string]any, definitions []Definition, ctx *diagnost
 	settings.Skills = stringSliceField(tree, "skills", ctx)
 
 	if limits, ok := asMap(tree["limits"]); ok {
-		settings.Limits.ExecutionsProvider = intField(limits, "executionsProvider", "limits", ctx)
-		settings.Limits.JobsSession = intField(limits, "jobsSession", "limits", ctx)
-		settings.Limits.JobsGlobal = intField(limits, "jobsGlobal", "limits", ctx)
-		settings.Limits.PTYsWorkspace = intField(limits, "ptysWorkspace", "limits", ctx)
-		settings.Limits.PTYsGlobal = intField(limits, "ptysGlobal", "limits", ctx)
-		settings.Limits.Inbox = intField(limits, "inbox", "limits", ctx)
 		settings.Limits.SubagentDepth = integerField(limits, "subagentDepth", 0, "limits", ctx)
 		settings.Limits.SubagentFanOut = intField(limits, "subagentFanOut", "limits", ctx)
 	}

@@ -48,8 +48,9 @@ func TestForegroundJobHandoffPersistsMarkerAtConversionAndNotifiesOnce(t *testin
 	manager := jobs.New(jobs.Options{
 		Dir:             filepath.Join(workDir, "logs"),
 		BackgroundStore: store,
-		OnComplete: func(c jobs.Completion) {
+		OnComplete: func(c jobs.Completion) bool {
 			completions <- c
+			return true
 		},
 	})
 	t.Cleanup(func() {
@@ -149,7 +150,7 @@ func TestForegroundJobWithoutHandoffDoesNotNotify(t *testing.T) {
 	manager := jobs.New(jobs.Options{
 		Dir:             t.TempDir(),
 		BackgroundStore: store,
-		OnComplete:      func(c jobs.Completion) { completions <- c },
+		OnComplete:      func(c jobs.Completion) bool { completions <- c; return true },
 	})
 	t.Cleanup(func() { _ = manager.Shutdown(context.Background()) })
 

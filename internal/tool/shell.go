@@ -499,11 +499,6 @@ func startBackground(ctx context.Context, env *Env, invocation shellInvocation) 
 	})
 	if err != nil {
 		switch {
-		case errors.Is(err, jobs.ErrLimit):
-			return nil, &Error{
-				Type:    "job_limit",
-				Message: "The session or server has reached its background job limit; wait for a job to finish or cancel one.",
-			}
 		case errors.Is(err, jobs.ErrClosed):
 			return nil, &Error{Type: "aborted", Message: "The server is shutting down."}
 		default:

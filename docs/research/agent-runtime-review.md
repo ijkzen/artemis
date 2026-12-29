@@ -177,7 +177,7 @@ ZCode 的参考路径不是简单重放原请求：先收齐/合成已接受工�
 
 ### P1-4：provider 限流配置未接线，常驻 Server 也缺统一资源包络
 
-**状态：Phase 3 子项 1 已落地（ADR-0036，实测与门禁见 §9.1）**。`executionsProvider` 契约为**按 provider 的严格（委派：子代理/automation/headless）物理模型流尝试并发上限**（非会话槽位、不在工具/退避期占槽），交互根会话走 ZCode observer（首发直发计入 `inFlight`、重试共享冷却）；项目配置只能调低且 `limits.*` 一律要求 `>=1`（顺带修复项目用 `0`/负数放宽 limits 的 ADR-0002 漏洞）；jobs 前台进程纳入进程包络与 `RecentFinished` 生命周期、转后台重查 cap 并迁移计数；automation/headless/agent-tree 窗口树预算超限落 `execution.failed(code="budget_exceeded")`（非伪装成功/中断）。以下为修复前原始证据保留。
+**状态：原 Phase 3 子项 1 实现（ADR-0036，`8f28d4f`）已被 ADR-0040 整体取代撤回（2026-12-29 用户复核拍板，详见 §9.6 与 ADR-0040）**。用户核查后指出 `executionsProvider=4` 并非自己拍板、后台 job 容量不该去限制前台 shell、预算表从未要求加；源码与记录核查证实：`4` 是 `cd00460` 遗留 23 天无消费者的死配置默认值，报告原文写的是“**可选** cap / **可选的** budget”，而 ADR-0036 做成了默认硬 cap（4）与默认硬预算（15M token / 30m），其中 15M 在 ZCode 本来只是软提醒常量（从不停止 turn），30m 是自拟 `3×10m`。现行行为（ADR-0040）：① provider 模型请求并发**不限**，`providerStream` 直连 `Provider.Stream`；② 无默认树预算、`budget_exceeded` 终态路径已删除，`harness.maxSteps`（默认 0 不限）保留；③ `limits` 只剩 `subagentDepth`（1）与 `subagentFanOut`（4）两个活键（`<1` 拒绝只作用于项目源以保护 ADR-0002，全局用户配置不受该 `<1` 限制），6 个非 OpenCode `limits` 键按 `config_unknown_key` 警告忽略；④ 后台 shell job 按 OpenCode V2 重写为**数量零上限**、`BackgroundAll` 无条件全量转后台、`RecentFinished` 只裁已消费且无待投递通知的历史（`pty` 8/16 与 `inbox` 100 回到固定内置默认）。以下保留修复前原始证据与 §9.1 当时点实测作历史记录，不代表当前行为。
 
 当前边界分散且没有覆盖整条执行树：
 
@@ -362,7 +362,7 @@ invoke_agent（gen_ai.operation.name=invoke_agent，每个 execution 唯一 root
 | `RuntimeDeltaFanout` | delta 大小/速率；subscriber 1/8/64；合批窗口 | events/s、CPU、带宽、drop、末 token 延迟 | P2-6 |
 | `RuntimeSessionChurn` | 1k/10k 创建/删除；删除与 compaction 竞态 | 缓存 entry、heap/RSS、goroutine | P2-5 |
 
-**Phase 1 最小落地范围与上表关系**：第 5 节 Phase 1 只要求四个最小套件（`RuntimeContextBuild`、`RuntimeScheduling`、`RuntimeCancellation`、`RuntimeCrashMatrix`），本轮已全部落地；上表中的非最小套件对应各修复阶段实施（避免在只加观测阶段为未落地的策略预写空基准）：其中 `RuntimeStreamRecovery` 已随 Phase 2 P1-3 正式落地（3 场景 × off/on = 6 个子基准，见 §8.3 与 ADR-0033）；`RuntimeSessionChurn` 与 `RuntimeDeltaFanout` 也已分别随 Phase 2 P2-5、P2-6 落地（见 §8.4、§8.5）；此外 Phase 3 P1-4 资源包络补充套件 `BenchmarkRuntimeProviderEnvelope`（30 个子基准格，见 §9.1 与 ADR-0036）也已纳入 `make bench` 默认正则；Phase 3 P2-2 的 `BenchmarkRuntimeToolScheduling`（23 个子基准格，见 §9.2 与 ADR-0037）也已落地——**至此 §4.2 的 8 个矩阵套件全部落地并纳入 `make bench` 默认正则**。此外 Phase 3 还落地了 `RuntimeSchedulingIsolation`（13 格，随 `RuntimeScheduling` 默认正则覆盖，P2-1）与 `RuntimeTargetedStop`（3 格，`Makefile` `BENCH` 默认正则加入 `TargetedStop`，P2-3），当前默认 `make bench` 单轮共 **154 行**。落地参数有两处与上表示例值不同，均已在 ADR-0030 记录理由：
+**Phase 1 最小落地范围与上表关系**：第 5 节 Phase 1 只要求四个最小套件（`RuntimeContextBuild`、`RuntimeScheduling`、`RuntimeCancellation`、`RuntimeCrashMatrix`），本轮已全部落地；上表中的非最小套件对应各修复阶段实施（避免在只加观测阶段为未落地的策略预写空基准）：其中 `RuntimeStreamRecovery` 已随 Phase 2 P1-3 正式落地（3 场景 × off/on = 6 个子基准，见 §8.3 与 ADR-0033）；`RuntimeSessionChurn` 与 `RuntimeDeltaFanout` 也已分别随 Phase 2 P2-5、P2-6 落地（见 §8.4、§8.5）；Phase 3 P2-2 的 `BenchmarkRuntimeToolScheduling`（23 个子基准格，见 §9.2 与 ADR-0037）也已落地——**§4.2 的 8 个矩阵套件全部落地并纳入 `make bench` 默认正则**（ADR-0036 曾额外补 30 格 `BenchmarkRuntimeProviderEnvelope` 使默认行数到 115/154，该补充套件已随 ADR-0040 随限流器一并移除，不属于上述 8 矩阵套件）。此外 Phase 3 落地了 `RuntimeSchedulingIsolation`（13 格，随 `RuntimeScheduling` 默认正则覆盖，P2-1）与 `RuntimeTargetedStop`（3 格，P2-3），**当前默认 `make bench` 单轮共 124 行**（ADR-0040 移除 `ProviderEnvelope` 后实测，`154 − 30 = 124`）。落地参数有两处与上表示例值不同，均已在 ADR-0030 记录理由：
 
 1. `RuntimeScheduling` 的 store fault 落在 `inbox_items` SQL 查询延迟 `0/5/20ms` 而非 `0/50/200ms`：实测 8 个 session 一轮会触发约 45 条 `inbox_items` 查询，50/200ms 逐条延迟串行叠加到约 2.3s/9.2s 每轮（正式参数确定前的初步试跑 `b.N=1` 实测为 2.33s 和 9.17s/op），主要反映“查询次数 × 固定延迟”而非调度器竞争行为；0/5/20ms 保留毫秒级存储抖动对调度延迟的影响且基准可在合理时间收敛。SQL tap 的 `delayNS` 支持任意时长，后续压测仍可自行加大。
 2. `RuntimeContextBuild` 在单一 store 上用**零写入稳态路径**测量 `context-load`（1 次 `providerRequest`，即 `auto` 关闭时的加载）与 `auto-skip`（`compactAndRebuild` 跳过 + `providerRequest`，Phase 1 基线时实测 `context_loads/op` 为 1 与 2；Phase 2 P1-1 后为 1 与 1，见 §8.1），历史规模取 100/1k/10k 条消息，checkpoint 维度为 `none`/`after`（真实手动 checkpoint + 固定 20 条 checkpoint 后消息）。`auto-compact` 全量压缩步本身会写 checkpoint 导致状态跨轮漂移，其每次 step 3 次 `loadConversation`（对比 `auto` 关闭 1 次、skip 2 次）由专门的 `context_loads` 不变量测试精确断言，避免基准为追求稳态而测假路径。
@@ -399,11 +399,11 @@ invoke_agent（gen_ai.operation.name=invoke_agent，每个 execution 唯一 root
 
 ### Phase 3：用数据定资源治理与工具调度默认值
 
-- **已完成 P1-4（契约/上限/envelope 部分）**：先明确并文档化 `executionsProvider` 的槽位/attempt 语义（严格委派物理 attempt 槽、交互 observer 计入在飞），上计数与可选/有界 cap（硬顶不超过配置值、per-workspace 只降不升、AIMD 不越配置顶）、共享 429 `Retry-After` 冷却（配额耗尽不冻桶）；根据 32/128 session、429、公平性和成本数据决定默认 envelope（实测见 §9.1 与 ADR-0036）。`limits.inbox`/`jobs*`/`ptys*` 同步接入消费者并修复 `limits` 非正值放宽漏洞。
+- **P1-4（原 ADR-0036 硬限流/envelope 接线已被 ADR-0040 取代撤回）**：按用户复核拍板，模型请求并发恢复不限（`providerStream` 只挂 `HTTPHookScope` 后直连 `Provider.Stream`，无 provider 准入排队/AIMD/共享冷却包装）；`limits` 配置段只保留 `subagentDepth`（1）与 `subagentFanOut`（4）并保留项目源 `<1` 收紧校验（仅这两项），其余 6 个非 OpenCode limits 键删除并按 `config_unknown_key` 警告忽略；`inbox`（100）与 `ptys*`（8/16）回到固定内置默认。jobs 部分按 OpenCode V2 `Job`/`Shell` 重写为后台 job 数量零上限、前台转后台无 cap 拦截、保留裁剪只针对已消费且无待投递通知的历史（详见 §9.6 与 ADR-0040）。
 - **已完成 P2-2（工具安全元数据、并发 cap 与串行屏障）**：保留只读并行（纯 `readonly/b4` 全对重叠且吞吐与 `off` 持平；混合格只读簇 28=C(8,2) 全重叠）与 provider-order 结果语义、`tool.called` 顺序；真实内建 `write→read` 陈旧验证率从 `off` 中位 12.5%/16.7%（样本 0%–20.8% / 0%–50%）降到 `on` 全样本 **0.000**，跨安全类区间交织 `on` 全为 **0**，`maxConcurrency` 从不越上限；吞吐上屏障顺序化与只读超 cap 的代价如实报告（见 §9.2 与 ADR-0037）。
-- **已完成 automation/headless/agent-tree 预算（交互式默认无界保留）**：对 automation（默认 15M token / 30m 墙钟跑飞包络）与 headless（默认 15M token，墙钟/步数交外部 harness）及共享 agent-tree 窗口优先启用硬预算（step/token/cost/wall 四维均可配），超限独立 `execution.failed(code="budget_exceeded")` 不伪装普通成功/用户中断；交互式长任务 `InteractiveTree` 与 `harness.maxSteps` 默认仍无界（与此前 P1 用户拍板一致，真实任务分布未测前不设武断小上限），详见 §9.1 与 ADR-0036。
+- **automation/headless/agent-tree 预算（曾随子项 1 以 ADR-0036 落地，现已按用户明确决定全部移除，ADR-0040）**：用户明确指示“不要加预算表”。核查确认该默认硬预算超出报告“可选 budget”与用户此前在 harness 轮拍板的“token 阈值软告警不秒杀”原则，且 15M 在 ZCode 是软提醒常量。现已删除全部树预算代码、`Options.Budgets`、`Options.Headless`、`budget_exceeded` 终态与遥测指标、对应测试和 `ProviderEnvelope` 基准；`harness.maxSteps`（默认 0 不限）保持不变。三家参考（OpenCode 无预算；Codex `RolloutBudget` 默认关且需显式 `limit_tokens`；ZCode goal/workflow token 预算可选默认不限）也均无默认开启硬 token 预算。
 - **已完成 P2-1（用户本轮确认的 Phase 3 扩展项：调度器同步 SQLite 队头阻塞治理）**：`Runtime.loop` 自身零 SQL，改由有界按需异步探针跑单 SQL 资格读取 + `gen` 代际与 loop 侧锁复查；`Interrupt` 目标先内存取消再查后代树且 HTTP 合并去重 descendant 查询，`Shutdown` 等待 loop 与全部探针退出；明确 cancel-dispatch / ack / terminal 三段契约（详见 §9.3 与 ADR-0038）。
-- **已完成 P2-3（用户本轮确认的 Phase 3 扩展项：targeted Stop `expectedExecutionId`）**：OpenAPI 可选 JSON body + `make gen`、SDK 变参 `WithExpectedExecutionID`、`Runtime.InterruptExpected` 原子匹配与零 SQL noop、后代树 cutoff 归属保护、Phase 0 陈旧夹具翻转且 legacy 兼容测试原样保留（详见 §9.4 与 ADR-0039）。至此用户拍板的 Phase 3 全部四项子任务（报告三项含预算扩展 + P2-1 + P2-3）均已各自独立落地验收；用户明确排除的 P2-4 未做（见 §9.5）。
+- **已完成 P2-3（用户本轮确认的 Phase 3 扩展项：targeted Stop `expectedExecutionId`）**：OpenAPI 可选 JSON body + `make gen`、SDK 变参 `WithExpectedExecutionID`、`Runtime.InterruptExpected` 原子匹配与零 SQL noop、后代树 cutoff 归属保护、Phase 0 陈旧夹具翻转且 legacy 兼容测试原样保留（详见 §9.4 与 ADR-0039）。至此本轮确认的四项子任务（报告三项 + P2-1 + P2-3）均已各自独立提交本地 `main`；随后用户复核子项 1 时拍板撤掉其中的树预算、provider 限流与 6 个 `limits` 键并按 OpenCode V2 重写 jobs 生命周期（ADR-0040 追加一笔修正提交，见 §9.5/§9.6）。用户明确排除的 P2-4 未做。
 
 ## 6. 不应误报为缺陷的事项
 
@@ -956,11 +956,13 @@ Overhead 基准第一版在同一个 session 上连跑 2,000 轮且未设置 `Co
 | P2-5 会话内存缓存生命周期 | `0abfbfd` | `compactLocks` 引用计数锁池 `refs==0` 自洁；`Manager.repos` 租约+retire 保证单实例安全逐出；`snapshotDisabled` 随 session/workspace 删除清理并接入 daemon。`RuntimeSessionChurn` N=1k/10k/1k 实测残余条目全 0、goroutine 零增长 | ADR-0034 |
 | P2-6 delta 合批参数与治理 | 本笔提交（hash 见 `git log`） | 30ms trailing 窗口 + 4096B/128 阈值 + 工具边界/流尾强制 flush，单 `readStream` 生命周期 worker，`Window<0` 可关。delta 事件 -98.8%~-99.3%，慢订阅者 drop 1→0，30ms 窗口下中/高速进程 CPU -86.9% / -78.2%，64 订阅者分配 -94.4%，拼文 SHA-256 零误差 | ADR-0035 |
 
-**Phase 2 边界与未做项（如实声明）**：未改 P1-4（provider 限流配置与资源包络）与 P2-1（调度器同步 SQLite 队头阻塞，属 Phase 3 用数据定资源治理范围）、P2-2（工具并发能力声明与并发上限，故 §4.2 的 `RuntimeToolScheduling` 套件仍留待 P2-2 阶段，§4.2 的 8 个矩阵套件除留给 P2-2 的 `RuntimeToolScheduling` 外其余 7 个均已落地：`RuntimeContextBuild`、`RuntimeScheduling`、`RuntimeCancellation`、`RuntimeCrashMatrix`、`RuntimeStreamRecovery`、`RuntimeSessionChurn`、`RuntimeDeltaFanout` 均已实现并纳入 `make bench` 默认正则）；未做真实模型任务 A/B（Phase 2 微基准全部用固定 fake provider 测量 runtime 机制收益，任务通过率影响仍需真实模型 A/B 才能下结论，不拿微基准替代任务质量结论）。**注**：上段 P1-4 未做项属 Phase 2 收尾时点的历史记录，现已在 Phase 3 子项 1 落地（见 §9.1 与 ADR-0036）。
+**Phase 2 边界与未做项（如实声明）**：未改 P1-4（provider 限流配置与资源包络）与 P2-1（调度器同步 SQLite 队头阻塞，属 Phase 3 用数据定资源治理范围）、P2-2（工具并发能力声明与并发上限，故 §4.2 的 `RuntimeToolScheduling` 套件仍留待 P2-2 阶段，§4.2 的 8 个矩阵套件除留给 P2-2 的 `RuntimeToolScheduling` 外其余 7 个均已落地：`RuntimeContextBuild`、`RuntimeScheduling`、`RuntimeCancellation`、`RuntimeCrashMatrix`、`RuntimeStreamRecovery`、`RuntimeSessionChurn`、`RuntimeDeltaFanout` 均已实现并纳入 `make bench` 默认正则）；未做真实模型任务 A/B（Phase 2 微基准全部用固定 fake provider 测量 runtime 机制收益，任务通过率影响仍需真实模型 A/B 才能下结论，不拿微基准替代任务质量结论）。**注**：上段 P1-4 未做项属 Phase 2 收尾时点的历史记录，曾在 Phase 3 子项 1 落地（ADR-0036），后由 ADR-0040 按用户决定撤回（见 §9.6）。
 
 ## 9. Phase 3 逐项实施与量化验收记录
 
 ### 9.1 子项 1：P1-4 provider 准入契约/资源包络与 automation/headless/agent-tree 预算
+
+> **历史记录声明（ADR-0040，2026-12-29）**：本节记录的是 ADR-0036（`8f28d4f`）当时点的实现、基准与门禁。该实现中的 provider 准入限流器/排队/AIMD/共享冷却、默认 15M/30m 硬树预算与 `budget_exceeded`、jobs 前台 `RecentFinished` 混杂与 `BackgroundAll` 容量半路拒绝、`ProcessStats`/`ResourceEnvelope`/`ActiveTreeBudgets` 以及 6 个 `limits` 键接线已于同日按用户复核决定整体移除（见 §9.6 与 ADR-0040）。本节数字保留作当时点证据，**不代表当前运行行为或当前默认 `make bench` 行数**（当前默认 124 行）。
 
 **设计文档与契约**：ADR-0036（`docs/adr/0036-provider-admission-budget-and-envelope.md`）、ADR-0002 正值 limits 修订、ADR-0030 白名单/基准增补、`GLOSSARY.md`（**Provider admission (executionsProvider)** 与 **Tree budget** 两词条）、`docs/spec/core-tools.md`、`docs/security/threat-model.md`（CFG-1/DOS-10）。
 
@@ -1358,11 +1360,11 @@ Overhead 基准第一版在同一个 session 上连跑 2,000 轮且未设置 `Co
 
 ### 9.5 Phase 3 总体收尾与边界（用户拍板范围全部落地）
 
-**完成范围**：用户拍板 Phase 3 范围为「报告三项（P1-4 provider 准入契约/资源包络、`executionsProvider` 与预算；P2-2 工具安全元数据/并发 cap/串行屏障；automation/headless/agent-tree 预算）+ 扩展 P2-1（调度器同步 SQLite 队头阻塞）+ 扩展 P2-3（targeted Stop `expectedExecutionId`）」，节奏为每个子项独立验证并直提本地 `main`（未 push、未建分支），**明确不包含 P2-4**。
+**完成范围与后续修正**：最初拍板 Phase 3 范围为「报告三项 + 扩展 P2-1 + 扩展 P2-3」（**不含 P2-4**），四项分别提交为 `8f28d4f`、`3e1131f`、`8721e25`、`8edfe0f`（均未 push）。随后用户复核子项 1 提出三点质疑并逐项拍板：**预算表整个删除、`executionsProvider` 限流整个拆掉恢复不限并发、删除 6 个非 OpenCode `limits` 设置键并参考 OpenCode V2 重写 jobs/shell 生命周期**（ADR-0040，在本节之后追加一笔修正提交，不改写已有历史）。下表保留四项原始提交记录，子项 1 的现行有效内容以 ADR-0040 与 §9.6 为准。
 
 | 子项 | 对应报告/扩展项 | 本地 `main` 提交 | ADR | 核心交付与代表性实测 |
 |---|---|---|---|---|
-| 子项 1 | P1-4 + automation/headless/agent-tree 预算 | `8f28d4f` | ADR-0036 | `executionsProvider` 定为按 provider 严格委派物理 attempt 槽（默认 4，项目只降不升且 `>=1` 修复下限绕过），交互根 observer 首发直发计在飞，429 Retry-After 共享冷却（配额耗尽不冻桶），槽位在工具/退避释放；jobs 前台进程入包络；automation 默认 15M token/30m、headless 15M token 树预算超限 `failed(budget_exceeded)`，交互树默认无界保留 |
+| 子项 1（**已被 ADR-0040 取代**，仅原提交记录） | 原 P1-4 + 预算（原限流/预算/6 键接线已撤回） | `8f28d4f`（修正提交见 §9.6） | ADR-0036（已被 ADR-0040 supersede） | `executionsProvider` 定为按 provider 严格委派物理 attempt 槽（默认 4，项目只降不升且 `>=1` 修复下限绕过），交互根 observer 首发直发计在飞，429 Retry-After 共享冷却（配额耗尽不冻桶），槽位在工具/退避释放；jobs 前台进程入包络；automation 默认 15M token/30m、headless 15M token 树预算超限 `failed(budget_exceeded)`，交互树默认无界保留 |
 | 子项 2 | P2-2 工具安全元数据/cap/屏障 | `3e1131f` | ADR-0037 | 16 内建 `SafetyProvider`（5 并行 11 屏障）+ MCP hint 推导（权限 `AskByDefault` 不放宽、P1-3 恢复范围不扩大、hook 保守串行）；流式增量分组 + 组完成链，`ToolMaxConcurrency` 默认 10（`<0` 旧并发）；真实 `write→read` 陈旧验证率 `off` 中位 12.5%/16.7% → `on` 全样本 0.000，跨类交织 0；§4.2 八矩阵套件全部落地 |
 | 子项 3 | P2-1 调度器 SQLite 队头阻塞 | `8721e25` | ADR-0038 | `loop` 零 SQL（`scheduler.go`），三态 `stateMap` 保证同会话至多 1 探针 SQL 在飞、全局至多 4 按需 goroutine，`gen` 陈旧完成侧重排 1 次且 `recovering` 粘性至 idle 才清理（修复首轮 `make check` 抓出的恢复意图降级 bug）；`ReadScheduleEligibility` 单 SQL 往返；`Shutdown` 等 `loopDone`；`InterruptTree` 目标先内存取消后查树、HTTP 复用树结果去掉二次树查询。3s victim 探针延迟下无关 `wake→active` p50 3008ms→3ms；目标取消送达 200ms/1s/3s 下 `~D`→0.037–0.042ms |
 | 子项 4 | P2-3 targeted Stop | 本子项（见 git log 当前 `main`） | ADR-0039 | OpenAPI `InterruptRequest` + `make gen`、SDK 变参 `WithExpectedExecutionID`、`InterruptExpected` 原子代际匹配与零 SQL noop、Step 3 不碰根且 `startedAt<=cutoff` 过滤；翻转 Phase 0 陈旧夹具、legacy 测试原样全绿；mismatch `1000/1000` 不停 B 且 0 SQL，match `1000/1000` 只停目标；targeted match `ack→terminal` p50 ~0.32ms、noop 平均 ~57ns/次零分配 |
@@ -1371,6 +1373,79 @@ Overhead 基准第一版在同一个 session 上连跑 2,000 轮且未设置 `Co
 
 1. **P2-4（崩溃恢复部分正文 checkpoint / 副作用不确定性重设计）**：用户本轮明确排除，未做；既有 P1-3 committed read-only 恢复与 P1-2 `outcome_unknown` 有界终态保持原样。
 2. **Targeted Stop 的产品端采用边界**：本轮交付 wire/OpenAPI、server/runtime 与 SDK 可选参数；桌面/移动端 Stop 按钮和 `clientkit.Connection.Interrupt` 仍走无 body legacy session-wide Stop（用户确认的子项范围未含 UI 接线，后续若要把按钮切到 `expectedExecutionId` 只需让 `clientcore`/`clientkit` 传当前显示 execution ID）。HTTP 202 无响应体，所以 SDK `Interrupt` 返回 `error` 而不直接返回「已停/未停」布尔；需要精确区分的调用方读该执行 ID 的 durable 终态事件。`jobs.Manager` 内存索引按 session 不按 execution 代际，match 窗口内同根会话全新后台 job 的极窄归属边界已在 ADR-0039 如实写明。
-3. **资源治理默认值的既定边界**：交互根模型首发仍走 observer 直发（不设物理 attempt 硬 cap，重试才共享冷却，对齐 ZCode）；`ToolMaxConcurrency` 仅是 Go `agent.Options` 字段、不进 `internal/config` 文件；树 `cost` 预算依赖 catalog 建议价 `CostUSD`（非账单精确值）；`5s` 资格 SQL 查询超时预算保留，≥5s 的真实慢查询会被 ctx 取消而不是无限等待完成。
+3. **资源治理与并发默认值的现行边界（按 ADR-0040 更新）**：所有模型请求（交互主会话、子代理、automation、`artemisd run`）均不按 provider 设并发上限（对齐 OpenCode V2 / Codex；也与 ZCode 的 CPU 推导起点 `D=10` 可自动涨至 `2D` 治理器不同——Artemis 这里无 provider 准入闸，429 仅走既有本地 `retryDelay`/`Retry-After` 退避）；automation 与 headless 无默认 token/cost/墙钟预算（`harness.maxSteps` 默认 0 不限保留）；后台 shell job 数量不限、前台转后台无容量拦截（对齐 OpenCode V2），PTY 固定上限 8/工作区、16/全局（`pty.ErrLimit` 保留），inbox 未消费条目固定上限 100；`limits` 仅 `subagentDepth`/`subagentFanOut` 两个键；`ToolMaxConcurrency` 仅 Go `agent.Options` 字段不进配置文件（默认 10、`<0` 关闭）；P2-1 的 `5s` 资格 SQL 超时预算保留，≥5s 慢查询被 ctx 取消。
 4. **队头阻塞治理的目标边界**：P2-1 消除的是**单个慢会话把无关会话按 `延迟 × session 数` 串行放大**；若存储故障同时拖慢所有会话的 `inbox_items` 查询并占满 `s.Read` 的 4 个连接（报告既有 `store-fault` 全量注入格），瓶颈在连接池/存储本身而非 loop，吞吐基本持平，已如实报告。
 5. **证据层级边界**：Phase 3 全部性能微基准均用可控 fake provider/合成负载测量 runtime 机制本身（与 Phase 1/2 口径一致），未做真实模型任务通过率 A/B，也不拿微基准替代真实任务质量结论。所有 Phase 3 提交均留在本地 `main`，push 时机由用户决定。
+
+### 9.6 子项 1 复核修正：删除预算表、provider 限流与 6 个 `limits` 键，按 OpenCode V2 重写 jobs（ADR-0040）
+
+**用户三条质疑与拍板过程（2026-12-29）**：用户对 `8f28d4f` 提出：① “同一个 Provider 同时最多发 4 个模型请求是从哪来的？是我决定过的吗？”；② “后台 Job 的限制为什么要去限制前台的 shell？看一下其他 Agent 怎么设计，这个容量限制不对”；③ “预算表什么时候让你加的？我没让你加过预算表，不要加预算表”。经源码、git 历史、本机会话数据库问答记录、真实配置文件与三家参考实现本地源码核查后，通过 `AskUserQuestion` 两轮确认：
+- 第一轮选择：`executionsProvider` 限流 = **`整个拆掉，恢复不限并发（推荐）`**；shell/job = 自定义答复 **`参考Open Code V2重新编写。与此同时，把这个设置项删掉；Open Code V2也没设这个设置项啊，乱搞。`**；对 `limits.* >=1` 反问“这个设置页是管的什么东西？你写明白呀！”；提交方式 = **`在 main 上追加一笔修正提交（推荐）`**。
+- 解释清楚 `limits.*` 不在任何 UI 设置页（桌面/移动零控件，设置页里的配置页 2026-12-26 已按用户决定删除）、不能走 `PATCH /config`、只存在于 `artemis.json(c)` 配置文件 `limits` 段和 `GET /config` 的 `values.limits` 回显、且用户真实全局 `artemis.jsonc`（4 个顶层键）与项目候选配置文件里**都没有 `limits`** 之后，第二轮确认：**删掉这 6 个非 OpenCode 键**（`executionsProvider`、`jobsSession`、`jobsGlobal`、`inbox`、`ptysWorkspace`、`ptysGlobal`），**同意按 OpenCode V2 重写 jobs 生命周期的完整规格**（预算按用户已明确的“不要加预算表”直接整个删除，不再二次询问）。
+- 预算从未单独问过用户：会话数据库 `part` 表里的原始 `AskUserQuestion` 显示，用户选中的选项 label 是 `报告三项 + P2-1 + P2-3`，description 只写了“再加做 P2-3 targeted Stop：…”，label/description 本身都没出现“预算”或 `executionsProvider`；只有未选的第一个选项 description 展开了它们。报告 §P1-4 原文写的是“提供**可选的** step/token/cost/wall-clock budget”，§5 Phase 3 写的是“**可选 cap**”。ADR-0036 却把“可选”做成了默认硬上限，并违背了用户此前在 `docs/research/harness-improvement.md:250` 拍板的“`maxSteps` 默认 0 不限、token 到阈值软告警不秒杀”。
+
+**参考实现一手源码对照（本地 checkout 实测）**：
+- **OpenCode V2（`b020f10`）/ v1**：模型请求无 provider 级并发闸（仅按 sessionID 的 `SessionRunCoordinator` 每会话串行 + WebSocket transport 每会话 `Semaphore(1)`）。`Job`（`packages/core/src/job.ts`）是无界 `Map`（无 `list`，按 `isBackgrounded`/`blockingSessions`/`consumed` 管理统一任务）：`start` 零数量检查；`block` 返回 `finished` 时才 `consume`（`job.ts:347,363`），`consume`（`:185-197`）按首次消费顺序排到末尾，**只淘汰 `consumed && !job.info.notificationID`** 且超出 `COMPLETED_LIMIT = 25` 的历史；`completeBackground(notificationID)` 删 KV marker 并直接删 Map 里已完成项。`backgroundAll`（`:407-430`）无条件转换所有阻塞在该 session 上的运行中任务，`markBackground` 先持久化 marker 再唤醒。`Shell`（`shell.ts`）同样无创建上限，`EXITED_LIMIT=25` 只裁 `exitOrder` 里已退出项且**先 `Deferred.succeed(done)` 唤醒等待者再裁剪**（`:364-382`）。`plugin/shell.ts:251` 在转后台后 `shell.timeout(info.id, 0)` 清前台超时。子代理仅 `experimental.subagent_depth`（默认 1）限制深度，配置 `Config.Info` **没有 `limits` 段**。
+- **Codex（`1813127`）**：`client`/`model-provider`/`codex-client` 无 provider 模型并发闸；子代理限制是单会话树线程数（V2 `DEFAULT_MULTI_AGENT_V2_MAX_CONCURRENT_THREADS_PER_SESSION = 4` **含 root**，即可派生 3 个子代理线程）。`RolloutBudget` 是 `features.rollout_budget`（默认 `false`）且需显式正数 `limit_tokens` 的 opt-in 机制。`MAX_UNIFIED_EXEC_PROCESSES = 64` 限的是所有仍存活 unified exec 进程（前台过 yield 后存活进程也在同一 `process_store`），满员时 `prune_processes_if_needed` 优先清已退出再按 LRU 淘汰（保护最近 8 个）并终止被淘汰进程，**从不拒绝或排队新命令**。
+- **ZCode（`82a618d`）**：后台任务 Map 无界、无数量上限；前台超时 `auto_on_timeout` 自动转后台继续跑（不是撞容量失败）。模型治理器桶键为 `providerId/modelId`，起点 `D = max(4, min(16, availableParallelism() - 2))` 且可自动涨到 `2D`（本机 12 核 `D=10, 2D=20`；用户 run `max_concurrency` 无上限），主会话走 `observer()` 直发；源码注释明确记录了曾因“把 D 当天花板导致小机器上只给两个子代理、而子代理等的是远端 provider 不是本地核”的用户反馈去掉上限语义。ZCode `TOTAL_TOKENS_BUDGET = 15M` 只是存储/软提醒常量（从不停止 turn）——ADR-0036 自己第 30 行写了这一点，第 62 行却又拿它当硬杀线；`30m` 墙钟则是自拟的 `3 × shell 最大超时 10m`。`goal.tokenBudget` 默认 `null` 不限，workflow `budgetTotal` 可选，automation 无 per-run token/墙钟预算。
+
+**本轮代码改动清单**：
+- 删除 `internal/agent/provider_admission.go`、`internal/agent/budget.go` 及全部专属测试/基准文件（含 `BenchmarkRuntimeProviderEnvelope` 30 格与 `tree_budget_test.go` 等）；共享测试 helper `countEventTypes` 移入 `runtime_tool_scheduling_fixture_test.go`（P2-2 夹具仍在用）。`agent.Options` 去掉 `ExecutionsProvider`/`ExecutionsProviderForWorkspace`/`Headless`/`Budgets` 等字段，`providerStream` 恢复只设 `HTTPHookScope` 后 `return r.opts.Provider.Stream(ctx, request)`，重试回到原 `retryDelay`。`artemisd run` 去掉 `Headless: true`。
+- 遥测去掉 3 个 admission/budget 指标、`Recorder` 对应 3 个方法与 4 个 label normalizer，`error_code` 白名单去掉 `budget_exceeded`；Makefile 默认 `BENCH` 去掉 `ProviderEnvelope`（默认行数 **154 → 124**）。
+- `config.Limits` 只剩 `SubagentDepth`（默认 1）/`SubagentFanOut`（默认 4）；`normalizeLimits` 对 6 个被删键与 2 个旧配额键一样发 `SeverityWarning` + `config_unknown_key` 丢弃（旧文件无报错加载、`Degraded` 不变 false、`Settings.Limits` 与 `values.limits` 都不含被删键）。`<1` 与非整数拒绝仅对 `ctx.scope == ScopeProject` 的 `subagentDepth`/`subagentFanOut` 生效；全局配置不写 `<1` 拒绝。daemon 撤掉 `jobs*`/`ptys*`/`inbox`/`executionsProvider` 接线、`applyJobsLimitSettings`/`applyPTyLimitSettings`/`applyProviderLimitWorkspaceResolver` 与 `Manager.CachedSettings`/`CachedOrResolveSettings`。`inbox` 回到固定 100、`pty` 回到固定 8/16。
+- jobs 按 OpenCode V2 重写（保留 Artemis HTTP 路由、`SessionSync.Jobs`、SQLite marker 表、`Snapshot` 字段、日志文件保留、超时 `#18` 语义，**零 OpenAPI / `protocol` / migration 改动**）：去掉 `ActivePerSession`/`ActiveGlobal`/`ErrLimit` 与 shell 的 `job_limit` 错误分支；`OnComplete` 改为 `func(Completion) bool`（daemon 在通知成功落 inbox/Note 后返回 `true`，失败返回 `false`）；统一 `isBackground`（`j.mu`）与 `consumed`/`deliveryPending`（`m.mu`）状态，锁序严格 `m.mu -> j.mu`、任何外部回调不持锁；前台结果只在 `Block` 交付时标消费；后台结果只在 `OnComplete` 确认通知落 inbox（同事务删 marker）后才清 `deliveryPending` 并进 `consumedOrder`；`consumedOrder` 按首次消费/交付顺序只保留 `consumed && !deliveryPending` 的项并裁剪到 `RecentFinished=25`；`BackgroundAll` 不查容量全量转后台（先写 marker、关前台超时、再关 `backgrounded` 唤醒 `Block`）；`forgetLocked` 不删磁盘日志文件；无增量活跃计数器（`WorkspaceCount` 按 `StatusRunning` 实时算，根除删会话计数漂移）。
+
+**修正前后同协议对照测量（预编译 `CGO_ENABLED=0 go test -c` 二进制，临时源码编译后即从工作区删除，记录 SHA-256，固定 `-benchtime=2000x`）**：
+
+- 测量身份：before 二进制 SHA-256 `b876dbad623d29e37cdf38277c93a94b8bfcb94fa9db39ac7416fb9c9d742f5c`（`8edfe0f`）；after 二进制 SHA-256 `e0c2d1bb4acd8c26c61fb8655936f5e530f4f10ae11af7f31d02092044e8c1c0`（移除后代码 + 纯测试 helper 搬迁，生产代码与提交一致）。四份日志均零 `FAIL` 行、含 `PASS`、基准精确 5 行。
+
+| 指标 | 修正前（`8edfe0f`） | 修正后（本提交） | 变化 |
+|---|---|---|---|
+| 16 个严格类并发流（15ms 桩流）provider 侧 `maxActive` | **4**（5 轮全被卡在 4） | **16**（16 路同时进 provider） | cap 移除（4 → 16） |
+| 同一探针每轮墙钟（5 轮，ms） | `64.449, 63.798, 64.159, 63.587, 63.160`（中位 **63.798ms**） | `15.298, 16.062, 16.054, 15.830, 16.072`（中位 **16.054ms**） | **-74.8%** 墙钟中位（4 波 → 1 波）；两侧均 80/80 完成 |
+| 单流生命周期 `providerStream`→`Next` EOF→`Close` `ns/op`（b.N=2000 × 5） | `251.5, 233.1, 250.5, 246.2, 219.4`（中位 **246.2**） | `67.42, 71.19, 71.69, 58.62, 61.75`（中位 **67.42**） | **-72.6%** 中位 |
+| 同区间分配 | **464 B/op、6 allocs/op**（5 次全同） | **192 B/op、3 allocs/op**（5 次全同） | **-58.6% B/op、-50% allocs/op**（剩余 3 次为桩流自身分配，runtime 零额外包装/票分配） |
+
+证据边界：合成桩流只证明 runtime 机制本身不再设限且热路径少包装；不代表真实 provider 429 率或任务通过率 A/B（对齐 OpenCode V2 与 Codex 本来就没有 provider 并发信号量的取舍）。
+
+**非空验证与变异证明（全部实跑）**：
+
+1. **8 个新测试在旧基线 `8edfe0f` 上全部按预期具体原因变红**：`git archive HEAD` 干净导出到 `mktemp` 新目录（jobs 测试仅在基线副本上适配旧 `OnComplete` 无返回值签名以便编译），预编译 4 个测试二进制运行。全部满足 `rc=1`、目标测试恰好 1 行 `--- FAIL`、0 行 `--- PASS`、无 build 失败，且命中精确原因串：
+   - 17M token automation：`status=failed code=budget_exceeded ... tokens=17000000`；
+   - 8 子代理流：`only 4/8 subagent model streams reached provider before deadline`；
+   - limits 6 键：`Settings.Limits = {ExecutionsProvider:1 JobsSession:1 ...}`（被删键仍在）；
+   - 全局 `0`：报 `config_invalid_type` 错误诊断（`global limits.<key> got error diagnostic despite user authority`）；
+   - daemon 端到端：`runtime InboxLimit = 2, want built-in 100`；
+   - jobs 后台启动：`job limit reached: 16 active jobs in the session`（第 17 个后台 job 被拒）；
+   - 前台消费顺序：消费前 `Get` 即报 `job not found`（未消费结果在退出时已被淘汰）；
+   - jobs 保留保护：`List after 30 consumed foreground jobs = 0 entries, want 5 background jobs only`（30 个前台把 5 个后台全挤没，且其中不少通知还卡在测试闸门上未交付）。
+2. **7 个 `-overlay` 变异在当前代码上全部被精确杀死（7/7）**：每个变异 `rc=1`、目标测试 1 行 `--- FAIL`、**0 行 `--- PASS`**、无编译失败：
+   - M1 `BackgroundAll` 到 16 个后静默 `break`（不报错但半路停转）→ `converted = 16, want all 30 (no partial handoff on capacity)`；
+   - M2 `completeDeliveryLocked` 忽略 `delivered=false`（交付失败也当成功放行裁剪）→ `final List len = 3, want 6`（受保护后台 job 被裁掉）；
+   - M3 `consumedOrder` 改为 LIFO 插队首 → `expected surviving last-consumed ids[1] missing or wrong: ... job not found`；
+   - M4 `forgetLocked` 顺带删磁盘日志文件 → `evicted job log file ... removed from disk`；
+   - M5 `providerStream` 在 `Provider.Stream` 前加容量 4 的 channel 信号量 → `only 4/8 subagent model streams reached provider before deadline`；
+   - M6 关掉项目 `number < 1` 拒绝（`false && number < 1`）→ `Limits = {SubagentDepth:-2 SubagentFanOut:0}, want inherited global`；
+   - M7 去掉 `ctx.scope == ScopeProject` 限制（全局也查 `<1`）→ 全局 `<1` 测试报 `config_project_scope_violation`。
+3. **稳定性与聚焦门禁**：`TestOpenCode*` `-race -count=30` **30 轮全过**（`ok ... 21.905s`，期间修掉的是测试自身把已被合法淘汰的后台 job 的迟到 `Block` `ErrNotFound` 当失败、以及要求每轮竞态必须转换数非零的夹具假设，生产逻辑未改）；新 agent 测试 `-race -count=5` 10/10 PASS；新 daemon 测试 `-race -count=5` 10/10 PASS。
+4. **全量 `-race -count=1` 包测试（非缓存）全绿**：`internal/config`（3.386s）、`internal/jobs`（2.325s）、`internal/telemetry`（2.324s）、`internal/tool`（14.55s/14.80s）、`internal/agent`（**139.488s**）、`internal/daemon`（98.858s）、`sdk/server`（50.166s）、`sdk`（1.692s）、`cmd/artemisd`（11.947s）、`internal/clientcore`（6.984s）。
+5. **静态与基准冒烟门禁（均已实跑通过）**：
+   - 聚焦 `golangci-lint@v2.15.0`（`agent/config/daemon/jobs/telemetry/tool` 与 `cmd/artemisd`）：**`0 issues.`**（`focused_lint_rc=0`）。
+   - `make licenses` **`licenses_rc=0`**；`make gen-check` **`gen_check_rc=0`**（零 `api/`/`protocol/` diff，零 migration、`go.mod` 改动）；`make check-cross` **`check_cross_rc=0`**（三 OS vet + 测试交叉编译全过；含 shell 的新 jobs 测试带 `//go:build unix`）。
+   - 默认 `make bench` 冒烟（不覆盖 `BENCH` 变量本身）：`make bench BENCHTIME=3x BENCH_COUNT=1 BENCH_PKG=./internal/agent` → **`make_bench_smoke_rc=0`、`bench_rows=124`、`fail_lines=0`、`ProviderEnvelope` 0 行**（`b.N=3` 样本核验，日志 `/tmp/p1-make-bench-smoke.log`）。
+
+**全量 `make check` 实跑结果**（本修正提交代码 + 文档状态）：
+
+- 门禁纪律：启动前 `top -l 2 -n 0 -s 2` 第二次采样 CPU busy **15.83% < 30%**（`/tmp/p1-mc-launch-cpu.txt` 记录原行）；后台直接重定向日志（无 `| tail` 吞码），脚本末尾显式写入退出码。日志 `/tmp/artemis-p1-removal-make-check.log`。
+- 结果：**`make_check_exit=0`**；`--- FAIL`/`^FAIL`/`FAIL <group>` 行数 **0**；全仓 `golangci-lint` **`0 issues.`**；`snapshot-check`/`gen-check`/`fmt-check`/`test-i18n`/`designlint`/`licenses`/`build`/vet 全过。`test-fast` 7 个分组全部 `ok`：
+  - `__internal_ui`（11s）
+  - `__internal_mobileui`（12s）
+  - `__internal_daemon`（96s）
+  - `__internal_state`（96s）
+  - `__sdk_server`（96s）
+  - `__internal_agent`（151s）
+  - `rest`（146s）
+- 验证过程中如实披露的**测试夹具调整**（生产逻辑在这些调整前已定型，调整均未削弱产品不变量，并有基线红测试与变异反证）：
+  - jobs 新竞态压力测试初稿曾把“已消费且按 `RecentFinished` 正常淘汰出内存”的前台 job 的 `Get ErrNotFound` 误计为“未结束”；又把“每轮随机竞态转换数必须 >0”当成非空条件（`printf` 全部先跑完的轮次转换 0 个本是合法竞态结果）。修正为：每轮固定 6 个文件闸门保护的慢进程保证在每轮 3 个并发 `BackgroundAll` 全部返回后才放行（数学上保证每轮 `len(convSet) >= 6`）+ 6 个快速进程自由竞态；`ErrNotFound` 只计为已终态；迟到 `Block` 只有在目标 ID **属于已转换集合**（必然已交付、否则不可能被裁剪）时才允许 `ErrNotFound`，未转换前台返回 `ErrNotFound` 立即判失败。随后 `-race -count=30` 30 轮全过。
+  - 既有测试更新范围：6 个 jobs 测试文件的 `OnComplete` 闭包适配新的 `func(Completion) bool` 返回签名（正常路径返回 `true`，语义不变）；`TestJobLimits`/`TestJobGlobalLimit` 两个专测旧 16/64 拒绝的测试替换为 `TestBackgroundJobStartsHaveNoSessionOrGlobalCountCap`（实测 75 个并发后台 job >16 会话/>64 全局全成功、删会话后实时计数零残留）；`TestJobRetainsRecentFinished` 改为有界条件等待交付后簿记（不赌 `OnComplete` 返回到 `completeDeliveryLocked` 的微秒窗口）；删除专测已删除 `ProcessStats`/`Active*`/`ErrLimit` 的 `jobs_envelope_test.go` 与 `limits_positive_test.go`（后者由 `limits_contract_test.go` 更严格覆盖项目 `<1` 拒绝与全局自由）；`resolution_test.go` 与 daemon `runtime_config_wiring_internal_test.go` 改到 ADR-0040 契约（daemon 测试额外改成真正打 depth=1 严格子代理流验证不限并发）。
+- 提交前范围脚本复核：零 `api/openapi.yaml` / `protocol/`（含所有 `oas_*.go`）改动，零 DB migration、`go.mod`/`go.sum`/license allowlist 改动，零 `internal/ui`/`mobileui`/`clientcore`/`clientkit` 改动；AD-0040 报告与 ADR 门禁占位 token 全部清零。完成时间（本地）：`2026-12-29T20:26:55`。

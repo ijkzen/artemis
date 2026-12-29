@@ -42,12 +42,13 @@ type fixture struct {
 func newFixture(t *testing.T, limits jobs.Limits) *fixture {
 	t.Helper()
 	dir := t.TempDir()
-	completions := make(chan jobs.Completion, 32)
+	completions := make(chan jobs.Completion, 512)
 	manager := jobs.New(jobs.Options{
 		Dir:    dir,
 		Limits: limits,
-		OnComplete: func(completion jobs.Completion) {
+		OnComplete: func(completion jobs.Completion) bool {
 			completions <- completion
+			return true
 		},
 	})
 	t.Cleanup(func() {
@@ -173,34 +174,43 @@ func TestJobOutputIsNormalized(t *testing.T) {
 	}
 }
 
-func TestJobLimits(t *testing.T) {
+// OpenCode V2 Job.start / Shell.create have no active-count admission cap
+// (ADR-0040): starting beyond the retired 16-per-session and 64-global numbers
+// must never fail, and WorkspaceCount/List reflect live status rather than
+// drift-prone counters.
+func TestBackgroundJobStartsHaveNoSessionOrGlobalCountCap(t *testing.T) {
 	t.Parallel()
-	f := newFixture(t, jobs.Limits{ActivePerSession: 1, ActiveGlobal: 4})
-	f.start(t, "ses_1", "ws_1", "sleep 0.3")
-	_, err := f.manager.Start(jobs.StartRequest{
-		SessionID: "ses_1", WorkspaceID: "ws_1", Command: "true",
-		ShellPath: shellPath(t), ShellArgs: []string{"-c"}, Workdir: t.TempDir(),
-	})
-	if !errors.Is(err, jobs.ErrLimit) {
-		t.Fatalf("second start = %v, want ErrLimit", err)
+	f := newFixture(t, jobs.Limits{})
+	const n1, n2 = 40, 35 // n1 > 16 retired session cap; n1+n2 = 75 > 64 retired global cap
+	for i := 0; i < n1; i++ {
+		f.start(t, "ses_1", "ws_1", "sleep 30")
 	}
-	f.wait(t)
-	f.start(t, "ses_1", "ws_1", "true")
-	f.wait(t)
-}
+	for i := 0; i < n2; i++ {
+		f.start(t, "ses_2", "ws_1", "sleep 30")
+	}
+	if got := f.manager.WorkspaceCount("ws_1"); got != n1+n2 {
+		t.Fatalf("WorkspaceCount = %d, want %d", got, n1+n2)
+	}
+	if got := len(f.manager.List("ses_1")); got != n1 {
+		t.Fatalf("List(ses_1) = %d, want %d", got, n1)
+	}
+	if got := len(f.manager.List("ses_2")); got != n2 {
+		t.Fatalf("List(ses_2) = %d, want %d", got, n2)
+	}
 
-func TestJobGlobalLimit(t *testing.T) {
-	t.Parallel()
-	f := newFixture(t, jobs.Limits{ActivePerSession: 2, ActiveGlobal: 1})
-	f.start(t, "ses_1", "ws_1", "sleep 0.3")
-	_, err := f.manager.Start(jobs.StartRequest{
-		SessionID: "ses_2", WorkspaceID: "ws_1", Command: "true",
-		ShellPath: shellPath(t), ShellArgs: []string{"-c"}, Workdir: t.TempDir(),
-	})
-	if !errors.Is(err, jobs.ErrLimit) {
-		t.Fatalf("global limit = %v, want ErrLimit", err)
+	// Deleting one session cancels and forgets only its jobs; live status-based
+	// counting must immediately reflect the remaining session without leaks.
+	f.manager.DeleteSession("ses_1")
+	if got := f.manager.List("ses_1"); len(got) != 0 {
+		t.Fatalf("List after DeleteSession = %d, want 0", len(got))
 	}
-	f.wait(t)
+	if got := f.manager.WorkspaceCount("ws_1"); got != n2 {
+		t.Fatalf("WorkspaceCount after DeleteSession = %d, want %d (no leaked counts)", got, n2)
+	}
+	f.manager.DeleteSession("ses_2")
+	if got := f.manager.WorkspaceCount("ws_1"); got != 0 {
+		t.Fatalf("WorkspaceCount after deleting both sessions = %d, want 0", got)
+	}
 }
 
 func TestJobCancel(t *testing.T) {
@@ -253,12 +263,20 @@ func TestJobRetainsRecentFinished(t *testing.T) {
 	f.start(t, "ses_1", "ws_1", "true")
 	second := f.wait(t)
 
-	list := f.manager.List("ses_1")
-	if len(list) != 1 {
-		t.Fatalf("list = %d jobs, want 1 retained", len(list))
+	// Delivery is handed to completions inside OnComplete and manager history
+	// bookkeeping completes immediately after OnComplete returns; poll briefly
+	// for the settled history instead of racing microseconds.
+	deadline := time.Now().Add(5 * time.Second)
+	var list []jobs.Snapshot
+	for time.Now().Before(deadline) {
+		list = f.manager.List("ses_1")
+		if len(list) == 1 && list[0].ID == second.ID {
+			break
+		}
+		time.Sleep(2 * time.Millisecond)
 	}
-	if list[0].ID != second.ID {
-		t.Fatalf("retained job = %s, want the newest %s", list[0].ID, second.ID)
+	if len(list) != 1 || list[0].ID != second.ID {
+		t.Fatalf("list = %+v, want only newest job %s retained", list, second.ID)
 	}
 	if _, err := f.manager.Get("ses_1", first.ID); !errors.Is(err, jobs.ErrNotFound) {
 		t.Fatalf("evicted job Get = %v, want ErrNotFound", err)

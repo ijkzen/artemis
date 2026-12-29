@@ -149,17 +149,12 @@ type ShellSettings struct {
 	MaxTimeoutMs     int64  `json:"maxTimeoutMs,omitempty"`
 }
 
-// Limits are the resource bounds configuration may lower. A project value may
-// never raise a global value.
+// Limits are the subagent resource bounds configuration may lower. A project
+// value may never raise a global value. Non-OpenCode keys (provider, job, PTY,
+// inbox limits) were removed in ADR-0040 and are ignored with a warning.
 type Limits struct {
-	ExecutionsProvider int   `json:"executionsProvider,omitempty"`
-	JobsSession        int   `json:"jobsSession,omitempty"`
-	JobsGlobal         int   `json:"jobsGlobal,omitempty"`
-	PTYsWorkspace      int   `json:"ptysWorkspace,omitempty"`
-	PTYsGlobal         int   `json:"ptysGlobal,omitempty"`
-	Inbox              int   `json:"inbox,omitempty"`
-	SubagentDepth      int64 `json:"subagentDepth,omitempty"`
-	SubagentFanOut     int   `json:"subagentFanOut,omitempty"`
+	SubagentDepth  int64 `json:"subagentDepth,omitempty"`
+	SubagentFanOut int   `json:"subagentFanOut,omitempty"`
 }
 
 // SnapshotSettings controls step snapshots. A project may not disable them.
@@ -407,14 +402,8 @@ func DefaultSettings() Settings {
 			MaxTimeoutMs:     600_000,
 		},
 		Limits: Limits{
-			ExecutionsProvider: 4,
-			JobsSession:        16,
-			JobsGlobal:         64,
-			PTYsWorkspace:      8,
-			PTYsGlobal:         16,
-			Inbox:              100,
-			SubagentDepth:      1,
-			SubagentFanOut:     4,
+			SubagentDepth:  1,
+			SubagentFanOut: 4,
 		},
 		Snapshot: SnapshotSettings{
 			Enabled: &enabled,

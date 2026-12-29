@@ -1,11 +1,14 @@
-// Package jobs runs the session-scoped background jobs the shell tool starts
-// in background mode. A job is one child process with its own process group
-// and a capped output file; bounded output is read back from that file instead
-// of an in-memory ring. The in-memory job registry is process-local: a restart
-// drops it and the completed tool call remains. When a BackgroundStore is
-// configured, a recoverable notification marker is persisted before the
-// process starts and its result is persisted as it settles, so restart
-// recovery can deliver the notification once without reviving the process.
+// Package jobs runs the shell processes and background jobs of a session in
+// one OpenCode V2-style Job registry (ADR-0040). Active shell and background
+// job counts are uncapped. A foreground job moves to background in place
+// (isBackground). A finished foreground result is consumed only when handed to
+// a Block caller; a background result is delivered into the durable inbox
+// before it enters consumed history. RecentFinished bounds only consumed
+// history — running jobs and jobs still owing a completion notification are
+// never evicted by it. When a BackgroundStore is configured, a recoverable
+// notification marker is persisted before a background process starts and its
+// result is persisted as it settles, so restart recovery can deliver the
+// notification once without reviving the process.
 package jobs
 
 import (
@@ -27,14 +30,13 @@ import (
 	"github.com/ijkzen/artemis/protocol"
 )
 
-// Documented job limits from the core-tool contract. Configuration may lower
-// them later.
+// DefaultRecentFinished and output caps follow the core-tool contract.
+// RecentFinished is an in-memory consumed-history bound (OpenCode V2
+// COMPLETED_LIMIT = 25), never an active job concurrency cap.
 const (
-	DefaultActivePerSession = 16
-	DefaultActiveGlobal     = 64
-	DefaultRecentFinished   = 25
-	DefaultRingBytes        = 1 << 20  // 1 MiB
-	DefaultFileBytes        = 50 << 20 // 50 MiB
+	DefaultRecentFinished = 25
+	DefaultRingBytes      = 1 << 20  // 1 MiB
+	DefaultFileBytes      = 50 << 20 // 50 MiB
 	// maxTailBytes and maxTailLines bound the output tail carried by a
 	// completion item.
 	maxTailBytes = 50 << 10
@@ -48,8 +50,6 @@ const (
 var (
 	// ErrNotFound reports a job that is not in this session.
 	ErrNotFound = errors.New("jobs: job not found")
-	// ErrLimit reports that the session or server is at its active-job limit.
-	ErrLimit = errors.New("jobs: job limit reached")
 	// ErrClosed reports a start after the manager shut down.
 	ErrClosed = errors.New("jobs: manager is closed")
 )
@@ -67,13 +67,12 @@ const (
 
 // Limits bounds a manager. The zero value uses the documented defaults.
 type Limits struct {
-	// ActivePerSession bounds concurrently running jobs in one session.
-	ActivePerSession int
-	// ActiveGlobal bounds concurrently running jobs across the server.
-	ActiveGlobal int
-	// RecentFinished is how many finished jobs stay readable in memory per
-	// session. Finished jobs beyond it are forgotten; their output files join
-	// the tool-output sweep.
+	// RecentFinished is how many consumed finished jobs (ordered by first
+	// consumption / delivery completion) stay in memory across the manager.
+	// Only jobs with consumed == true and no undelivered completion are in this
+	// set; running jobs and undelivered background completions are never
+	// trimmed by it. Evicted entries leave their log files on disk to the
+	// tool-output retention sweep.
 	RecentFinished int
 	// RingBytes bounds the output window read back from a job's log file:
 	// Get returns at most the newest RingBytes bytes of normalized output.
@@ -83,12 +82,6 @@ type Limits struct {
 }
 
 func (l Limits) withDefaults() Limits {
-	if l.ActivePerSession <= 0 {
-		l.ActivePerSession = DefaultActivePerSession
-	}
-	if l.ActiveGlobal <= 0 {
-		l.ActiveGlobal = DefaultActiveGlobal
-	}
 	if l.RecentFinished <= 0 {
 		l.RecentFinished = DefaultRecentFinished
 	}
@@ -154,8 +147,8 @@ type StartRequest struct {
 	// off to the background.
 	TimeoutMs int64
 	// Foreground starts an unbackgrounded foreground shell process without a
-	// notification marker and outside the background active-job limits. Use
-	// StartForeground rather than setting this directly.
+	// notification marker. Use StartForeground rather than setting this
+	// directly.
 	Foreground bool
 }
 
@@ -164,7 +157,8 @@ type Options struct {
 	// Dir is the state directory's tool-output root. Job logs live beside
 	// ordinary tool output as job_*.log and join its retention sweep.
 	Dir string
-	// Limits bounds jobs. The zero value uses the defaults.
+	// Limits bounds output sizes and consumed history. Active job counts are
+	// not configurable (OpenCode V2).
 	Limits Limits
 	// Logger receives lifecycle messages. Nil means slog.Default.
 	Logger *slog.Logger
@@ -172,8 +166,12 @@ type Options struct {
 	// transient event. It may be called from the waiting goroutine.
 	OnUpdate func(Snapshot)
 	// OnComplete receives the terminal fact and is where the completion inbox
-	// item is delivered.
-	OnComplete func(Completion)
+	// item is delivered. It must return true once the result is durably
+	// delivered (background notification admitted to the inbox with its marker
+	// removed in the same transaction, or plain note admitted) and false when
+	// delivery failed so the job's in-memory entry and pending state survive
+	// for recovery and remain protected from history eviction.
+	OnComplete func(Completion) bool
 	// BackgroundStore persists a recoverable notification marker for every
 	// background job. Nil disables persistence (memory-only jobs).
 	BackgroundStore BackgroundStore
@@ -193,17 +191,18 @@ type Manager struct {
 	dir        string
 	log        *slog.Logger
 	onUpdate   func(Snapshot)
-	onComplete func(Completion)
+	onComplete func(Completion) bool
 	bgStore    BackgroundStore
 
-	mu               sync.Mutex
-	byID             map[string]*job
-	bySession        map[string][]*job
-	runningSession   map[string]int
-	runningGlobal    int
-	fgRunningSession map[string]int
-	fgRunningGlobal  int
-	closed           bool
+	// mu guards byID, bySession, consumedOrder, closed, and each job's
+	// consumed and deliveryPending flags. Lock order is always m.mu -> j.mu
+	// (never acquire m.mu while holding j.mu, and never hold two j.mu locks
+	// together). External callbacks run with no locks held.
+	mu            sync.Mutex
+	byID          map[string]*job
+	bySession     map[string][]*job
+	consumedOrder []string
+	closed        bool
 }
 
 // New returns a manager. Job logs live under Dir and join the tool-output
@@ -218,24 +217,23 @@ func New(opts Options) *Manager {
 		onUpdate = func(Snapshot) {}
 	}
 	if onComplete == nil {
-		onComplete = func(Completion) {}
+		onComplete = func(Completion) bool { return true }
 	}
 	return &Manager{
-		limits:           opts.Limits.withDefaults(),
-		dir:              opts.Dir,
-		log:              opts.Logger,
-		onUpdate:         onUpdate,
-		onComplete:       onComplete,
-		bgStore:          opts.BackgroundStore,
-		byID:             map[string]*job{},
-		bySession:        map[string][]*job{},
-		runningSession:   map[string]int{},
-		fgRunningSession: map[string]int{},
+		limits:     opts.Limits.withDefaults(),
+		dir:        opts.Dir,
+		log:        opts.Logger,
+		onUpdate:   onUpdate,
+		onComplete: onComplete,
+		bgStore:    opts.BackgroundStore,
+		byID:       map[string]*job{},
+		bySession:  map[string][]*job{},
 	}
 }
 
-// Start launches one background job and returns its initial snapshot. It fails
-// closed at the active per-session and global limits.
+// Start launches one background job and returns its initial snapshot. Active
+// background counts are uncapped (OpenCode V2 Job.start): only manager shutdown
+// closes admission.
 func (m *Manager) Start(req StartRequest) (*Snapshot, error) {
 	return m.start(req, false)
 }
@@ -249,18 +247,6 @@ func (m *Manager) start(req StartRequest, foreground bool) (*Snapshot, error) {
 	if m.closed {
 		m.mu.Unlock()
 		return nil, ErrClosed
-	}
-	if !foreground {
-		if m.runningSession[req.SessionID] >= m.limits.ActivePerSession {
-			running := m.runningSession[req.SessionID]
-			m.mu.Unlock()
-			return nil, fmt.Errorf("%w: %d active jobs in the session", ErrLimit, running)
-		}
-		if m.runningGlobal >= m.limits.ActiveGlobal {
-			running := m.runningGlobal
-			m.mu.Unlock()
-			return nil, fmt.Errorf("%w: %d active jobs on the server", ErrLimit, running)
-		}
 	}
 
 	id := protocol.NewID(protocol.PrefixJob)
@@ -338,16 +324,17 @@ func (m *Manager) start(req StartRequest, foreground bool) (*Snapshot, error) {
 	}
 
 	j := &job{
-		manager:      m,
-		id:           id,
-		session:      req.SessionID,
-		workspace:    req.WorkspaceID,
-		foreground:   foreground,
-		out:          out,
-		cmd:          command,
-		backgrounded: make(chan struct{}),
-		pumpDone:     make(chan struct{}),
-		done:         make(chan struct{}),
+		manager:         m,
+		id:              id,
+		session:         req.SessionID,
+		workspace:       req.WorkspaceID,
+		isBackground:    !foreground,
+		deliveryPending: !foreground,
+		out:             out,
+		cmd:             command,
+		backgrounded:    make(chan struct{}),
+		pumpDone:        make(chan struct{}),
+		done:            make(chan struct{}),
 	}
 	j.normalizer = shelltext.NewWriter(jobSink{j})
 	j.snap = Snapshot{
@@ -358,15 +345,6 @@ func (m *Manager) start(req StartRequest, foreground bool) (*Snapshot, error) {
 	}
 	m.byID[id] = j
 	m.bySession[req.SessionID] = append(m.bySession[req.SessionID], j)
-	if foreground {
-		j.fgCounted = true
-		m.fgRunningSession[req.SessionID]++
-		m.fgRunningGlobal++
-	} else {
-		j.bgCounted = true
-		m.runningSession[req.SessionID]++
-		m.runningGlobal++
-	}
 	if req.TimeoutMs > 0 {
 		j.timer = time.AfterFunc(time.Duration(req.TimeoutMs)*time.Millisecond, j.timeout)
 	}
@@ -530,40 +508,10 @@ func (m *Manager) lookup(sessionID, id string) *job {
 	return j
 }
 
-// ProcessStats reports the live process envelope (foreground and background
-// shell processes currently running) separately from background cap slots.
-type ProcessStats struct {
-	ForegroundGlobal int
-	BackgroundGlobal int
-	TotalGlobal      int
-	// ForegroundBySession is a copy of currently running foreground process
-	// counts per session (allocated per call on cold observation paths only).
-	ForegroundBySession map[string]int
-}
-
-// ProcessStats returns current running process counts across the server. It is
-// safe to call at any time and allocates only the small per-session copy map.
-func (m *Manager) ProcessStats() ProcessStats {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	fg := make(map[string]int, len(m.fgRunningSession))
-	for k, v := range m.fgRunningSession {
-		fg[k] = v
-	}
-	return ProcessStats{
-		ForegroundGlobal:    m.fgRunningGlobal,
-		BackgroundGlobal:    m.runningGlobal,
-		TotalGlobal:         m.fgRunningGlobal + m.runningGlobal,
-		ForegroundBySession: fg,
-	}
-}
-
-// forgetLocked removes one job from the manager's indexes. The caller holds
-// m.mu. Counter slots are released idempotently here so removeWhere on a still
-// running job never leaks process or background counts when its goroutine exits.
+// forgetLocked removes one job from the manager's indexes and consumed order.
+// Log files on disk are never deleted here; they stay governed by the existing
+// tool-output retention sweep. Caller holds m.mu.
 func (m *Manager) forgetLocked(j *job) {
-	m.releaseCountsLocked(j)
-	j.forgotten = true
 	delete(m.byID, j.id)
 	sessions := m.bySession[j.session]
 	for i, candidate := range sessions {
@@ -577,75 +525,89 @@ func (m *Manager) forgetLocked(j *job) {
 	} else {
 		m.bySession[j.session] = sessions
 	}
-}
-
-// releaseCountsLocked releases whichever active counter slots j still holds.
-// The flags are guarded exclusively by m.mu. Caller holds m.mu.
-func (m *Manager) releaseCountsLocked(j *job) {
-	if j.fgCounted {
-		j.fgCounted = false
-		if m.fgRunningSession[j.session] > 0 {
-			m.fgRunningSession[j.session]--
-		}
-		if m.fgRunningSession[j.session] == 0 {
-			delete(m.fgRunningSession, j.session)
-		}
-		if m.fgRunningGlobal > 0 {
-			m.fgRunningGlobal--
-		}
-	}
-	if j.bgCounted {
-		j.bgCounted = false
-		if m.runningSession[j.session] > 0 {
-			m.runningSession[j.session]--
-		}
-		if m.runningSession[j.session] == 0 {
-			delete(m.runningSession, j.session)
-		}
-		if m.runningGlobal > 0 {
-			m.runningGlobal--
+	for i, id := range m.consumedOrder {
+		if id == j.id {
+			m.consumedOrder = append(m.consumedOrder[:i], m.consumedOrder[i+1:]...)
+			break
 		}
 	}
 }
 
-// finishLocked releases active counters once and trims a session's finished
-// jobs (foreground and background alike) to RecentFinished. The caller holds
-// m.mu.
-func (m *Manager) finishLocked(j *job) {
-	m.releaseCountsLocked(j)
-	if j.forgotten {
+// consumeForegroundLocked marks a finished, still-foreground job consumed when
+// a Block caller takes its terminal result. Running jobs, converted jobs, and
+// forgotten jobs are never consumed here. Caller holds m.mu.
+func (m *Manager) consumeForegroundLocked(j *job) {
+	if m.byID[j.id] != j {
 		return
 	}
-
-	sessions := m.bySession[j.session]
-	var finished []*job
-	for _, candidate := range sessions {
-		if candidate.finished() {
-			finished = append(finished, candidate)
-		}
-	}
-	for len(finished) > m.limits.RecentFinished {
-		m.forgetLocked(finished[0])
-		finished = finished[1:]
+	j.mu.Lock()
+	eligible := j.snap.Status != StatusRunning && !j.isBackground
+	j.mu.Unlock()
+	if eligible {
+		m.markConsumedLocked(j)
 	}
 }
 
-// job is one running or finished process.
-type job struct {
-	manager    *Manager
-	id         string
-	session    string
-	workspace  string
-	foreground bool
+// completeDeliveryLocked records the outcome of onComplete for a background
+// job. Delivered jobs enter consumed history (OpenCode completeBackground +
+// consume semantics adapted to keep a bounded in-memory history for
+// SessionSync.Jobs); failed delivery leaves deliveryPending=true and
+// consumed=false so the job and its undelivered marker stay protected.
+// Caller holds m.mu.
+func (m *Manager) completeDeliveryLocked(j *job, delivered bool) {
+	if !delivered {
+		return
+	}
+	j.deliveryPending = false
+	if m.byID[j.id] != j {
+		return
+	}
+	j.mu.Lock()
+	terminalBg := j.snap.Status != StatusRunning && j.isBackground
+	j.mu.Unlock()
+	if terminalBg {
+		m.markConsumedLocked(j)
+	}
+}
 
-	// fgCounted, bgCounted, and forgotten are guarded by Manager.mu only.
-	fgCounted bool
-	bgCounted bool
-	forgotten bool
+// markConsumedLocked appends one eligible consumed job to consumedOrder and
+// trims consumed history to RecentFinished. It is a no-op for jobs that are
+// already consumed or still owe delivery, which guarantees consumedOrder only
+// ever contains consumed && !deliveryPending jobs. Caller holds m.mu.
+func (m *Manager) markConsumedLocked(j *job) {
+	if j.consumed || j.deliveryPending {
+		return
+	}
+	j.consumed = true
+	m.consumedOrder = append(m.consumedOrder, j.id)
+	for len(m.consumedOrder) > m.limits.RecentFinished {
+		id := m.consumedOrder[0]
+		candidate := m.byID[id]
+		if candidate == nil {
+			m.consumedOrder = m.consumedOrder[1:]
+			continue
+		}
+		m.forgetLocked(candidate)
+	}
+}
+
+// job is one running or finished shell process.
+type job struct {
+	manager   *Manager
+	id        string
+	session   string
+	workspace string
+
+	// consumed and deliveryPending are guarded by Manager.mu only.
+	// deliveryPending starts true for every background job and becomes false
+	// only once onComplete confirms durable delivery (OpenCode notificationID
+	// pending protection); it is always false for foreground-only jobs.
+	consumed        bool
+	deliveryPending bool
 
 	mu              sync.Mutex
 	snap            Snapshot
-	converted       bool
+	isBackground    bool
 	timeoutDisabled bool
 	out             *os.File
 	fileBytes       int64
@@ -664,7 +626,7 @@ type job struct {
 func (j *job) backgroundVisible() bool {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	return !j.foreground || j.converted
+	return j.isBackground
 }
 
 // finished reports whether the job's terminal fact is recorded.
@@ -811,7 +773,7 @@ func (j *job) wait(readEnd *os.File) {
 	// be collected, rather than retaining a per-job output buffer.
 	tail := string(j.readTailLocked())
 	snapshot := j.snap
-	converted := j.converted
+	isBackground := j.isBackground
 	j.mu.Unlock()
 
 	// Persist the terminal status and bounded result before signalling done, so
@@ -830,14 +792,15 @@ func (j *job) wait(readEnd *os.File) {
 		}
 	}
 
-	// Run finish accounting (counters + RecentFinished retention) before
-	// closing done so a caller unblocked by <-j.done observes settled counts.
+	// Live counts are computed from snap.Status and snap is already terminal
+	// before close(done); unconsumed foreground results are never trimmed at
+	// finish, so Block waking on done is guaranteed to find its job in byID
+	// unless the session itself was explicitly deleted meanwhile.
 	j.manager.mu.Lock()
-	j.manager.finishLocked(j)
 	closing := j.manager.closed
 	j.manager.mu.Unlock()
 	close(j.done)
-	if closing || (j.foreground && !converted) {
+	if closing || !isBackground {
 		// Shutdown (or an unconverted foreground run) must not deliver a
 		// background completion note. A converted job's persisted marker lets
 		// the next server deliver the outcome once during shutdown.
@@ -846,10 +809,11 @@ func (j *job) wait(readEnd *os.File) {
 
 	j.manager.log.Info("jobs: finished", "job", snapshot.ID,
 		"session", snapshot.SessionID, "status", snapshot.Status)
-	if !j.foreground || converted {
-		j.manager.onUpdate(snapshot)
-	}
-	j.manager.onComplete(Completion{Snapshot: snapshot, Tail: boundTail(tail)})
+	j.manager.onUpdate(snapshot)
+	delivered := j.manager.onComplete(Completion{Snapshot: snapshot, Tail: boundTail(tail)})
+	j.manager.mu.Lock()
+	j.manager.completeDeliveryLocked(j, delivered)
+	j.manager.mu.Unlock()
 }
 
 // cancel requests termination of the process group, if it is still running.

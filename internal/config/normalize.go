@@ -161,29 +161,19 @@ func normalizeExperimental(value any, out map[string]any, ctx *diagnosticContext
 	}
 }
 
-// activeLimitKeys are the positive-integer bounds in limits. Every one of them
-// treats 0 or negative values as "use default" or "disable cap" downstream
-// (e.g. InboxLimit <0 disables inbox cap, SubagentFanOut <=0 restores default 4),
-// so a non-positive project value would loosen rather than tighten a global
-// bound (ADR-0002). All limits.* integers must therefore be >= 1.
-var activeLimitKeys = map[string]bool{
-	"executionsProvider": true,
-	"jobsSession":        true,
-	"jobsGlobal":         true,
-	"ptysWorkspace":      true,
-	"ptysGlobal":         true,
-	"inbox":              true,
-	"subagentDepth":      true,
-	"subagentFanOut":     true,
+// subagentLimitKeys are the remaining active limits keys (ADR-0040). For a
+// project source they must be integers >= 1: 0 or negative downstream resets to
+// built-in defaults rather than tightening (ADR-0002). Global sources are user
+// authority and are not subject to the <1 scope check.
+var subagentLimitKeys = map[string]bool{
+	"subagentDepth":  true,
+	"subagentFanOut": true,
 }
 
-// normalizeLimits drops legacy global/workspace execution quota keys with a
-// warning before project rules or decoding see them, so old global and project
-// documents still load without a scope or type error. Scheduling follows
-// OpenCode V2: executions serialize per session with no global/workspace cap.
-// Active limits must be positive integers (>= 1); non-positive or non-integer
-// values are dropped with an error diagnostic so the inherited positive value
-// survives instead of silently disabling or resetting the limit.
+// normalizeLimits drops removed and legacy limits keys with a warning before
+// project rules or decoding see them, so old global and project documents load
+// without a scope or type error. Active subagentDepth/subagentFanOut project
+// values must be integers >= 1 (ADR-0002); global values are left to decoding.
 func normalizeLimits(value any, path string, ctx *diagnosticContext) map[string]any {
 	object, ok := asMap(value)
 	if !ok {
@@ -196,20 +186,19 @@ func normalizeLimits(value any, path string, ctx *diagnosticContext) map[string]
 		case "executionsGlobal", "executionsWorkspace":
 			ctx.add(SeverityWarning, CodeUnknownKey, joinPath(path, key),
 				"legacy execution limit is ignored; global and per-workspace execution quotas were removed")
+		case "executionsProvider", "jobsSession", "jobsGlobal", "ptysWorkspace", "ptysGlobal", "inbox":
+			ctx.add(SeverityWarning, CodeUnknownKey, joinPath(path, key),
+				"removed limits key is ignored; limits now only configures subagentDepth and subagentFanOut")
 		default:
-			if activeLimitKeys[key] {
+			if subagentLimitKeys[key] && ctx.scope == ScopeProject {
 				number, isInt := asInt64(object[key])
 				if !isInt {
-					ctx.add(SeverityError, CodeInvalidType, joinPath(path, key), "limit value must be an integer >= 1")
+					ctx.add(SeverityError, CodeInvalidType, joinPath(path, key), "project limit value must be an integer >= 1")
 					continue
 				}
 				if number < 1 {
-					if ctx.scope == ScopeProject {
-						ctx.add(SeverityError, CodeScopeViolation, joinPath(path, key),
-							"project limit must be a positive integer (>= 1); non-positive values can disable or reset limits and are not a tightening")
-					} else {
-						ctx.add(SeverityError, CodeInvalidType, joinPath(path, key), "limit value must be an integer >= 1")
-					}
+					ctx.add(SeverityError, CodeScopeViolation, joinPath(path, key),
+						"project subagent limit must be >= 1 to tighten rather than disable or reset the limit")
 					continue
 				}
 			}
@@ -652,8 +641,6 @@ func applyProjectRules(tree, base map[string]any, ctx *diagnosticContext) map[st
 
 	// Limits, retention, and output caps may only lower a value.
 	lowerSection(tree, base, "limits", []string{
-		"executionsProvider",
-		"jobsSession", "jobsGlobal", "ptysWorkspace", "ptysGlobal", "inbox",
 		"subagentDepth", "subagentFanOut",
 	}, ctx)
 	lowerSection(tree, base, "retention", []string{"toolOutputHours"}, ctx)

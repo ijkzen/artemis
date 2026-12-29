@@ -213,3 +213,16 @@ func (g *gateParallelTool) Prepare(json.RawMessage, *tool.Env) (*tool.Plan, erro
 		return &tool.Result{Content: []protocol.ToolContentPart{{Type: "text", Text: "ok"}}}, nil
 	}}, nil
 }
+
+func countEventTypes(t *testing.T, store *state.Store, sessionID string) map[string]int {
+	t.Helper()
+	events, err := store.ReadEvents(context.Background(), sessionID, 0, 1<<62, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := make(map[string]int)
+	for _, e := range events {
+		out[e.Type]++
+	}
+	return out
+}

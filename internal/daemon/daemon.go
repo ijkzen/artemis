@@ -491,11 +491,10 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 		},
 	})
 
-	globalSettings := configManager.Global().Settings
 	var runtime *agent.Runtime
 	jobsManager := jobs.New(jobs.Options{
 		Dir:             toolOutputDir,
-		Limits:          applyJobsLimitSettings(opts.Jobs, globalSettings.Limits),
+		Limits:          opts.Jobs,
 		Logger:          logger,
 		BackgroundStore: store,
 		OnUpdate: func(job jobs.Snapshot) {
@@ -510,7 +509,7 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 				EndedAt:   job.EndedMs,
 			})
 		},
-		OnComplete: func(job jobs.Completion) {
+		OnComplete: func(job jobs.Completion) bool {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			var err error
@@ -528,7 +527,7 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 			}
 			if err != nil {
 				logger.Warn("daemon: deliver job completion", "job", job.ID, "error", err)
-				return
+				return false
 			}
 			// A live completion is a steer item: an idle session starts an
 			// execution, and a running turn picks it up at the next boundary.
@@ -536,9 +535,10 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 			if runtime != nil {
 				runtime.Wake(ctx, job.SessionID, job.WorkspaceID)
 			}
+			return true
 		},
 	})
-	ptyManager := pty.New(pty.Options{Limits: applyPTyLimitSettings(opts.PTY, globalSettings.Limits), Logger: logger})
+	ptyManager := pty.New(pty.Options{Limits: opts.PTY, Logger: logger})
 	questions := question.NewBroker(question.Options{
 		Logger:  logger,
 		Publish: publish,
@@ -665,6 +665,7 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 	})
 	automationDispatcher := &automationDispatcher{store: store, logger: logger}
 	automationService := automation.New(store, automationDispatcher, automation.Options{Logger: logger})
+	globalSettings := configManager.Global().Settings
 	tools := tool.NewRuntime(tool.Options{
 		Gate:                  gate,
 		Logger:                logger,
@@ -686,7 +687,6 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 	})
 
 	agentOpts := applyAgentLimitSettings(opts.Agent, globalSettings)
-	agentOpts = applyProviderLimitWorkspaceResolver(agentOpts, store, configManager)
 	agentOpts = applyHarnessAgentSettings(agentOpts, globalSettings.Harness)
 	agentOpts.Logger = logger
 	agentOpts.Tools = tools
@@ -1509,65 +1509,6 @@ func applyAgentLimitSettings(opts agent.Options, settings config.Settings) agent
 	}
 	if opts.MaxSubagentFanOut <= 0 {
 		opts.MaxSubagentFanOut = settings.Limits.SubagentFanOut
-	}
-	// InboxLimit only treats <0 as explicit disable in agent.Options, so map
-	// config inbox when caller left InboxLimit==0. ExecutionsProvider <0 is
-	// explicit Go opt-out of the limiter; map positive config limit when ==0.
-	if opts.InboxLimit == 0 && settings.Limits.Inbox > 0 {
-		opts.InboxLimit = settings.Limits.Inbox
-	}
-	if opts.ExecutionsProvider == 0 && settings.Limits.ExecutionsProvider > 0 {
-		opts.ExecutionsProvider = settings.Limits.ExecutionsProvider
-	}
-	return opts
-}
-
-// applyJobsLimitSettings maps config limits.jobsSession/jobsGlobal into jobs
-// limits without overwriting explicit daemon.Options.Jobs injections.
-func applyJobsLimitSettings(lim jobs.Limits, s config.Limits) jobs.Limits {
-	if lim.ActivePerSession <= 0 && s.JobsSession > 0 {
-		lim.ActivePerSession = s.JobsSession
-	}
-	if lim.ActiveGlobal <= 0 && s.JobsGlobal > 0 {
-		lim.ActiveGlobal = s.JobsGlobal
-	}
-	return lim
-}
-
-// applyPTyLimitSettings maps config limits.ptysWorkspace/ptysGlobal into PTY
-// limits without overwriting explicit daemon.Options.PTY injections.
-func applyPTyLimitSettings(lim pty.Limits, s config.Limits) pty.Limits {
-	if lim.PerWorkspace <= 0 && s.PTYsWorkspace > 0 {
-		lim.PerWorkspace = s.PTYsWorkspace
-	}
-	if lim.Global <= 0 && s.PTYsGlobal > 0 {
-		lim.Global = s.PTYsGlobal
-	}
-	return lim
-}
-
-// applyProviderLimitWorkspaceResolver attaches the per-workspace effective
-// executionsProvider resolver using cached/once-resolved config settings (no
-// per-attempt file parse) and clamping to the global cap so project config can
-// only tighten, never raise (ADR-0002, ADR-0036).
-func applyProviderLimitWorkspaceResolver(opts agent.Options, store *state.Store, manager *config.Manager) agent.Options {
-	if opts.ExecutionsProvider <= 0 || opts.ExecutionsProviderForWorkspace != nil || manager == nil || store == nil {
-		return opts
-	}
-	globalCap := opts.ExecutionsProvider
-	opts.ExecutionsProviderForWorkspace = func(ctx context.Context, workspaceID string) int {
-		if workspaceID == "" {
-			return globalCap
-		}
-		ws, err := store.GetWorkspace(ctx, workspaceID)
-		if err != nil || ws == nil || ws.Root == "" {
-			return globalCap
-		}
-		v := manager.CachedOrResolveSettings(ws.Root).Limits.ExecutionsProvider
-		if v <= 0 || v > globalCap {
-			return globalCap
-		}
-		return v
 	}
 	return opts
 }

@@ -63,7 +63,7 @@ func TestHandoffAfterTimeoutLatchSettlesCompletedAndNotifiesOnce(t *testing.T) {
 	m := New(Options{
 		Dir:             filepath.Join(t.TempDir(), "logs"),
 		BackgroundStore: store,
-		OnComplete:      func(c Completion) { completions <- c },
+		OnComplete:      func(c Completion) bool { completions <- c; return true },
 	})
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

@@ -52,7 +52,7 @@ var providerAndRuntimeCodes = []string{
 	"invalid_request", "context_overflow", "payload_too_large", "policy_denied",
 	"quota_exceeded", "unsupported", "incomplete_stream", "model_repetition_loop",
 	"internal_error", "panic", "inactivity", "compaction_failed", "compaction.failed",
-	"compaction.interrupted", "nothing_to_compact", "resume_exhausted", "budget_exceeded",
+	"compaction.interrupted", "nothing_to_compact", "resume_exhausted",
 }
 
 var (
@@ -67,11 +67,6 @@ var (
 	tokenTypeNormalizer       = enumNormalizer("input", "output", "reasoning", "cache_read", "cache_write")
 	dropReasonNormalizer      = enumNormalizer("capacity", "queue_full")
 	genAIOperationNormalizer  = enumNormalizer("invoke_agent", "chat", "execute_tool", "compaction")
-
-	requestKindNormalizer     = enumNormalizer("primary", "compaction", "title", "generate")
-	admissionQueueOutcome     = enumNormalizer("granted", "aborted")
-	admissionAttemptOutcome   = enumNormalizer("succeeded", "throttled", "failed_transient", "ended")
-	budgetDimensionNormalizer = enumNormalizer("steps", "tokens", "cost_usd", "wall_clock")
 
 	outcomeLabel = labelSpec{key: "outcome", normalize: normalizeOutcome}
 	roleLabel    = labelSpec{key: "model_role", normalize: normalizeModelRole}
@@ -96,13 +91,6 @@ var metricSpecs = []metricSpec{
 	durationMetric("artemis.tool.cleanup.duration", "Time spent joining started tools during step cleanup.", outcomeLabel),
 	durationMetric("artemis.model.retry.backoff.duration", "Retry backoff sleep duration.", roleLabel),
 	durationMetric("artemis.agent.context_load.duration", "One loadConversation full snapshot load duration."),
-	durationMetric("artemis.provider.admission.queue_wait.duration", "Strict provider admission queue wait duration before a stream permit is granted (or aborted while queued).",
-		labelSpec{key: "outcome", normalize: admissionQueueOutcome}),
-	counterMetric("artemis.provider.admission.attempts", "Physical provider model attempts by request kind and admission-controller settle signal.", false,
-		labelSpec{key: "request_kind", normalize: requestKindNormalizer},
-		labelSpec{key: "outcome", normalize: admissionAttemptOutcome}),
-	counterMetric("artemis.agent.budget.exceeded", "Hard agent-tree budget exhaustions by tripping dimension.", false,
-		labelSpec{key: "budget", normalize: budgetDimensionNormalizer}),
 	{
 		name: "artemis.model.call.attempts", help: "Physical provider attempts per logical model call.",
 		kind: kindAttempts, labels: []labelSpec{roleLabel}, bounds: attemptCountBounds,

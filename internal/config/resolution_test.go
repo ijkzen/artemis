@@ -218,7 +218,7 @@ func TestProjectConfigCannotWidenAuthority(t *testing.T) {
 		"shell": {"path": "/bin/global"},
 		"permissions": {"rules": [{"action": "read", "resource": "*", "effect": "allow"}]},
 		"policies": [{"action": "tool.use", "resource": "*", "effect": "deny"}],
-		"limits": {"executionsProvider": 8, "inbox": 100},
+		"limits": {"executionsProvider": 8, "inbox": 100, "subagentFanOut": 8},
 		"retention": {"toolOutputHours": 168},
 		"snapshot": {"enabled": true},
 		"providers": {
@@ -240,7 +240,7 @@ func TestProjectConfigCannotWidenAuthority(t *testing.T) {
 			{"action": "tool.use", "resource": "*", "effect": "allow"},
 			{"action": "tool.use", "resource": "rm *", "effect": "deny"}
 		],
-		"limits": {"executionsProvider": 99, "inbox": 10},
+		"limits": {"executionsProvider": 99, "inbox": 10, "subagentFanOut": 4},
 		"retention": {"toolOutputHours": 48},
 		"snapshot": {"enabled": false, "steps": 5},
 		"providers": {
@@ -267,11 +267,14 @@ func TestProjectConfigCannotWidenAuthority(t *testing.T) {
 	if got, want := settings.Shell.Path, "/bin/global"; got != want {
 		t.Errorf("shell path = %q, want the global value", got)
 	}
-	if got, want := settings.Limits.ExecutionsProvider, 8; got != want {
-		t.Errorf("executionsProvider = %d, want the global cap %d", got, want)
+	if got, want := settings.Limits.SubagentFanOut, 4; got != want {
+		t.Errorf("subagentFanOut = %d, want the lowered project value %d", got, want)
 	}
-	if got, want := settings.Limits.Inbox, 10; got != want {
-		t.Errorf("inbox = %d, want the lowered project value %d", got, want)
+	if got, want := settings.Limits.SubagentDepth, int64(1); got != want {
+		t.Errorf("subagentDepth = %d, want default %d", got, want)
+	}
+	if _, ok := resolved.Values()["limits"].(map[string]any)["subagentFanOut"]; !ok {
+		t.Errorf("resolved limits values = %v, want subagentFanOut present", resolved.Values()["limits"])
 	}
 	if settings.Snapshot.Enabled == nil || !*settings.Snapshot.Enabled {
 		t.Errorf("snapshot enabled = %v, want true; project cannot disable it", settings.Snapshot.Enabled)
@@ -346,7 +349,8 @@ func TestLegacyExecutionQuotaKeysAreIgnoredWithWarning(t *testing.T) {
 			"executionsGlobal": 99,
 			"executionsWorkspace": "unlimited",
 			"jobsGlobal": 100,
-			"inbox": 25
+			"inbox": 25,
+			"subagentFanOut": 5
 		}
 	}`)
 
@@ -382,26 +386,30 @@ func TestLegacyExecutionQuotaKeysAreIgnoredWithWarning(t *testing.T) {
 	}
 
 	limits := resolved.Settings.Limits
-	if limits.ExecutionsProvider != 12 || limits.JobsSession != 20 || limits.JobsGlobal != 90 ||
-		limits.Inbox != 25 || limits.SubagentDepth != 3 || limits.SubagentFanOut != 6 {
-		t.Errorf("other limits changed: %+v", limits)
+	wantLimits := (config.Limits{SubagentDepth: 3, SubagentFanOut: 5})
+	if limits != wantLimits {
+		t.Errorf("limits = %+v, want %+v (inherited depth=3, tightened fanOut=5)", limits, wantLimits)
 	}
-	scopeViolationOnJobs := false
+	scopeViolationOnRemoved := false
+	jobsGlobalWarned := false
 	for _, d := range resolved.Diagnostics {
 		if d.Path == "limits.jobsGlobal" && d.Code == config.CodeScopeViolation {
-			scopeViolationOnJobs = true
+			scopeViolationOnRemoved = true
+		}
+		if d.Path == "limits.jobsGlobal" && d.Code == config.CodeUnknownKey && d.Severity == config.SeverityWarning && d.Source == projectPath {
+			jobsGlobalWarned = true
 		}
 	}
-	if !scopeViolationOnJobs {
-		t.Errorf("project jobsGlobal raise was not rejected by tighten-only rules: %+v", resolved.Diagnostics)
+	if scopeViolationOnRemoved || !jobsGlobalWarned {
+		t.Errorf("removed jobsGlobal must warn-drop without scope violation: %+v", resolved.Diagnostics)
 	}
 
 	encoded, err := json.Marshal(limits)
 	if err != nil {
 		t.Fatalf("marshal Limits: %v", err)
 	}
-	if strings.Contains(string(encoded), "executionsGlobal") || strings.Contains(string(encoded), "executionsWorkspace") {
-		t.Errorf("serialized Limits still exposes legacy keys: %s", encoded)
+	if string(encoded) != `{"subagentDepth":3,"subagentFanOut":5}` {
+		t.Errorf("serialized Limits = %s, want only subagentDepth and subagentFanOut", encoded)
 	}
 }
 
@@ -419,16 +427,16 @@ func TestInvalidDocumentsProduceDiagnosticsAndStillLoad(t *testing.T) {
 
 	f := newFixture(t)
 	writeFile(t, filepath.Join(f.configHome, "artemis.json"), `{"model": "global",`)
-	writeFile(t, filepath.Join(f.configHome, "artemis.jsonc"), `{"model": "global-jsonc", "limits": {"inbox": 50}, "providers": {"local": {"baseURL": "http://127.0.0.1:11434/v1", "auth": {"type": "none"}}}}`)
-	writeFile(t, filepath.Join(f.root, "artemis.json"), `{"model": "local/project", "permissions": {"rules": "not-an-array"}, "limits": {"inbox": 20}}`)
+	writeFile(t, filepath.Join(f.configHome, "artemis.jsonc"), `{"model": "global-jsonc", "limits": {"subagentFanOut": 6}, "providers": {"local": {"baseURL": "http://127.0.0.1:11434/v1", "auth": {"type": "none"}}}}`)
+	writeFile(t, filepath.Join(f.root, "artemis.json"), `{"model": "local/project", "permissions": {"rules": "not-an-array"}, "limits": {"subagentFanOut": 3}}`)
 
 	manager := newManager(t, f, config.Options{})
 	resolved := manager.Resolve(f.root)
 	if got, want := resolved.Settings.Model, "local/project"; got != want {
 		t.Errorf("model = %q, want %q; an invalid leaf is dropped, not the document", got, want)
 	}
-	if got, want := resolved.Settings.Limits.Inbox, 20; got != want {
-		t.Errorf("inbox = %d, want %d", got, want)
+	if got, want := resolved.Settings.Limits.SubagentFanOut, 3; got != want {
+		t.Errorf("subagentFanOut = %d, want %d", got, want)
 	}
 	hasDiagnostic(t, resolved.Diagnostics, config.CodeParse)
 	hasDiagnostic(t, resolved.Diagnostics, config.CodeInvalidType)
@@ -611,7 +619,7 @@ func TestMergeSemantics(t *testing.T) {
 		"instructions": ["global.md"],
 		"permissions": {"rules": [{"action": "read", "resource": "*", "effect": "allow"}]},
 		"policies": [{"action": "tool.use", "resource": "git *", "effect": "deny"}],
-		"limits": {"inbox": 100, "jobsGlobal": 64},
+		"limits": {"subagentFanOut": 8, "subagentDepth": 2},
 		"retention": {"toolOutputHours": 72},
 		"skills": ["global-skill"]
 	}`)
@@ -624,7 +632,7 @@ func TestMergeSemantics(t *testing.T) {
 		"instructions": ["project.md"],
 		"permissions": {"rules": [{"action": "edit", "resource": "*", "effect": "ask"}]},
 		"policies": [{"action": "tool.use", "resource": "rm *", "effect": "deny"}],
-		"limits": {"inbox": 25},
+		"limits": {"subagentFanOut": 3},
 		"retention": {"toolOutputHours": 10},
 		"skills": ["project-skill"],
 		"disabled": ["plan"]
@@ -665,8 +673,8 @@ func TestMergeSemantics(t *testing.T) {
 	if got, want := strings.Join(settings.Skills, ","), "project-skill"; got != want {
 		t.Errorf("skills = %q, want replacement %q", got, want)
 	}
-	if settings.Limits.Inbox != 25 || settings.Limits.JobsGlobal != 64 {
-		t.Errorf("limits = %+v, want object merge over the global values", settings.Limits)
+	if settings.Limits.SubagentFanOut != 3 || settings.Limits.SubagentDepth != 2 {
+		t.Errorf("limits = %+v, want object merge over the global values (fanOut=3, depth=2)", settings.Limits)
 	}
 	if settings.Retention.ToolOutputHours != 10 {
 		t.Errorf("retention toolOutputHours = %d, want 10", settings.Retention.ToolOutputHours)

@@ -286,39 +286,6 @@ func (m *Manager) cached(key string) *Resolved {
 	return m.spaces[key]
 }
 
-// CachedSettings returns the most recently resolved Settings for root without
-// re-reading or re-parsing any configuration file. It never calls m.resolve:
-// callers on hot paths (such as per-turn provider admission) can read limits at
-// zero disk/CPU parse cost. When root has not been resolved/watched yet it falls
-// back to the cached global settings (falling back to built-in defaults only
-// before initial global resolution completes). Cached values are refreshed by
-// the watcher's refresh path and Reload/ReloadAll.
-func (m *Manager) CachedSettings(root string) Settings {
-	if r := m.cached(root); r != nil {
-		return r.Settings
-	}
-	if r := m.cached(""); r != nil {
-		return r.Settings
-	}
-	return DefaultSettings()
-}
-
-// CachedOrResolveSettings returns cached settings for root when present
-// (zero disk/parse cost) and resolves root once on first cache miss so
-// project-tightened limits apply immediately without waiting for the next
-// watcher event. Subsequent calls for the same root hit m.spaces cache and the
-// watcher's refresh path keeps them current on source edits. Use this instead
-// of calling Resolve on every hot-path request.
-func (m *Manager) CachedOrResolveSettings(root string) Settings {
-	if r := m.cached(root); r != nil {
-		return r.Settings
-	}
-	if root == "" {
-		return m.Global().Settings
-	}
-	return m.Resolve(root).Settings
-}
-
 // watchSpecs returns the sources whose edits belong to one wake key. A
 // workspace key excludes the global sources because a global edit wakes the
 // global key and refreshes every workspace from there.

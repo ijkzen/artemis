@@ -305,23 +305,22 @@ contract, keeping Artemis's `<subagent>` result envelope and #2/#3 event orderin
   quotas (formerly 8 and 2) and cross-workspace round-robin were an Artemis local extension and are
   removed, so every idle session with runnable work starts immediately and only same-session
   executions serialize. Legacy `limits.executionsGlobal` and `limits.executionsWorkspace` keys are
-  ignored with a warning; `executionsProvider` and the other resource limits still apply.
-  Every active `limits.*` integer value must be **`>= 1`**: non-positive or non-integer
-  values are dropped with an error diagnostic (`config_project_scope_violation` for project
-  values `< 1`, because 0/negative disables or resets caps downstream rather than
-  tightening), so the inherited positive value survives (ADR-0002 amendment, ADR-0036).
-  `executionsProvider` (default 4) bounds **per-provider physical model-stream attempts**
-  for **strict** (subagent `depth > 0`, automation, headless) work — never logical session
-  executions, and never held during tool runs or retry backoff: strict waits queue fairly
-  (per-run FIFO, round-robin across run IDs) under an AIMD effective cap hard-bounded by
-  `min(global executionsProvider, per-workspace effective executionsProvider)` and shared
-  `Retry-After` cooldown (rate-limit only, never quota-exhaustion 429). Interactive root
-  user turns run in observer mode (immediately admitted, counted in provider `inFlight`,
-  shared cooldown on retries). Daemon also maps `limits.inbox`, `limits.jobsSession`/
-  `jobsGlobal` (background job slots; converted foreground jobs re-check caps and count on
-  handoff), and `limits.ptysWorkspace`/`ptysGlobal` when Go callers do not explicitly inject
-  those limits. Foreground shells count in the process envelope and obey `RecentFinished`
-  retention without consuming background slots. Details and defaults in ADR-0036.
+  `subagentDepth` (default 1) and `subagentFanOut` (default 4) are the **only** active
+  `limits` configuration keys (ADR-0040). Legacy `limits.executionsGlobal` and
+  `limits.executionsWorkspace` plus removed `limits.executionsProvider`,
+  `limits.jobsSession`, `limits.jobsGlobal`, `limits.ptysWorkspace`,
+  `limits.ptysGlobal`, and `limits.inbox` keys are dropped with a `config_unknown_key`
+  **warning** (never a load failure, never a scope violation, never present in
+  `Settings.Limits` or `GET /config` `values.limits`).
+  Project-sourced `subagentDepth`/`subagentFanOut` values must be integers **`>= 1`**
+  (project `< 1` → `config_project_scope_violation`, non-integer → `config_invalid_type`),
+  because `0` resets to the built-in default downstream rather than tightening; global
+  user configuration is **not** subject to that `< 1` rejection rule (ADR-0002 amendment,
+  ADR-0040). There is **no per-provider model request concurrency cap** and **no default
+  automation/headless token/cost/wall-clock budget** (`harness.maxSteps` remains optional,
+  `0` = unlimited). PTY limits remain fixed built-in defaults `8`/workspace and `16`/global
+  (`pty.ErrLimit` / `429 pty_limit`); inbox pending-item limit remains fixed
+  `DefaultInboxLimit = 100` (neither is configurable via `limits`).
 - **Foreground, background, and Job join**:
   - Foreground creates or joins the child's execution and blocks the tool call until the admitted
     inbox item reaches a consumed terminal boundary and the child actor has flushed its terminal
@@ -811,8 +810,10 @@ Metadata adds `{jobID, outputPath, status: "running"}`. The tool call completes;
   running. There is no per-job in-memory output ring on the Go heap. `GET .../jobs/{jobID}` reads
   up to the last `RingBytes` (default 1 MiB) window from the log file via `ReadAt`, and the
   completion `<tail>` is computed from a transient bounded read of that log file window.
-- Limits: 16 active jobs per session, 64 global, configurable (#8). Over a limit fails the call
-  with `job_limit`.
+- Active counts: background shell jobs have **no per-session or server-wide active-count
+  limit** (OpenCode V2 `Job.start` parity, ADR-0040). The former local 16-per-session / 64-global
+  caps, the `job_limit` shell tool error, and `limits.jobsSession`/`limits.jobsGlobal` config keys
+  are removed; `jobs.Limits` configures only output bounds and `RecentFinished` history size.
 - Completion delivery: when the job exits, times out, or is cancelled, the server injects a
   session inbox item with `source: {type: "job", jobID}`, `delivery: "steer"` and a text body:
 
@@ -831,9 +832,18 @@ Exited with code 1
 - Transient `session.job.updated {jobID, sessionID, status, command, exitCode?, signal?,
   startedAt, endedAt?}` lets clients render job cards. The in-memory job registry is
   process-local: a restart drops `ListJobs`/`GetJob` entries and never revives a running
-  process, while the already-completed tool call stays successful. Recently finished jobs
-  (last 25 per session) keep their metadata (status, command, timestamps, exit code, log path)
-  in memory for the UI — only metadata, no output buffer.
+  process, while the already-completed tool call stays successful. In-memory retention uses
+  **consumed history** (OpenCode V2 `Job.consume`, ADR-0040): up to `RecentFinished` (default 25,
+  process-wide across sessions) finished jobs marked `consumed` and with no undelivered
+  background completion (`deliveryPending == false`), ordered by first consumption/delivery.
+  A foreground result becomes consumed only when `Block` hands it to the caller; a background
+  result becomes consumed only after `OnComplete` durably admits its completion to the inbox
+  (marker deleted in the same transaction; `OnComplete` returns `false` on delivery failure so
+  it stays protected). Running jobs, undelivered background completions, and unconsumed
+  foreground results are **never** evicted by `RecentFinished`. Pure foreground jobs never
+  appear in `ListJobs`/`SessionSync.Jobs` even while retained in consumed history. Evicted
+  entries lose only their in-memory index entry (no output buffer is retained in memory);
+  their log files stay on disk for the tool-output retention sweep.
 - **Session background control (`POST /api/v1/sessions/{id}/background`, `sdk.Client.BackgroundSession`)**:
   Moves every currently **blocking foreground** shell and subagent tool call of the session to
   background without killing the process or child and without interrupting the current
@@ -843,18 +853,23 @@ Exited with code 1
   message, no wake. Already-background jobs/subagents are untouched and never gain a second
   marker or watcher.
   - Foreground shells run under the job manager's process-group, log-file, and timeout lifecycle
-    (`StartForeground`) but create **no marker**, consume **no background active-job limit**, and
-    stay **out of `ListJobs`/`WorkspaceCount`** until handed off. If one finishes before handoff,
-    the shell tool returns its ordinary foreground result/failure and never emits `OnComplete`
-    notification delivery or marker writes. If context is cancelled while still foreground,
-    `Block` kills and joins the process group as before.
-  - On handoff, each foreground shell persists its `running` marker **before** closing the
-    handoff channel (`backgrounded` channel vs. `done` selection re-checks `converted` under the
-    job lock), disables its foreground timeout (V2 `shell.timeout(id, 0)`), and unblocks `Block`
-    with the standard `background: true` running result (`status: "running"` metadata). A
-    process that exits concurrently with handoff still has `converted` latched first, so the
-    model receives `running` and the completion notification arrives later exactly once (V2's
-    recoverable finish-before-background rule).
+    (`StartForeground`) but create **no marker** and stay **out of `ListJobs`/`WorkspaceCount`**
+    until handed off. If one finishes before handoff, the shell tool returns its ordinary
+    foreground result/failure and never emits `OnComplete` notification delivery or marker
+    writes. If context is cancelled while still foreground, `Block` kills and joins the process
+    group as before. Unconverted foreground jobs are never evicted before `Block` consumes them.
+  - On handoff, each foreground shell persists its `running` marker **before** setting
+    `isBackground` / closing the handoff channel (`block` reads `isBackground` under the job
+    lock after waking on `backgrounded` or `done`), disables its foreground timeout
+    (V2 `shell.timeout(id, 0)`), marks delivery pending (`deliveryPending = true`), and unblocks
+    `Block` with the standard `background: true` running result (`status: "running"` metadata).
+    Conversion is unconditional with respect to job count (no capacity check, never partial on
+    capacity); a process that finishes concurrently with handoff is serialized under `m.mu` /
+    `j.mu` (handoff only converts `status == running` jobs under `j.mu`, and settle reads terminal
+    status and `isBackground` in the same `j.mu` section), so every converted job has its terminal
+    marker update before `done` closes and delivers `OnComplete` exactly once unless shutdown or
+    delivery-failure retention protection intervenes (restart marker recovery still owns any
+    unadmitted marker).
   - When at least one task converted (shell + subagent combined), the server appends **one**
     durable user-role `message.created` with `notice: "synthetic"` and no inbox item, so the next
     Step's rebuilt provider request carries it directly after the Step's assistant/tool-result
@@ -1379,7 +1394,8 @@ The approval UI is #15/#16's; this section only fixes the payload.
   /api/v1/sessions/{id}/move` (`worktreeID` or `directory`, §5.5 move controls).
 - Inbox `source` types: add `{type: "job", jobID}` and `{type: "subagent", subagentID}`.
 - HTTP error codes: `question_not_pending` (404), `already_replied` (409), `invalid_answers`
-  (400), plus `429 job_limit` already in #8.
+  (400). Job endpoints have no count-cap `429 job_limit` (removed in ADR-0040; `job_limit` is
+  not produced by the server or shell tool); PTY creation retains `429 pty_limit`.
 - Session revert is removed from current capability boundaries: `POST /api/v1/sessions/{id}/revert/stage`,
   `POST /api/v1/sessions/{id}/revert/commit`, and `DELETE /api/v1/sessions/{id}/revert` are not routed,
   and `RevertRequest`/`RevertFile`/`Revert`, the sync `revert` field, the `revert` meta capability, and
