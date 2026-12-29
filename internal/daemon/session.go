@@ -160,6 +160,13 @@ func (h *Handler) DeleteSession(ctx context.Context, params protocol.DeleteSessi
 			h.ptys.ReleaseSession(id)
 		}
 	}
+	if h.runtime != nil {
+		// Evict rebuildable per-session memory caches (snapshotDisabled,
+		// snapshot repo cache) while the BeginDeleteTree reservation prevents
+		// new executions on these sessions. Compaction locks self-clean at
+		// refs==0 and must not be force-deleted.
+		h.runtime.CleanupSessionCaches(ctx, reserved)
+	}
 	if err := h.store.DeleteSession(ctx, sessionID); err != nil {
 		return notFound(err, "session_not_found", "session not found")
 	}

@@ -241,9 +241,47 @@ func (r *Runtime) contextDone() <-chan struct{} {
 	return r.ctx.Done()
 }
 
-func (r *Runtime) compactionMutex(sessionID string) *sync.Mutex {
-	lock, _ := r.compactLocks.LoadOrStore(sessionID, &sync.Mutex{})
-	return lock.(*sync.Mutex)
+// compactLockEntry is one refcounted per-session compaction mutex. refs counts
+// holders + goroutines waiting inside e.mu.Lock(); both refs changes happen
+// under r.compactLockMu. entry is always a pointer (embedded sync.Mutex never copied).
+type compactLockEntry struct {
+	mu   sync.Mutex
+	refs int
+}
+
+// lockCompaction acquires the per-session compaction lock safely under a
+// refcounted map entry and returns an unlock closure. Classic pattern: lookup
+// and refs++ happen together inside compactLockMu BEFORE e.mu.Lock(), so an
+// entry is deleted from r.compactLocks ONLY when refs == 0 — guaranteeing NO
+// goroutine still holds or is about to lock its e.mu. A naive sync.Map.Delete
+// on a *sync.Mutex can hand out two concurrent locks for one session (ABA); this
+// cannot. Side benefit: entries self-clean when compaction/waiters finish, so
+// even sessions never deleted do not accumulate lock entries at idle (P2-5).
+func (r *Runtime) lockCompaction(sessionID string) func() {
+	r.compactLockMu.Lock()
+	if r.compactLocks == nil {
+		r.compactLocks = make(map[string]*compactLockEntry)
+	}
+	e := r.compactLocks[sessionID]
+	if e == nil {
+		e = &compactLockEntry{}
+		r.compactLocks[sessionID] = e
+	}
+	e.refs++
+	r.compactLockMu.Unlock()
+
+	e.mu.Lock()
+	return func() {
+		// Unlock e.mu BEFORE decrementing refs so no next holder is still inside
+		// its critical section while we drop our map reference.
+		e.mu.Unlock()
+		r.compactLockMu.Lock()
+		e.refs--
+		if e.refs == 0 {
+			delete(r.compactLocks, sessionID)
+		}
+		r.compactLockMu.Unlock()
+	}
 }
 
 func (r *Runtime) registerCompactionWaiter(id string) chan struct{} {
@@ -955,9 +993,8 @@ func (r *Runtime) runCompaction(ctx context.Context, sessionID string, target co
 // compaction lock (nil if skip/exit happened before any snapshot load). The
 // snapshot itself is never mutated by compaction split or pending trimming.
 func (r *Runtime) runCompactionWithSnapshot(ctx context.Context, sessionID string, target compactionTarget, trigger protocol.CompactionTrigger, controlID string, snapshotOut **conversationSnapshot) (retRecord *state.Compaction, retSkipped bool, retErr error) {
-	lock := r.compactionMutex(sessionID)
-	lock.Lock()
-	defer lock.Unlock()
+	unlockCompaction := r.lockCompaction(sessionID)
+	defer unlockCompaction()
 
 	// A coalesced or retried manual control may have already settled before we
 	// acquired the per-session lock. Never execute it twice.

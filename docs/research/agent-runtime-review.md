@@ -316,7 +316,7 @@ invoke_agent（gen_ai.operation.name=invoke_agent，每个 execution 唯一 root
 
 ### P2-5：部分 per-session 缓存没有删除生命周期
 
-**状态：源码确定，单次占用小，但常驻 Server 下会单调累积。**
+**状态：已修复（Phase 2 子项 4 完成，ADR-0034）**。`compactLocks` 改为带引用计数 `refs` 的条目池（`refs==0` 才从 map 删除），不仅删会话清理，平时 compaction 与所有等待者释放后条目就自洁归零，空闲会话零残留；`snapshot.Manager.repos` 改为 `refs` 租约 + `retire` 延迟回收（同一 shadow 目录全局最多一个 `*repository` 实例，绝不破坏 `repo.mu`/`index.lock` 不变量）；`snapshotDisabled` 按 session/workspace 清理并接入 `DeleteSession`/`DeleteWorkspace`。正式 `RuntimeSessionChurn` 实测 N=1,000/10,000（非 git）与 N=1,000（git）三类缓存残余条目全部精确 **0**，goroutine 差值全部 **0**（详见 §8.4）。磁盘 shadow git 对象仍遵循 ADR-0021 不动。
 
 - `Runtime.compactLocks` 只 `LoadOrStore`，全仓没有对应 `Delete`：`internal/agent/agent.go:379-382`、`internal/agent/compaction.go:243-246`。
 - `snapshotDisabled` 对非 Git session 记录标记，只在以后 capture 成功时删除：`internal/agent/snapshot.go:14-41`；session 删除没有对应清理。
@@ -394,7 +394,8 @@ invoke_agent（gen_ai.operation.name=invoke_agent，每个 execution 唯一 root
 - **已完成 P1-1**：先将 auto 未压缩路径读取 2→1、实际压缩路径复用已重建 request 3→2，再将 checkpoint active boundary 下推到单只读事务的 SQL 查询（带 legacy 兼容分支）；两步归因拆分与前后基准对比见 §8.1 与 ADR-0031。
 - **已完成 P1-2**：统一 `ToolCancelGrace`（默认 250ms，ZCode 对齐、Phase 1 基线校准余量）有界取消契约，合成 `outcome_unknown` 工具终态与迟到结果原子互斥，straggler 计数持续可见；前后 Cancellation 基准对比见 §8.2 与 ADR-0032。
 - **已完成 P1-3**：只对显式 `ReadOnlyTool` 且已干净 settle 的工具实现 committed-result 恢复（runtime 主动重调旧工具 = 0），`partial_unsettled`（aborted/unknown）与 `ineligible`（mutation/同名/非法输入）走不自动恢复的独立策略并附明确失败说明；新增 `RuntimeStreamRecovery` 基准落地（原 §4.2 留给 P1-3 的套件），见 §8.3 与 ADR-0033。
-- P2-5 补缓存生命周期；P2-6 以 fake-provider 数据选择合批参数。
+- **已完成 P2-5**：`compactLocks` 引用计数锁池自洁（`refs==0` 删除）、snapshot 仓库句柄租约 + retire 安全逐出、`snapshotDisabled` 随 session/workspace 删除清理；新增 `RuntimeSessionChurn` 基准（N=1k/10k/1k 实测残余 0、goroutine 零增长），见 §8.4 与 ADR-0034。
+- P2-6 以 fake-provider 数据选择合批参数。
 
 ### Phase 3：用数据定资源治理与工具调度默认值
 
@@ -802,3 +803,47 @@ Overhead 基准第一版在同一个 session 上连跑 2,000 轮且未设置 `Co
 其他已通过的子门禁与基准：正式 `StreamRecovery` 基准 `recovery_bench_rc=0`（预编译二进制 SHA-256 `c9f2abd372e29efd67dc4a47228cf825ff9e4af8a2d72a71d28a9643c6a9ef35`，原始日志 `/tmp/artemis-p2-3-bench-recovery.txt`）；`make licenses` **`licenses_exit=0`**（零新模块）；`make check-cross` **`check_cross_exit=0`**（日志 `/tmp/artemis-p2-3-check-cross.log`）。首轮 `make check`（`/tmp/artemis-p2-3-make-check.log`）全仓 lint 输出 `0 issues.`、`agent`/`state`/`sdk_server`/`rest` 等全部分片除一项外通过，唯一失败项为 `internal/daemon` 的 `TestInboxPromoteReorderAndResume`（`session reads paused with no pause event in the log`）——该项属于项目记忆库 `gate-flaky-under-load.md` 已明确收录的既有负载 flake（2026-12-24 在 loadavg ~31 下首现同一文案断言、与当轮改动无关），本轮在后台闸门完全结束后单跑 `-race -count=3` 实测 **通过（4.019s，`rc=0`）**。随后按纪律在 CPU <30% 下重跑全量 `make check`：
 
 - **重跑结果**：跑前 CPU `CPU usage: 16.60% user, 7.98% sys, 75.41% idle`（忙碌低于 30% 门槛），后台 `make check` 日志 `/tmp/artemis-p2-3-make-check2.log`：**`make_check_exit=0`**，`--- FAIL`/`^FAIL` 行数 **0**，全仓 `lint` **`0 issues.`**，七个测试分片输出全部 `ok`，墙钟约 35.9s（本地结束时间 `2026-12-29T08:14:04`）。P1-3 全量门禁通过。
+
+### 8.4 子项 4：P2-5 per-session 内存缓存生命周期回收
+
+**设计文档**：[ADR-0034](../adr/0034-session-cache-lifecycle-refcounted-entries.md)。明确区分 **ADR-0021 的磁盘 shadow git 对象不自动 prune 策略**（保持不动）与本轮治理的 **Runtime/Manager 内存 map 条目无生命周期问题**（纯内存治理，零磁盘数据删除）。`snapshotDisabled` 清理逻辑保留原有「同一非 git 会话告警只打一次」的语义，仅在会话/工作区删除后回收。
+
+**全量审计结果**：`Runtime` 上其它 session 键 map（`instructionInFlight`（内层清空即删外层键）、`titling`、`streaming`、`compactInflight`、`fgSubagents`、`bgSubagentWatchers`、`active`、`deleting`）源码核查均已有 settle/释放清理，只有报告点名的 `compactLocks`、`snapshotDisabled`、`snapshot.Manager.repos` 三个存在无回收残留，全部针对这三处落地。
+
+**为什么不能简单 `sync.Map.Delete`（两个真实的并发陷阱均已规避）**：
+
+1. **锁的 ABA 双锁陷阱**：若把「无人持有的 `*sync.Mutex`」从 `compactLocks` 直接删掉，可能撞上「goroutine A 已经 `Load` 到指针 M1 但还没调用 `Lock()`」——删除后 goroutine B 新建锁 M2 并加锁，A 恢复后加锁 M1，两个 goroutine **同时进入同一会话的 compaction 临界区**！落地改为教科书级**引用计数互斥条目**：`compactLockEntry{mu sync.Mutex, refs int}`（指针不拷贝 mutex），在 `compactLockMu` 内**先查 map 并 `refs++` 再放开锁去 `mu.Lock()`**；释放时**先 `mu.Unlock()` 再在 `compactLockMu` 内 `refs--`，仅当 `refs == 0`（既无持有者也无等待者）才从 map 删除**。证明：`refs==0` 删条目时没有任何 goroutine 持有未计入引用的锁指针，且旧 `mu` 在 `refs` 归零前已经解锁——新创建条目与旧条目在时间上完全不相交。**额外收益**：不仅删 session 时清理，正常 compaction 结束、最后一个等待者释放后条目就自动回收，空闲 session 也**不再**残留 `compactLocks` 条目（原 `compactionMutex` 无测试直调，已由 `lockCompaction` 替换，`runCompactionWithSnapshot` 锁持有区间完全不变）。
+2. **仓库句柄双实例与活 `index.lock` 互删风险**：`snapshot.Manager` 的 `Capture` 注释明确依赖「同进程所有索引写者持有同一个 `repo.mu`」才安全删除 `index.lock`；若在别的 `Capture` 仍在使用 `repo1` 时删掉 `m.repos[key]` 并新建 `repo2`（带另一个 `repo2.mu`），两个实例会互以为独占而互删活索引锁。落地改为 **`refs` 租约 + `retire` 标记**（`m.mu` 保护）：`Capture`/`ChangedFiles`/`Diff`/`Restore`/`Changes` **全部 5 个调用点**（grep 核对无遗漏）都持租约 `defer release()`；`ForgetScope`/`ForgetWorkspace` 只标 `retire=true` 并在 `refs==0` 时才从 map 删除。若 `retire` 期间又有新调用到达，**仍复用同一 `*repository` 实例**（继续 `refs++`，`retire` 保持置位）而不是另建第二个实例——因此任意时刻同一 shadow 目录全局**最多只有一个 `*repository` 实例**。等 `refs` 归零删条目后，未来真有需要重读该会话时再经幂等 `initRepository` 从磁盘现有 repo 和持久 index 重建（`HEAD`/`index` 已存在即跳过重写，实测重建后 `Capture` 完全正常）。
+
+**删除路径接线**：
+
+- `snapshotDisabled` 的 value 改为存 `workspaceID`（string），清理同工作区标记时纯内存 `Range` 完成、零额外 SQL。
+- `Runtime.CleanupSessionCaches(ctx, ids)`：删除这些 session 的 `snapshotDisabled` 标记并对仍能查到 `session` 的项调 `Snapshots.ForgetScope`；**绝不手动删 `compactLocks`**（引用计数自洁，手动强删会破坏安全）。
+- `Runtime.CleanupWorkspaceCaches(workspaceID)`：调 `Snapshots.ForgetWorkspace` 并按 `workspaceID` 清理 `snapshotDisabled`，纯内存无 DB 读取。
+- `daemon.DeleteSession`：在 `BeginDeleteTree` 预留内、`store.DeleteSession` 前调 `CleanupSessionCaches`（此时 `GetSession` 还能读到目录做 scope 逐出，且预留保证新 wake 不会在删除中途启动执行；若 store 删除失败也只是多一次可重建缓存重建，无副作用）。
+- `daemon.DeleteWorkspace`：在 `store.DeleteWorkspace` 成功后调 `CleanupWorkspaceCaches`（`ForgetWorkspace` 走租约 retire，哪怕仍有异步快照收尾在跑也安全）。
+
+**测试与反例验收（均 `-race` 实跑）**：
+
+- `TestRefcountedCompactionLockRaceSafetyAndSelfClean`：① 32 goroutine × 60 轮在 4 个共享 session ID 上抢锁，临界区内用 `atomic.Int32` 计数 `Add(1)` 必须 == 1（含 `20µs` 驻留窗口放大竞争），断言互斥零违规、结束后 map 长度 **0**；② **1,000 个不同 session ID 顺序加解锁**后 `len(compactLocks) == 0`（旧 `LoadOrStore` 代码会残留 1,000 条、此测试在旧代码必红）；③ holder 持锁期间 16 个等待者阻塞竞争释放后全部拿到锁并归零。
+- `TestCleanupSessionAndWorkspaceCaches`：真实 git 仓库与非 git 工作区分别验证 `captureStep` 把 `CachedRepositories()` 变成 1、`snapshotDisabled` 变成 2 个；session 清理只清目标、不碰无关会话的 git repo 缓存；非 git 工作区级联删除后 `CleanupWorkspaceCaches` 纯内存把残余标记清零；git session/工作区清理后 `CachedRepositories()` 归 0。
+- 并发租约对抗 `TestRepositoryCacheLeaseEvictionConcurrentWithCapture`（`package snapshot_test`）：6 个 goroutine 连续不停 `Capture` 同时主线程交错调 `ForgetScope`/`ForgetWorkspace` 30 轮，**所有并发 Capture 零错误成功**；收尾 `ForgetScope` 后 `CachedRepositories() == 0`，随后再 `Capture` 又能从磁盘已有 shadow 库正常成功并重建缓存。
+- `make check` 内的 churn 验证（`TestSessionChurnReturnsCachesToBaseline` N=1,000 非 git 循环 + `TestSessionChurnBenchmarkFixtureResiduesZero` 跑基准原 helper）：带**非空前置断言**（先 probe 验证目标缓存确实被填充非 0，绝不让「缓存根本没建出来」空转拿到 0 残余），清理后断言三类缓存残余全 0、goroutine 数不增（`delta <= 2`，预热与强制 GC 后测）。
+
+**`BenchmarkRuntimeSessionChurn` 新增落地与正式实测**：
+
+- 按 §4.2 原预留计划（`RuntimeSessionChurn` 留给 P2-5 阶段）本次正式实现并加入 `make bench` 默认正则（默认子项数 67 → **69**：`non-git` 与 `git` 两格）。
+- 计时循环为「`CreateSession` → `captureStep` → 一次 `lockCompaction` → `CleanupSessionCaches` → `store.DeleteSession`」（`mode=non-git` 每轮都会写 `snapshotDisabled` 标记，`mode=git` 每轮还对预先初始化好初始 commit 的真实 git 工作区跑真实快照 git 子进程并填充 `Manager.repos`；shadow git 初始化在预热轮已完成，不计入计时区）。循环前跑非空 probe 确认目标缓存非空且清理归零，强制 GC 后记录 `heap_before_gc` 与 `goroutines_before`；循环结束后强制 GC 记录残余条目（基准内硬断言三类残余全为 0）、`HeapAlloc` 与 goroutine 数。
+- 正式参数说明：预编译无 `-race` 二进制，`GODEBUG=goindex=0`。`non-git` 模式无外部 git 子进程（单轮 ~12ms 级），跑 N=1,000（3 轮）与 **N=10,000**（1 轮）；`git` 模式单轮要起多个真实 git 进程（实测单轮 ~173ms），跑 N=1,000（1 轮）——N 与轮数差异如实标注，所有格基准内置残余全 0 断言均通过。下表为各格 median（单轮格即实测值）：
+
+| mode | N 会话 churn/轮 | 轮数 | ns/op ms（每会话建+快照+锁+删） | residual compactLocks / snapshotDisabled / repos | heap GC 前→后 KiB（差值 KiB） | goroutine 前→后（差值） |
+|---|---|---|---|---|---|---|
+| non-git | 1,000 | 3 | 12.153 | 0 / 0 / 0 | 1242 → 1264（+22） | 6 → 6（+0） |
+| non-git | 10,000 | 1 | 8.899 | 0 / 0 / 0 | 1084 → 1328（+244） | 6 → 6（+0） |
+| git | 1,000 | 1 | 123.761 | 0 / 0 / 0 | 1084 → 1240（+156） | 6 → 6（+0） |
+
+**门禁与回归验证**：`make check-cross` **`check_cross_exit=0`**（日志 `/tmp/artemis-p2-5-check-cross.log`）；`make licenses` **`licenses_exit=0`**（零新增依赖）。全量 `make check` 日志 `/tmp/artemis-p2-5-make-check.log` 结果 **`make_check_exit=0`**，`--- FAIL`/`^FAIL` 行数 **0**，全仓 `lint` **`0 issues.`**，七个测试分片输出全部 `ok`（`ui`/`mobileui` 19s，`daemon`/`state`/`sdk_server` 74–75s，`internal_agent` 103s，`rest` 99s）。既有 `internal/snapshot` 快照捕获/恢复/移动测试与 `internal/daemon` 会话/工作区删除测试全部 `-race` 通过。
+
+**读数补充（如实解释堆数字）**：三档残余 map 条目都是**精确整数 0**，goroutine 差值都是**精确 0**。强制 GC + `FreeOSMemory` 后的 `HeapAlloc` 差值很小但不为绝对 0（N=1k 非 git +22 KiB，N=10k 非 git +244 KiB，N=1k git +156 KiB）——注意基线本身也有百 KiB 量级的 Go runtime/SQLite 池波动（两行 `heap_before` 分别为 1242 和 1084 KiB），该增量反映运行时池/基线波动而非缓存条目随 N 线性残留：若缓存按会话残留，10,000 会话光 `snapshotDisabled` + `compactLocks` 键值（含字符串 session ID）就至少数千 KB 且条目数会是 10,000/10,000 而非 0（旧代码在夹具测试里正是如此，新夹具的 `N=1,000` 非空断言证明了清理确实生效）。git 模式 `ns/op`（123.8ms/会话）主要花在真实 `git` 子进程快照而非缓存操作（非 git 模式同逻辑仅 ~9–12ms），git 模式 N=10,000 未跑是避免数十分钟纯 git 子进程重复开销，差异已在测试参数上明确标注。
+
+二进制 SHA-256 `361724725e30dbb4250114ce0f7eae6c4909b75913c0c478b5e363da85583a67`（`/tmp/artemis-agent-p2-5-bench.test`），各组原始输出在 `/tmp/artemis-p2-5-churn-non-git-1k.txt`、`/tmp/artemis-p2-5-churn-non-git-10k.txt`、`/tmp/artemis-p2-5-churn-git-1k.txt`（`churn_*_rc` 全为 0）。

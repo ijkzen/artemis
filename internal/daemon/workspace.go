@@ -206,6 +206,9 @@ func (h *Handler) DeleteWorkspace(ctx context.Context, params protocol.DeleteWor
 		}
 		return notFound(err, "workspace_not_found", "workspace not found")
 	}
+	if h.runtime != nil {
+		h.runtime.CleanupWorkspaceCaches(workspaceID)
+	}
 	h.publishWorkspace(protocol.EventWorkspaceDeleted, "", workspaceID, &protocol.WorkspaceDeletedData{WorkspaceID: workspaceID})
 	return nil
 }

@@ -68,7 +68,22 @@ type Manager struct {
 	log  *slog.Logger
 
 	mu    sync.Mutex
-	repos map[string]*repository
+	repos map[string]*repoCacheEntry
+}
+
+// repoCacheEntry is one refcounted lease entry in m.repos. refs is the number
+// of in-flight operations holding repo (each also holds repo.mu only for the
+// portions it already locked). retire marks an entry scheduled for removal as
+// soon as refs reaches 0. Because map deletion happens ONLY at refs == 0 under
+// m.mu and every user holds refs >= 1 for the entire time it touches repo, at
+// most ONE *repository instance ever exists per shadow path concurrently —
+// preserving Capture's invariant that all in-process index writers share repo.mu
+// (and thus never delete each other's live git index.lock). P2-5 / ADR-0034.
+type repoCacheEntry struct {
+	repo        *repository
+	workspaceID string
+	refs        int
+	retire      bool
 }
 
 // Artifact is one captured snapshot: its opaque ID and its Git tree.
@@ -110,7 +125,7 @@ func New(opts Options) (*Manager, error) {
 		root:  root,
 		git:   git,
 		log:   logger,
-		repos: map[string]*repository{},
+		repos: map[string]*repoCacheEntry{},
 	}, nil
 }
 
@@ -141,10 +156,11 @@ func (m *Manager) Available(ctx context.Context, dir string) error {
 // file above MaxUntrackedBytes is skipped. The returned ID is opaque; the tree
 // ID stays server-side.
 func (m *Manager) Capture(ctx context.Context, workspaceID, dir string) (Artifact, error) {
-	repo, err := m.repository(ctx, workspaceID, dir)
+	repo, release, err := m.repository(ctx, workspaceID, dir)
 	if err != nil {
 		return Artifact{}, err
 	}
+	defer release()
 	repo.mu.Lock()
 	defer repo.mu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -379,10 +395,11 @@ func splitNUL(raw []byte) []string {
 // ChangedFiles lists the files that differ between two trees in from→to order.
 // Status is added, modified, or deleted.
 func (m *Manager) ChangedFiles(ctx context.Context, workspaceID, dir, fromTree, toTree string) ([]FileChange, error) {
-	repo, err := m.repository(ctx, workspaceID, dir)
+	repo, release, err := m.repository(ctx, workspaceID, dir)
 	if err != nil {
 		return nil, err
 	}
+	defer release()
 	changes, err := m.diffEntries(ctx, repo, fromTree, toTree)
 	if err != nil {
 		return nil, err
@@ -397,10 +414,11 @@ func (m *Manager) ChangedFiles(ctx context.Context, workspaceID, dir, fromTree, 
 // Diff renders a unified diff from fromTree to toTree. Binary files appear as
 // a Git binary marker; the output is clipped at maxDiffBytes.
 func (m *Manager) Diff(ctx context.Context, workspaceID, dir, fromTree, toTree string) (string, error) {
-	repo, err := m.repository(ctx, workspaceID, dir)
+	repo, release, err := m.repository(ctx, workspaceID, dir)
 	if err != nil {
 		return "", err
 	}
+	defer release()
 	env, err := m.shadowEnv(repo, "")
 	if err != nil {
 		return "", err
@@ -422,10 +440,11 @@ func (m *Manager) Diff(ctx context.Context, workspaceID, dir, fromTree, toTree s
 // for future snapshot tooling; the current Runtime never calls it to roll back
 // a session.
 func (m *Manager) Restore(ctx context.Context, workspaceID, dir, fromTree, toTree string) error {
-	repo, err := m.repository(ctx, workspaceID, dir)
+	repo, release, err := m.repository(ctx, workspaceID, dir)
 	if err != nil {
 		return err
 	}
+	defer release()
 	if fromTree == toTree {
 		return nil
 	}
@@ -561,15 +580,18 @@ func (m *Manager) checkout(ctx context.Context, dir string) (sourceCheckout, err
 	}, nil
 }
 
-// repository returns the initialized shadow object database for a directory.
-func (m *Manager) repository(ctx context.Context, workspaceID, dir string) (*repository, error) {
+// repository acquires a leased reference to the initialized shadow repository
+// for dir. Caller must call release() once when finished (defer release()).
+// Holding refs >= 1 for the whole use of repo guarantees the map entry is not
+// removed while any operation still references this *repository instance.
+func (m *Manager) repository(ctx context.Context, workspaceID, dir string) (*repository, func(), error) {
 	source, err := m.checkout(ctx, dir)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	canonical, err := filepath.EvalSymlinks(dir)
 	if err != nil {
-		return nil, fmt.Errorf("snapshot: resolve session directory: %w", err)
+		return nil, nil, fmt.Errorf("snapshot: resolve session directory: %w", err)
 	}
 	sourceRoot := source.root
 	if resolved, err := filepath.EvalSymlinks(sourceRoot); err == nil {
@@ -577,33 +599,116 @@ func (m *Manager) repository(ctx context.Context, workspaceID, dir string) (*rep
 	}
 	rel, err := filepath.Rel(sourceRoot, canonical)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return nil, fmt.Errorf("snapshot: session directory %s is outside source work tree %s", canonical, sourceRoot)
+		return nil, nil, fmt.Errorf("snapshot: session directory %s is outside source work tree %s", canonical, sourceRoot)
 	}
 	scope := filepath.ToSlash(rel)
 	if scope == "" {
 		scope = "."
 	}
-	digest := sha256.Sum256([]byte(canonical))
-	shadow := filepath.Join(m.root, safeComponent(workspaceID), hex.EncodeToString(digest[:8]))
+	shadow := m.shadowDirFor(workspaceID, canonical)
 	key := shadow
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if repo := m.repos[key]; repo != nil {
-		return repo, nil
+	entry := m.repos[key]
+	if entry == nil {
+		repo := &repository{
+			shadow:     shadow,
+			worktree:   canonical,
+			sourceRoot: sourceRoot,
+			sourceIdx:  source.index,
+			scope:      scope,
+		}
+		if err := m.initRepository(ctx, repo, source.objects); err != nil {
+			return nil, nil, err
+		}
+		entry = &repoCacheEntry{repo: repo, workspaceID: workspaceID}
+		m.repos[key] = entry
 	}
-	repo := &repository{
-		shadow:     shadow,
-		worktree:   canonical,
-		sourceRoot: sourceRoot,
-		sourceIdx:  source.index,
-		scope:      scope,
+	entry.refs++
+	// Even if entry.retire is true (ForgetScope ran while busy), we still lease
+	// this SAME instance rather than creating a second *repository for the same
+	// shadow dir. Entry is deleted only when refs drops back to 0.
+	released := false
+	release := func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if released {
+			return
+		}
+		released = true
+		entry.refs--
+		if entry.refs == 0 && entry.retire {
+			if m.repos[key] == entry {
+				delete(m.repos, key)
+			}
+		}
 	}
-	if err := m.initRepository(ctx, repo, source.objects); err != nil {
-		return nil, err
+	return entry.repo, release, nil
+}
+
+func (m *Manager) shadowDirFor(workspaceID, canonical string) string {
+	digest := sha256.Sum256([]byte(canonical))
+	return filepath.Join(m.root, safeComponent(workspaceID), hex.EncodeToString(digest[:8]))
+}
+
+// ForgetScope retires the cached repository handle for one session directory.
+// If no operation is using it (refs == 0) it is removed from the cache map
+// immediately; otherwise it is marked retire and removed the moment its last
+// user releases. Disk shadow git objects are never touched (ADR-0021), and a
+// future Capture for a still-existing session can idempotently recreate the
+// entry from the existing on-disk repo and persistent index.
+func (m *Manager) ForgetScope(workspaceID, dir string) {
+	if m == nil || dir == "" {
+		return
 	}
-	m.repos[key] = repo
-	return repo, nil
+	canonical, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		abs, aerr := filepath.Abs(dir)
+		if aerr != nil {
+			return
+		}
+		canonical = abs
+	}
+	key := m.shadowDirFor(workspaceID, canonical)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if entry := m.repos[key]; entry != nil {
+		entry.retire = true
+		if entry.refs == 0 {
+			delete(m.repos, key)
+		}
+	}
+}
+
+// ForgetWorkspace retires all cached repository handles belonging to a deleted
+// workspace in one pass under m.mu (active operations hold refs and finish on
+// their already-leased repo pointers before entries disappear).
+func (m *Manager) ForgetWorkspace(workspaceID string) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for key, entry := range m.repos {
+		if entry.workspaceID == workspaceID {
+			entry.retire = true
+			if entry.refs == 0 {
+				delete(m.repos, key)
+			}
+		}
+	}
+}
+
+// CachedRepositories returns the current number of cached repository entries
+// in the manager (observability and lifecycle tests; O(1) under m.mu).
+func (m *Manager) CachedRepositories() int {
+	if m == nil {
+		return 0
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.repos)
 }
 
 // safeComponent turns a workspace ID into one path element. IDs are normally

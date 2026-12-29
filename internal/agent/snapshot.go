@@ -30,7 +30,7 @@ func (r *Runtime) captureStep(ctx context.Context, sessionID string) *snapshot.A
 	if err != nil {
 		if errors.Is(err, snapshot.ErrDisabled) {
 			outcome = "skipped"
-			if _, loaded := r.snapshotDisabled.LoadOrStore(sessionID, true); !loaded {
+			if _, loaded := r.snapshotDisabled.LoadOrStore(sessionID, session.WorkspaceID); !loaded {
 				r.log.Warn("agent: snapshots disabled: the session directory is not a Git work tree",
 					"session", sessionID, "directory", session.Directory)
 			}

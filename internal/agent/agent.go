@@ -406,10 +406,14 @@ type Runtime struct {
 	// to background by BackgroundSession, keyed by parent session ID.
 	fgSubagentMu sync.Mutex
 	fgSubagents  map[string]map[*foregroundSubagent]struct{}
-	// compactLocks holds one mutex per session ID (sync.Map of *sync.Mutex).
+	// compactLocks holds refcounted per-session compaction lock entries.
 	// Summaries in different sessions run concurrently; one session never runs
-	// two summaries at once. There is no global compaction mutex.
-	compactLocks sync.Map
+	// two summaries at once. compactLockMu guards map access and entry.refs;
+	// entry.mu provides mutual exclusion. Entries are removed ONLY when refs
+	// hits 0 (neither held nor awaited), so no two locks for one session can
+	// coexist and idle sessions leave zero map entries (P2-5, ADR-0034).
+	compactLockMu sync.Mutex
+	compactLocks  map[string]*compactLockEntry
 	// compactWaiters are in-memory completion notifications for durable manual
 	// compaction controls, keyed by control/compaction ID.
 	compactWaiters map[string][]chan struct{}
@@ -428,7 +432,9 @@ type Runtime struct {
 	instructionMu       sync.Mutex
 	instructionInFlight map[string]map[string]bool
 	// snapshotDisabled remembers sessions whose directory is not a Git work
-	// tree, so the diagnostic is logged once instead of at every step.
+	// tree (value = workspaceID string so workspace delete can clean entries
+	// without store reads), so the diagnostic is logged once instead of at
+	// every step. Cleaned on session/workspace delete (P2-5).
 	snapshotDisabled sync.Map
 	// streaming holds the in-progress assistant text for a session. It is
 	// memory-only: a reconnecting client uses it to replace its buffer, and a

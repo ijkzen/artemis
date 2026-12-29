@@ -27,10 +27,11 @@ type FileChangeDetail struct {
 // Binary files carry no diff text, only the Binary mark. A file whose diff
 // exceeds maxFileDiffBytes keeps its counts and carries a clipped diff.
 func (m *Manager) Changes(ctx context.Context, workspaceID, dir, fromTree, toTree string) ([]FileChangeDetail, error) {
-	repo, err := m.repository(ctx, workspaceID, dir)
+	repo, release, err := m.repository(ctx, workspaceID, dir)
 	if err != nil {
 		return nil, err
 	}
+	defer release()
 	env, err := m.shadowEnv(repo, "")
 	if err != nil {
 		return nil, err
