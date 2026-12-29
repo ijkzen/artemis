@@ -48,6 +48,11 @@ type Read struct{}
 // Name implements Tool.
 func (*Read) Name() string { return "read" }
 
+// ReadOnly implements ReadOnlyTool: read has no external mutation side effect,
+// so its committed tool.success result is safe for P1-3 committed-result stream
+// recovery (never triggers blind re-execution of the read call).
+func (*Read) ReadOnly() bool { return true }
+
 // Description implements Tool.
 func (*Read) Description() string {
 	return "Read a file or directory. Text files are returned with a line-number " +

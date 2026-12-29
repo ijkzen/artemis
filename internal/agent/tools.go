@@ -163,9 +163,11 @@ type toolRunSlot struct {
 	done     chan struct{}
 	doneOnce sync.Once
 
-	finished         bool // under mu: terminal commit phase finished by goroutine
-	closedUnknown    bool // under mu: closed by grace timer (late results must be dropped)
-	abandonedCounted bool // under mu: counted in Runtime.abandonedTools, not yet decremented
+	finished         bool   // under mu: terminal commit phase finished by goroutine
+	closedUnknown    bool   // under mu: closed by grace timer (late results must be dropped)
+	durableWritten   bool   // under mu: real terminal event successfully appended to log
+	failureType      string // under mu: durable failure type ("" for tool.success)
+	abandonedCounted bool   // under mu: counted in Runtime.abandonedTools, not yet decremented
 	err              error
 	outcome          toolCallOutcome
 	span             *telemetry.Span
@@ -248,6 +250,12 @@ func (s *toolRunSlot) commitTerminal(ctx context.Context, r *Runtime, sessionID 
 		s.err = &turnFailure{code: "internal_error", message: "cannot record the tool result"}
 		return false
 	}
+	if term.success {
+		s.failureType = ""
+	} else {
+		s.failureType = term.failureType
+	}
+	s.durableWritten = true
 	s.err = callErr
 	return true
 }

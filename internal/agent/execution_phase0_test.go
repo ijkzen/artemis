@@ -236,12 +236,12 @@ func TestInterruptUncooperativeToolSettlesBoundedUnknownBeforeRunReturn(t *testi
 	}
 }
 
-// Phase 0 characterization for P1-3: a retryable stream failure arrives only
-// after a read-only tool's success is durable. The current runtime fails the
-// execution after one provider call; the target accepts the pre-scripted second
-// call, rebuilds from the committed tool result, and succeeds without running
-// the old tool again.
-func TestRetryableStreamFailureAfterCommittedToolResultStopsExecution(t *testing.T) {
+// P1-3 target contract (flipped from Phase 0 characterization):
+// retryable stream failure strictly AFTER a read-only tool's tool.success is
+// durable resumes from the committed tool result in a second provider call
+// (tail is RoleTool result, no synthetic user nudge) and succeeds WITHOUT
+// re-running the old read tool (read runs stay 1, runtime re-runs stay 0).
+func TestRetryableStreamFailureAfterCommittedToolResultRecovers(t *testing.T) {
 	t.Parallel()
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -273,7 +273,7 @@ func TestRetryableStreamFailureAfterCommittedToolResultStopsExecution(t *testing
 			}}
 		}
 		// A continuation that drops or mis-pairs the committed result receives an
-		// error instead of the recovery response, even after the assertions flip.
+		// error instead of the recovery response.
 		if err := committedReadContinuation(req); err != nil {
 			return &scriptedStream{next: func(context.Context, int) (provider.Event, error) {
 				return nil, err
@@ -286,6 +286,7 @@ func TestRetryableStreamFailureAfterCommittedToolResultStopsExecution(t *testing
 	}}
 	runtime := startStreamingToolRuntime(t, store, model, []tool.Tool{read}, nil, func(o *agent.Options) {
 		o.MaxRetries = 4
+		o.RetryDelay = func(int) time.Duration { return time.Millisecond }
 	})
 	promptSession(t, store, runtime, session, "run a read-only tool then lose the stream")
 
@@ -294,28 +295,28 @@ func TestRetryableStreamFailureAfterCommittedToolResultStopsExecution(t *testing
 	drainUntilEventType(t, ctx, live, protocol.EventToolSuccess)
 	close(failStream)
 	execution := waitTerminalExecution(t, store, session.ID)
-	if execution.Status != protocol.ExecutionStatusFailed || execution.Code != provider.CodeRateLimited {
-		t.Fatalf("execution = %+v, want failed/%s under the current policy", execution, provider.CodeRateLimited)
+	if execution.Status != protocol.ExecutionStatusSucceeded {
+		t.Fatalf("execution = %+v, want succeeded after committed-result recovery", execution)
 	}
-	if calls := model.calls(); calls != 1 {
-		t.Errorf("provider calls = %d, want 1 under the current policy; P1-3 target is 2", calls)
+	if calls := model.calls(); calls != 2 {
+		t.Errorf("provider calls = %d, want exactly 2 (initial + one recovery continuation)", calls)
 	}
 	if runs := read.runs.Load(); runs != 1 {
-		t.Errorf("tool runs = %d, want exactly one before and after recovery", runs)
+		t.Errorf("read tool runs = %d, want exactly 1 (runtime re-ran old tool = %d must be 0)", runs, runs-1)
 	}
 	open, err := store.OpenToolCalls(ctx, session.ID)
 	if err != nil || len(open) != 0 {
-		t.Fatalf("open calls = %+v, %v; want the committed result to remain paired", open, err)
+		t.Fatalf("open calls = %+v, %v; want none (committed result stayed paired)", open, err)
 	}
 	events := readAllSessionEvents(t, store, session.ID)
-	for _, eventType := range []string{protocol.EventToolCalled, protocol.EventToolSuccess, protocol.EventExecutionFailed} {
+	for _, eventType := range []string{protocol.EventToolCalled, protocol.EventToolSuccess, protocol.EventExecutionSucceeded} {
 		if count := countEventType(events, eventType); count != 1 {
 			t.Errorf("%s count = %d, want exactly one", eventType, count)
 		}
 	}
-	for _, eventType := range []string{protocol.EventToolFailed, protocol.EventExecutionSucceeded} {
+	for _, eventType := range []string{protocol.EventToolFailed, protocol.EventExecutionFailed, protocol.EventExecutionInterrupted} {
 		if count := countEventType(events, eventType); count != 0 {
-			t.Errorf("%s count = %d, want none under the current policy", eventType, count)
+			t.Errorf("%s count = %d, want none", eventType, count)
 		}
 	}
 }

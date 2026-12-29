@@ -50,6 +50,8 @@ type execTrace struct {
 	// unknownTools counts tool calls in this execution closed as outcome_unknown
 	// after cancel grace (atomic, written by closeSlotOutcomeUnknown).
 	unknownTools atomic.Int64
+	// committedRecoveries counts P1-3 committed-result stream recoveries.
+	committedRecoveries atomic.Int64
 
 	rec       *telemetry.Recorder
 	sessionID string
@@ -175,6 +177,13 @@ func (t *execTrace) addUnknownTool() {
 	t.unknownTools.Add(1)
 }
 
+func (t *execTrace) addCommittedRecovery() {
+	if t == nil {
+		return
+	}
+	t.committedRecoveries.Add(1)
+}
+
 func (t *execTrace) setExecutionID(id string) {
 	if t == nil {
 		return
@@ -292,6 +301,7 @@ func (t *execTrace) closeAt(now time.Time) {
 		telemetry.Int("artemis.unaccounted_ms", unaccountedMs),
 		telemetry.Int("artemis.context_loads", t.contextLoads.Load()),
 		telemetry.Int("artemis.outcome_unknown_tools", t.unknownTools.Load()),
+		telemetry.Int("artemis.committed_result_recoveries", t.committedRecoveries.Load()),
 	}
 	if outcome == "failed" {
 		code := t.errorCode

@@ -1138,6 +1138,58 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, tu
 		// retryable transport stall, not an immediate reason to pause the inbox
 		// (P1-5). Once retries are exhausted it still closes as inactivity.
 		canRetry := attempts < r.opts.MaxRetries
+		recoveryPolicy := recoveryPolicyIneligible
+		cleanTools, totalTools := 0, 0
+		if attemptTools.len() > 0 {
+			recoveryPolicy, cleanTools, totalTools = r.classifyCommittedRecovery(attemptTools, calls)
+		}
+		// P1-3 committed-result stream recovery: only when a retryable stream
+		// fails AFTER a fully, cleanly settled read-only tool batch and before
+		// Finish. Rebuild request from durable conversation (tail is committed
+		// RoleTool results, NO synthetic user nudge — matching Codex history
+		// retry and ZCode stream recovery), complete the tool-calling assistant
+		// message first so tool.called pairs structurally, keep the same step
+		// boundary open, and never re-execute old tool calls. Partial (aborted /
+		// outcome_unknown) or mutation/non-read-only batches never wash into
+		// safe recovery and fall through to normal failure with explicit note.
+		if kind == retry && code != provider.CodeRepetitionLoop && ctx.Err() == nil &&
+			attemptTools.len() > 0 && recoveryPolicy == recoveryPolicyRecoverable && canRetry {
+			delay := r.retryDelay(attempts+1, err)
+			attempts++
+			traceFromContext(ctx).addCommittedRecovery()
+			r.publishRetryScheduled(sessionID, workspaceID, attempts, r.opts.MaxRetries, delay, code)
+			// Sleep backoff BEFORE completeMessage: on sleep interruption
+			// closeOpenMessage closes the still-open streaming message exactly
+			// once (preserving P0-1 once-per-message ledger).
+			if !r.sleepRetryTraced(callCtx, delay, "primary", mcs) {
+				r.closeOpenMessage(ctx, sessionID, messageID, text.String(), r.normalizeUsage(ctx, workspaceID, execution.model, rawUsage), &reasoning)
+				return nil, errInterrupted
+			}
+			if err := r.completeMessage(ctx, sessionID, messageID, text.String(),
+				r.normalizeUsage(ctx, workspaceID, execution.model, rawUsage), &reasoning); err != nil {
+				return nil, &turnFailure{code: "internal_error", message: "cannot record the message"}
+			}
+			rebuilt, _, rebuildErr := r.providerRequest(ctx, sessionID)
+			if rebuildErr != nil {
+				return nil, &turnFailure{code: "internal_error", message: "cannot rebuild conversation after committed tool recovery"}
+			}
+			request = rebuilt
+			messageID = protocol.NewID(protocol.PrefixMessage)
+			if _, err := r.appendEvents(ctx, sessionID,
+				eventInput(protocol.EventMessageStarted, &protocol.MessageStartedData{MessageID: messageID, Step: step}),
+			); err != nil {
+				return nil, &turnFailure{code: "internal_error", message: "cannot record the message"}
+			}
+			r.setStreaming(sessionID, messageID, "")
+			text.Reset()
+			rawUsage = nil
+			usage = nil
+			calls = nil
+			reasoning = reasoningTrace{}
+			finishReason = ""
+			nextCause = "continuation"
+			continue
+		}
 		proposedRetry := (kind == retry || kind == failureInactivity) && canRetry && attemptTools.len() == 0 && len(calls) == 0
 		if code == provider.CodeRepetitionLoop {
 			// Degenerate stream resends have their own tight budget (2), separate
@@ -1249,6 +1301,9 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, tu
 		case failureInactivity:
 			return nil, errInactivity
 		default:
+			if attemptTools.len() > 0 {
+				message += committedRecoveryNote(recoveryPolicy, cleanTools, totalTools, recoveryPolicy == recoveryPolicyRecoverable && canRetry)
+			}
 			return nil, &turnFailure{code: code, message: message}
 		}
 	}

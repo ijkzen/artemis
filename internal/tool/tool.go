@@ -123,6 +123,16 @@ type Tool interface {
 	Prepare(input json.RawMessage, env *Env) (*Plan, error)
 }
 
+// ReadOnlyTool is an explicit capability opt-in for built-in tools that are
+// pure read-only and idempotent (no external mutation side effects). Custom
+// tools with the same display Name do NOT satisfy it unless they implement
+// ReadOnly explicitly, and MCP/shell/edit/write tools intentionally do not.
+// Used by committed-result recovery to decide whether already-settled results
+// can safely resume the model stream without re-running tools (P1-3).
+type ReadOnlyTool interface {
+	ReadOnly() bool
+}
+
 // ContextPreparer is an optional Tool extension for validation that needs the
 // call's context, such as resolving the selected subagent profile before the
 // permission gate runs.

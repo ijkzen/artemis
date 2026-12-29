@@ -155,7 +155,7 @@ OpenCode 的 `session/history.ts:31-56,81-108` 已从最新 completed compaction
 
 ### P1-3：工具开始后断流即失败，缺少“从已提交结果继续”的恢复层
 
-**状态：Phase 0 已补“committed tool success 后 retryable 断流”夹具；当前 execution 失败，committed-result 续跑尚未实现。**
+**状态：已修复（Phase 2 子项 3 完成，ADR-0033）**。新增显式 `ReadOnlyTool` 能力白名单（首批准入内建 `read`，非接口同名假工具/MCP/shell/write 一律拒绝）与干净结算检查（`aborted`/`outcome_unknown`/未落盘绝不洗成安全），把已 settled 工具结果分为 `recoverable`（全干净只读，100% 续跑且旧工具重调 0 次）/ `partial_unsettled`（部分只读含 aborted/unknown，不自动恢复）/ `ineligible`（非只读/mutation/输入非法/partial start，不自动恢复）三档策略；可恢复路径从 durable 历史尾部 `RoleTool` 结果直接发后续模型请求（无 user nudge、同一 `step` 边界、`MaxRetries` 预算约束）。正式 `RuntimeStreamRecovery` 基准实测：可恢复场景恢复率 **1.000**、策略遵循率 **1.000**、重调/orphan/unknown 全 **0**、恢复窗 p50 **~2.17–2.18ms**；部分完成与 mutation 两档策略遵循率均为 **1.000**（详见 §8.3）。`TestProviderFailureCancelsToolsWithoutRetry` 使用非只读 `"hanging"` 工具，作为 `ineligible` 策略测试保持通过未改。下文保留原始缺口分析作背景。
 
 Artemis 会在 provider stream 尚未 Finish 时启动工具（`internal/agent/execution.go:1269-1349`）。一旦任何 call 开始，错误路径明确禁止 retry/compaction（`execution.go:911-962`），目的是避免原请求重放导致工具重复执行。这是正确的风险意识，但当前实现把所有可恢复断流也直接变成 terminal failure。
 
@@ -163,7 +163,7 @@ Artemis 会在 provider stream 尚未 Finish 时启动工具（`internal/agent/e
 
 Artemis 当前出错路径已经会停止并 join 工具、让每个 call 写入 success/failed，再关闭 assistant message（`internal/agent/execution.go:876-920,1062-1071`）；因此**首次结果配对落盘已经存在，缺的是在同一 turn/claim 内利用这些已配对结果发后续 provider 请求**。下一轮用户输入本就能重建这些结果。
 
-新增 `TestRetryableStreamFailureAfterCommittedToolResultStopsExecution` 等到实时订阅观察到 durable `tool.success` 后才注入 retryable rate-limit 断流，避免把“Run 已返回”误当成“结果已提交”。工具使用真实内建 `read`，测试 wrapper 只增加 Run 计数并保留具体 Read 类型；第二个 provider call 只有在请求保留原 user 消息、尾部 assistant call 的 ID/name/input 正确、RoleTool 的 call ID 配对且正文包含已提交读取结果时才返回成功，否则返回错误。另有 `TestCommittedReadContinuationRejectsUnpairedRecoveryRequest` 反例自测，防止这个恢复校验器空转。当前实测只调用 provider 一次、read 只运行一次、execution 为 failed/rate_limited，tool.called/tool.success 各一次且没有 orphan call。未来 P1-3 的验收应把同一夹具翻转为两次 provider 调用和 execution succeeded，同时继续保持旧工具运行次数为 1；丢弃或错配 committed result 的错误续跑无法得到恢复成功响应。
+**（历史 Phase 0 夹具描述）**原 `TestRetryableStreamFailureAfterCommittedToolResultStopsExecution`（P1-3 落地时翻转改名 `TestRetryableStreamFailureAfterCommittedToolResultRecovers`）曾等到实时订阅观察到 durable `tool.success` 后才注入 retryable rate-limit 断流，避免把“Run 已返回”误当成“结果已提交”。工具使用真实内建 `read`，测试 wrapper 只增加 Run 计数并保留具体 Read 类型；第二个 provider call 只有在请求保留原 user 消息、尾部 assistant call 的 ID/name/input 正确、RoleTool 的 call ID 配对且正文包含已提交读取结果时才返回成功，否则返回错误。另有 `TestCommittedReadContinuationRejectsUnpairedRecoveryRequest` 反例自测，防止这个恢复校验器空转。当时实测只调用 provider 一次、read 只运行一次、execution 为 failed/rate_limited（现已翻转，见 §8.3），tool.called/tool.success 各一次且没有 orphan call。P1-3 已把同一夹具翻转为两次 provider 调用和 execution succeeded，同时继续保持旧工具运行次数为 1；丢弃或错配 committed result 的错误续跑无法得到恢复成功响应。
 
 ZCode 的参考路径不是简单重放原请求：先收齐/合成已接受工具的 result，提交配对历史，再从最新已提交 tool result 开新流（`apps/zcode-cli/packages/core/src/runtime/methods/streaming-tool-coordinator.ts:78-126,213-255,438-453`、`turn-tools.ts:88-119`）。但它的流中执行只准安全只读工具，且对超时未落定者保留 `unknown_execution_state`；不能把这套机制直接外推成“mutation/shell 恢复也必然无重复副作用”。
 
@@ -362,7 +362,7 @@ invoke_agent（gen_ai.operation.name=invoke_agent，每个 execution 唯一 root
 | `RuntimeDeltaFanout` | delta 大小/速率；subscriber 1/8/64；合批窗口 | events/s、CPU、带宽、drop、末 token 延迟 | P2-6 |
 | `RuntimeSessionChurn` | 1k/10k 创建/删除；删除与 compaction 竞态 | 缓存 entry、heap/RSS、goroutine | P2-5 |
 
-**Phase 1 最小落地范围与上表关系**：第 5 节 Phase 1 只要求四个最小套件（`RuntimeContextBuild`、`RuntimeScheduling`、`RuntimeCancellation`、`RuntimeCrashMatrix`），本轮已全部落地；上表中另外四个套件（`RuntimeToolScheduling`、`RuntimeStreamRecovery`、`RuntimeDeltaFanout`、`RuntimeSessionChurn`）对应 P2-2/P1-3/P2-6/P2-5 的行为改动验收，留待相应修复阶段实施，避免在只加观测阶段为未落地的策略预写空基准。落地参数有两处与上表示例值不同，均已在 ADR-0030 记录理由：
+**Phase 1 最小落地范围与上表关系**：第 5 节 Phase 1 只要求四个最小套件（`RuntimeContextBuild`、`RuntimeScheduling`、`RuntimeCancellation`、`RuntimeCrashMatrix`），本轮已全部落地；上表中的非最小套件对应各修复阶段实施（避免在只加观测阶段为未落地的策略预写空基准）：其中 `RuntimeStreamRecovery` 已随 Phase 2 P1-3 正式落地（3 场景 × off/on = 6 个子基准，见 §8.3 与 ADR-0033）；其余三个（`RuntimeToolScheduling`、`RuntimeDeltaFanout`、`RuntimeSessionChurn`）继续留待 P2-2、P2-6、P2-5 相应阶段实施。落地参数有两处与上表示例值不同，均已在 ADR-0030 记录理由：
 
 1. `RuntimeScheduling` 的 store fault 落在 `inbox_items` SQL 查询延迟 `0/5/20ms` 而非 `0/50/200ms`：实测 8 个 session 一轮会触发约 45 条 `inbox_items` 查询，50/200ms 逐条延迟串行叠加到约 2.3s/9.2s 每轮（正式参数确定前的初步试跑 `b.N=1` 实测为 2.33s 和 9.17s/op），主要反映“查询次数 × 固定延迟”而非调度器竞争行为；0/5/20ms 保留毫秒级存储抖动对调度延迟的影响且基准可在合理时间收敛。SQL tap 的 `delayNS` 支持任意时长，后续压测仍可自行加大。
 2. `RuntimeContextBuild` 在单一 store 上用**零写入稳态路径**测量 `context-load`（1 次 `providerRequest`，即 `auto` 关闭时的加载）与 `auto-skip`（`compactAndRebuild` 跳过 + `providerRequest`，Phase 1 基线时实测 `context_loads/op` 为 1 与 2；Phase 2 P1-1 后为 1 与 1，见 §8.1），历史规模取 100/1k/10k 条消息，checkpoint 维度为 `none`/`after`（真实手动 checkpoint + 固定 20 条 checkpoint 后消息）。`auto-compact` 全量压缩步本身会写 checkpoint 导致状态跨轮漂移，其每次 step 3 次 `loadConversation`（对比 `auto` 关闭 1 次、skip 2 次）由专门的 `context_loads` 不变量测试精确断言，避免基准为追求稳态而测假路径。
@@ -393,7 +393,7 @@ invoke_agent（gen_ai.operation.name=invoke_agent，每个 execution 唯一 root
 
 - **已完成 P1-1**：先将 auto 未压缩路径读取 2→1、实际压缩路径复用已重建 request 3→2，再将 checkpoint active boundary 下推到单只读事务的 SQL 查询（带 legacy 兼容分支）；两步归因拆分与前后基准对比见 §8.1 与 ADR-0031。
 - **已完成 P1-2**：统一 `ToolCancelGrace`（默认 250ms，ZCode 对齐、Phase 1 基线校准余量）有界取消契约，合成 `outcome_unknown` 工具终态与迟到结果原子互斥，straggler 计数持续可见；前后 Cancellation 基准对比见 §8.2 与 ADR-0032。
-- P1-3 只对明确安全且已 settle 的工具实现 committed-result 恢复；runtime 主动重复调用旧工具保持 0，mutation/unknown 走单独策略。
+- **已完成 P1-3**：只对显式 `ReadOnlyTool` 且已干净 settle 的工具实现 committed-result 恢复（runtime 主动重调旧工具 = 0），`partial_unsettled`（aborted/unknown）与 `ineligible`（mutation/同名/非法输入）走不自动恢复的独立策略并附明确失败说明；新增 `RuntimeStreamRecovery` 基准落地（原 §4.2 留给 P1-3 的套件），见 §8.3 与 ADR-0033。
 - P2-5 补缓存生命周期；P2-6 以 fake-provider 数据选择合批参数。
 
 ### Phase 3：用数据定资源治理与工具调度默认值
@@ -415,7 +415,7 @@ invoke_agent（gen_ai.operation.name=invoke_agent，每个 execution 唯一 root
 
 - **P0 修复验证**：临时 overlay 先证明 nil `completeMessage` 会 panic；随后真实 execute 测试在基线上因 partial text 未落盘而失败，在只移动 streaming 清理的中间版本上复现 recover 二次 nil panic，最终修复后通过所有事件/投影断言。临时 overlay 已删除。P0-1 已提交为 `34e54ba`。
 - **Phase 0 目标反证**：分别临时翻转三个目标断言并运行真实夹具：不合作工具在 250ms 后仍为 running；committed read 后断流仍只有 1 次 provider 调用；带 `expectedExecutionId=A` 的延迟 HTTP Stop 送达后 B 为 interrupted/user 而非 running。三次均按预期红色失败，随后已恢复当前行为断言并重新验证绿色。它们分别证明当前没有 250ms 内有界终态、没有第二次 provider 调用、targeted Stop 仍误停 B；P1-3 的红色运行尚未走到续跑分支，continuation 请求校验器由独立 synthetic 正/反例覆盖，真实 runtime 续跑与请求校验的串联仍留待 P1-3 实现后验收。
-- **Phase 0 绿色回归**：agent 侧对不合作工具、committed-result 断流、continuation validator 反例、execute panic、既有 provider failure 执行 `GODEBUG=goindex=0 go test -race -shuffle=on -count=10 ./internal/agent -run '^(TestCommittedReadContinuationRejectsUnpairedRecoveryRequest|TestInterruptUncooperativeToolWaitsForRunReturn|TestRetryableStreamFailureAfterCommittedToolResultStopsExecution|TestExecutionPanicFlushesPartialAndSettlesLedgerExactlyOnce|TestProviderFailureCancelsToolsWithoutRetry)$'`，通过（16.684s）；SDK 侧执行 `GODEBUG=goindex=0 go test -race -shuffle=on -count=10 ./sdk/server -run '^(TestDelayedInterruptForCompletedExecutionStopsSuccessor|TestLegacyHTTPInterruptWithoutExecutionGenerationStopsSuccessor|TestInterruptFlushesPartialOutputAndClosesTheExecution)$'`，通过（14.261s）。这些是当前行为 characterization，后续目标行为落地时只翻转各段指定的 targeted/bounded/continuation 断言，legacy 兼容断言保持不变。
+- **Phase 0 绿色回归**：agent 侧对不合作工具、committed-result 断流、continuation validator 反例、execute panic、既有 provider failure 执行 `GODEBUG=goindex=0 go test -race -shuffle=on -count=10 ./internal/agent -run '^(TestCommittedReadContinuationRejectsUnpairedRecoveryRequest|TestInterruptUncooperativeToolWaitsForRunReturn|TestRetryableStreamFailureAfterCommittedToolResultStopsExecution|TestExecutionPanicFlushesPartialAndSettlesLedgerExactlyOnce|TestProviderFailureCancelsToolsWithoutRetry)$'`，通过（16.684s）；SDK 侧执行 `GODEBUG=goindex=0 go test -race -shuffle=on -count=10 ./sdk/server -run '^(TestDelayedInterruptForCompletedExecutionStopsSuccessor|TestLegacyHTTPInterruptWithoutExecutionGenerationStopsSuccessor|TestInterruptFlushesPartialOutputAndClosesTheExecution)$'`，通过（14.261s）。这些是当前行为 characterization，后续目标行为落地时只翻转各段指定的 targeted/bounded/continuation 断言，legacy 兼容断言保持不变。（注：该行是 Phase 0 时点的历史执行记录；其中 `TestInterruptUncooperativeToolWaitsForRunReturn` 与 `TestRetryableStreamFailureAfterCommittedToolResultStopsExecution` 已分别在 Phase 2 P1-2/P1-3 翻转为目标断言并改名为 `TestInterruptUncooperativeToolSettlesBoundedUnknownBeforeRunReturn`、`TestRetryableStreamFailureAfterCommittedToolResultRecovers`，请勿直接复制含旧名的 `-run` 命令。）
 - `GODEBUG=goindex=0 go test -race -count=1 ./internal/agent -run '^TestSchedulerRunsBeyondRetiredGlobalAndWorkspaceQuotas$'`：通过（2.826s），确认当前 scheduler 允许 12 个 session 同时进入 fake provider。
 - `GODEBUG=goindex=0 go test -race -count=1 ./internal/agent`：通过（60.374s）。说明上述缺口未被当前 agent 包回归测试捕获，不代表已验证修复。
 - `GODEBUG=goindex=0 GORACE=atexit_sleep_ms=0 go test -race -count=1 ./sdk/server -run '^TestDaemonSIGKILLCrashRestartAutoResumes$'`：通过（2.372s）。该测试证明恢复主路径可用，但不断言崩溃前 partial text 保留。
@@ -745,3 +745,60 @@ Overhead 基准第一版在同一个 session 上连跑 2,000 轮且未设置 `Co
 - **如实记录的小增量**：`cooperative-tool` exec 终态 p50 从 `0.479 → 0.593ms`（off）/`0.478 → 0.614ms`（on），约 **+0.11ms/次取消**——来自每次取消创建的 1 个 `time.Timer`、每 slot 的 mutex 临界区提交与 done 信道通知（原先是无锁裸字段 + `wg.Wait()`）。绝对增量约 110µs，换来所有路径的有界保证；后台未引入常驻 goroutine。
 
 **跨平台编译与全量门禁**：`make check-cross` 实测 **`check_cross_exit=0`**（darwin/arm64、linux/amd64、windows/amd64 三目标 vet + 测试交叉编译全过；日志 `/tmp/artemis-p2-2-check-cross.log`）。`make check` 全量终验（跑前 CPU `9.45% user, 6.74% sys` = 忙碌 **16.19%**，<30%）日志 `/tmp/artemis-p2-2-make-check.log`：**`make_check_exit=0`**，`--- FAIL`/`^FAIL` 行数 **0**，全仓 `lint` **`0 issues.`**，`gen-check`/`fmt-check`/`designlint`/`build`/i18n/`snapshot-check` 全过，七个分片测试输出全部 `ok`（`ui`/`mobileui` 13s，`daemon`/`state`/`sdk_server` 71s，`internal_agent` 89s，`rest` 85s），墙钟 **117.8s**（结束于本地时间 `2026-12-29T07:57:23`）。
+
+### 8.3 子项 3：P1-3 安全已 settle 只读工具的 committed-result 断流恢复
+
+**设计文档**：[ADR-0033](../adr/0033-committed-result-stream-recovery-policy.md)；ADR-0030 状态行追加 `artemis.committed_result_recoveries` 白名单修订说明；`GLOSSARY.md` 新增 **Committed-result recovery (tool stream)** 词条。
+
+**核心结论：与 ZCode / Codex 参考源码一致，从已提交历史尾部（工具结果）直接续发模型请求，不插 user nudge、不重跑旧工具**：
+
+- 参考依据：ZCode `turn-model-step.ts:362-374` 在模型步骤 catch 里调 `recoverFromModelFailure` 后返回 `"continue"`，且**不设置** `normalInputPreparationPending`，因此不向历史追加合成 user 消息，下一轮请求直接从已提交的 `turnRequestState.entries`（尾部 assistant tool calls + tool results）构建；`turn-tools.ts:137-139` 把已在 `streamedResultsById` 中的调用从待执行列表剔除，绝不重跑。Codex `session/turn.rs:1618-1750` 的采样重试循环在首次请求后把 `initial_input` 置 `None`，后续每次重试都从当前 `ContextManager` 历史重建 prompt（流中工具结果早已写入该历史），因此重试天然以已提交工具结果结尾。Artemis 用 `buildProviderMessages` 已有的 `assistant(ToolCalls) → RoleTool` 投影与 `providerRequest` 重读 durable 历史实现了**完全相同的请求形状**（不采用 Codex/ZCode 的常驻内存历史缓存，理由同 ADR-0031）。
+
+**安全边界与三档明确策略（接口白名单 + 干净结算，绝不把 aborted/unknown 洗成安全）**：
+
+1. **显式 `ReadOnlyTool` 能力接口，防同名冒充**：`internal/tool` 新增 `ReadOnlyTool`（`ReadOnly() bool`），本批只给内建 `*tool.Read` 实现；嵌入 `*tool.Read` 的包装器自动继承。MCP、`shell`/`write`/`edit`/`patch`、以及仅仅名字叫 `"read"` 的自定义 `planTool` 一律不满足接口（有专门防伪测试）。`tool.Runtime.SafeForCommittedRecovery` 还要求 `input` 为非空合法 JSON 且 **不存在任何 `HookExecuteBefore` hook**（因为 `Execute` 在解析工具前运行该 hook 且允许改名 `event.Tool`，存在改名 hook 时保守拒绝自动恢复，绝不为了检查而二次执行 hook 回调）。
+2. **干净结算定义**：槽位 `isCleanlySettled()` 要求 `durableWritten && !closedUnknown && failureType != "aborted"`（durable 终态确实已 append 落盘、不是宽限合成关闭、不是取消产生的 `aborted`）。真实非取消类读失败（如落盘的 `file_not_found`）算已结算，取消/超时产生的 `aborted`/`outcome_unknown` 一律不算。
+3. **三档策略**（`internal/agent/tool_recovery.go` `classifyCommittedRecovery`）：
+   - `recoverable`（全部 `calls` 都有 durable `tool.called` 且数量一致、全部只读安全、全部干净结算）：在 `MaxRetries` 预算内 **100% 自动续跑**，旧工具重调次数 **0**。
+   - `partial_unsettled`（全部只读但 `clean < total`，如 sibling B 被 `stop()` 取消成 `aborted` 或落入 `outcome_unknown`）：**不自动续跑**，不洗白 aborted/unknown；按原 `code`（如 `rate_limited`）失败一次，`Message` 附加明确的「partial/uncertain tool settlement: K of N ... no tools re-run」策略说明，已提交结果保持配对、`OpenToolCalls` 为 0、零重调。
+   - `ineligible`（含 mutation/write/shell/同名非接口/输入非法/`start` 部分失败）：**不自动续跑**，`Code` 保持不变（客户端兼容），`Message` 附加非只读/需人工检查副作用说明，零重调、结果配对完整。预算耗尽的可恢复批则附加「recovery retry budget exhausted」说明。
+
+**账本与步边界不变量（测试逐一钉死）**：
+
+- 恢复块放在 `runStep` 主循环内（条件 `kind == retry && code != repetition_loop && ctx.Err() == nil && recoverable && attempts < MaxRetries`）：`attempts++` + 发 transient `session.retry`（UI 可见重试进度）+ `sleepRetryTraced` 退避（**先于 `completeMessage`**：若退避被用户中断，走 `closeOpenMessage` 把仍开着的流式 assistant 消息恰好关闭一次后 `errInterrupted`，绝不产生第二条 `message.completed`）→ `completeMessage` 闭合工具调用所在的 assistant 消息（`status=complete` 后才会进入 `buildProviderMessages`）→ `providerRequest` 从 durable 历史重建 `request`（尾部为 `RoleTool` 结果，**不调用 `persistTurnNudge`**）→ 分配新 assistant `messageID` 并发 `EventMessageStarted{Step: step}` → 清空本 attempt 局部累加器（含 `calls = nil` 使恢复成功回答后 `runStep` 直接返回文本、不让 `runTurn` 多开一轮工具 step）→ `nextCause = "continuation"` → `continue`。
+- **Step 不变**：`execution.step` 与 `step` 不变，全步仍只有 **1 个 `step.started` 和 1 个 `step.ended`**，快照边界完整包住本步。
+- **消息恰好一次**：工具调用 assistant 消息与恢复回答 assistant 消息各自 `message.completed` 至多 1 次（测试断言 2 个 `message.started` 对应 2 个不同 `messageID` 各 1 次 `message.completed`）。
+- **Trace 恒等式**：恢复沿用同一个 `model.call` 逻辑 span（1 个 primary `model.call`），产生 2 个 primary `model.attempt`（`initial` 与 `continuation`），`cause` 复用有界白名单值 `"continuation"`，恒等式 `modelAttempts = modelCalls + retries + continuations + repetitionResends + overflowCompactions` 原样精确成立（`assertSingleRootConservedTrace` 实测通过）；root 新增整数属性 `artemis.committed_result_recoveries`（白名单已加），用于在 `run --json` 的 `continuations` 中单独区分工具结果恢复。
+
+**报告验收矩阵四边界 + mutation/同名对抗全部有测试（`-race` 实跑通过）**：
+
+- Phase 0 测试翻转改名 `TestRetryableStreamFailureAfterCommittedToolResultStopsExecution` → `TestRetryableStreamFailureAfterCommittedToolResultRecovers`：等 live durable `tool.success` 后才注入 `rate_limited`，断言 **execution `succeeded`**、`model` 调用 **2** 次、`read` 工具 `Run` **仍只有 1 次**（runtime 主动重调 **0**）、`tool.called`/`tool.success`/`execution.succeeded` 各 1、`tool.failed`/`execution.failed`/`execution.interrupted` 全 0、无 open calls（恢复模型侧由未放宽的 `committedReadContinuation` 校验器把关，若丢结果或错配 ID 直接给模型返回错误使恢复失败——恢复 100% 成功证明配对正确）。
+- `TestStreamFailureAtToolCalledBeforeResultDoesNotRecover`（`ToolCalled 后`）：读工具在 `Run` 中被取消成 `aborted` → 策略 `partial_unsettled`，execution `failed/rate_limited` 且带 partial 说明，模型调用 1、读运行 1、无 open/orphan。
+- `TestStreamFailureAfterPartialSiblingCompletionPolicy`（`部分 sibling 完成后`）：`pathSelectiveRead` 嵌入真实 `*tool.Read` 只让 `b.txt` 卡 `<-ctx.Done()`，A 的 `tool.success` durable 且 B 确认 parked 后才断流 → 不自动恢复，A success 与 B failed 配对、`runs` 总数精确 2（零重调）、模型调用 1。
+- `TestCommittedRecoveryTwoSettledReadsTailBothRoleTool`（多工具全 settle / `Finish 前`）：两个 `read` 的 `tool.success` 都 durable 后断流 → 恢复请求末尾**两条**连续 `RoleTool` 消息分别配对两个 call ID（严格尾部配对验证器）→ 恢复成功，两次读各运行 1 次。
+- `TestMutationWriteSuccessBeforeStreamFailureNotAutoRecovered`：`write` 真实落盘后断流 → 不自动恢复，`out.txt` 内容完好且 `write` 只执行 1 次、模型调用 1 次、带非只读策略说明。
+- `TestCustomSameNameReadToolNotEligibleForRecovery`：自定义同名 `"read"` 假工具 → 接口防伪拦截，不恢复、只跑 1 次。
+- `TestCommittedRecoveryTraceAndStepLedgerConservation`：开启 telemetry 的完整恢复，跑过 `assertSingleRootConservedTrace` 全部不变量 + 1 个 `model.call` / 2 个 `model.attempt`（含 1 个 `cause=continuation`）+ `committed_result_recoveries="1"` + 1 对 `step.started/ended` + 2 个不同 `messageID` 各 1 次 `message.completed` + 最终落盘正文为恢复答案。
+
+**`BenchmarkRuntimeStreamRecovery` 新增落地与正式实测**：
+
+- 按 §4.2 原预留计划（`RuntimeStreamRecovery` 留待 P1-3 阶段）本次正式实现并加入 `make bench` 默认 `BENCH` 正则（61 → **67** 个默认子项：新增 3 场景 × off/on = 6 个子基准）。每个 op 全新 store/session/runtime，setup 与 `cleanup` 都在计时器外；计时窗严格为「关闭 `failCh` 注入断流 → `sub.Recv` 观察到 durable execution 终态」（`ns/op` 即平均恢复窗耗时，另报 p50/p95）。固定 fake provider 不保留请求切片；`usageTrackingStream` 只统计每次物理 `Stream` 的 `Usage` token。每个 op 硬断言 `policyOK`（失败即 benchmark `b.Fatal`），另在 `make check` 中以 `TestStreamRecoveryBenchmarkScenariosMeetPolicies`（`-race`）跑全部 6 格夹具（实测 1.76s 全过）。
+- 正式参数：预编译无 `-race` 二进制 `-benchtime=20x -count=5`（每格 20 个计时 op × 5 轮），`GODEBUG=goindex=0`，下表为 5 轮 median：
+
+| scenario | telemetry | runs | recover_success | policy_compliance | tool_reruns/turn | orphan | unknown | 断流→终态 p50 / p95 ms | 恢复 input / output tok | mean ns/op ms |
+|---|---|---|---|---|---|---|---|---|---|---|
+| read-committed-success | off | 5 | 1.000 | 1.000 | 0 | 0 | 0 | 2.165 / 2.438 | 220 / 14 | 2.184 |
+| read-committed-success | on | 5 | 1.000 | 1.000 | 0 | 0 | 0 | 2.180 / 2.395 | 220 / 14 | 2.243 |
+| partial-sibling-abort | off | 5 | 0.000 | 1.000 | 0 | 0 | 0 | 0.508 / 0.703 | 0 / 0 | 0.545 |
+| partial-sibling-abort | on | 5 | 0.000 | 1.000 | 0 | 0 | 0 | 0.520 / 0.688 | 0 / 0 | 0.558 |
+| mutation-write-committed | off | 5 | 0.000 | 1.000 | 0 | 0 | 0 | 0.463 / 0.604 | 0 / 0 | 0.482 |
+| mutation-write-committed | on | 5 | 0.000 | 1.000 | 0 | 0 | 0 | 0.488 / 0.645 | 0 / 0 | 0.525 |
+
+**读数**：
+
+- **`read-committed-success`**：可恢复场景恢复率 **`recover_success_rate = 1.000`（100%）**，策略遵循率 `policy_compliance_rate = 1.000`，runtime 主动重调旧工具 **`tool_reruns_per_turn = 0`**，`orphan_open_calls_mean = 0`、`unknown_outcomes_mean = 0`（无 unknown、无 orphan、零重跑全部满足报告硬性指标）。恢复窗（含 1ms 退避、请求重读、恢复模型流及终态落库）实测 p50 仅约 **2ms** 级（见上表精确值）；每次恢复的额外模型输入/输出 token 为夹具设定的恢复请求实测 `Usage`（`220 / 14`，来源是恢复请求把已提交历史+工具结果重发给模型——本夹具显式 Usage 常量，真实 token 增量即恢复请求重读的上下文开销）。
+- **`partial-sibling-abort` 与 `mutation-write-committed`**：`recover_success_rate = 0` 是**策略有意不自动恢复**（不是恢复失败！），因此必须看 `policy_compliance_rate`（两格均为 **`1.000`**）：严格执行了「不把 aborted 洗成安全、不对 mutation 盲目重跑」，且两格的 `tool_reruns_per_turn`、`orphan_open_calls_mean`、`unknown_outcomes_mean` 全部为 **0**（`aborted` 合作取消路径无 unknown，P1-2 的 `outcome_unknown` 兜底未触发也不需要触发），恢复额外模型 token 为 0（未发起恢复模型请求）。
+
+其他已通过的子门禁与基准：正式 `StreamRecovery` 基准 `recovery_bench_rc=0`（预编译二进制 SHA-256 `c9f2abd372e29efd67dc4a47228cf825ff9e4af8a2d72a71d28a9643c6a9ef35`，原始日志 `/tmp/artemis-p2-3-bench-recovery.txt`）；`make licenses` **`licenses_exit=0`**（零新模块）；`make check-cross` **`check_cross_exit=0`**（日志 `/tmp/artemis-p2-3-check-cross.log`）。首轮 `make check`（`/tmp/artemis-p2-3-make-check.log`）全仓 lint 输出 `0 issues.`、`agent`/`state`/`sdk_server`/`rest` 等全部分片除一项外通过，唯一失败项为 `internal/daemon` 的 `TestInboxPromoteReorderAndResume`（`session reads paused with no pause event in the log`）——该项属于项目记忆库 `gate-flaky-under-load.md` 已明确收录的既有负载 flake（2026-12-24 在 loadavg ~31 下首现同一文案断言、与当轮改动无关），本轮在后台闸门完全结束后单跑 `-race -count=3` 实测 **通过（4.019s，`rc=0`）**。随后按纪律在 CPU <30% 下重跑全量 `make check`：
+
+- **重跑结果**：跑前 CPU `CPU usage: 16.60% user, 7.98% sys, 75.41% idle`（忙碌低于 30% 门槛），后台 `make check` 日志 `/tmp/artemis-p2-3-make-check2.log`：**`make_check_exit=0`**，`--- FAIL`/`^FAIL` 行数 **0**，全仓 `lint` **`0 issues.`**，七个测试分片输出全部 `ok`，墙钟约 35.9s（本地结束时间 `2026-12-29T08:14:04`）。P1-3 全量门禁通过。
