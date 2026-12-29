@@ -499,17 +499,23 @@ func (h *Handler) InterruptSession(ctx context.Context, params protocol.Interrup
 	if _, err := h.store.GetSession(ctx, sessionID); err != nil {
 		return notFound(err, "session_not_found", "session not found")
 	}
+	var descendants []string
 	if h.runtime != nil {
-		h.runtime.Interrupt(sessionID)
+		// InterruptTree resolves the descendant IDs once and returns them so
+		// jobs cancellation below reuses that walk instead of issuing a second
+		// DescendantSessionIDs query (P2-1, ADR-0038).
+		descendants, _ = h.runtime.InterruptTree(sessionID)
+	} else if h.jobs != nil {
+		if children, err := h.store.DescendantSessionIDs(ctx, sessionID); err == nil {
+			descendants = children
+		}
 	}
 	// An interrupt is a session-wide stop: its background jobs, and those of
 	// its subagent tree, go with it.
 	if h.jobs != nil {
 		h.jobs.CancelSession(sessionID)
-		if children, err := h.store.DescendantSessionIDs(ctx, sessionID); err == nil {
-			for _, id := range children {
-				h.jobs.CancelSession(id)
-			}
+		for _, id := range descendants {
+			h.jobs.CancelSession(id)
 		}
 	}
 	return nil

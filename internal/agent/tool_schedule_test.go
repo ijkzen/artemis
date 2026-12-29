@@ -477,50 +477,130 @@ func findInterval(recs []intervalRecord, key string) intervalRecord {
 // intervals while any pair separated by a barrier group has ZERO interval
 // overlap; an execute.before hook conservatively turns parallel calls into
 // serial barriers (hook rename guard).
+// toolGateRun holds handles for one gate-driven tool run so the main test
+// goroutine can prove simultaneous in-flight execution and barrier non-overlap
+// without fixed-duration overlap sleeps.
+type toolGateRun struct {
+	store     *state.Store
+	sessionID string
+	mu        *sync.Mutex
+	recs      []intervalRecord
+	activeAll *atomic.Int64
+	maxAll    *atomic.Int64
+	parSawM   *atomic.Int64
+	parSawC   *atomic.Int64
+	parSawD   *atomic.Int64
+	entered   chan string
+	openKey   func(string)
+}
+
+func (r *toolGateRun) snapshotRecs() []intervalRecord {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]intervalRecord(nil), r.recs...)
+}
+
+// Invariant: safe parallel calls in the same group overlap in Run while any pair
+// separated by a barrier group has ZERO overlap; an execute.before hook turns
+// parallel calls into serial barriers. Parallel overlap is proven by parking
+// both members inside Run on closed release gates and observing both entry
+// signals before opening them (pigeonhole: both Run bodies are active at once).
+// Cross-group non-overlap is proven both by atomic in-flight counters observed
+// at entry and by interval non-overlap. Hook serialization is proven by holding
+// the first call parked while checking no second call enters, then releasing
+// and asserting lifetime max concurrent Run count == 1.
 func TestToolSchedulingIntervalBarriersParallelOverlapAndHookGuard(t *testing.T) {
 	t.Parallel()
 
 	par := tool.SafetyInfo{ConcurrentSafe: true, ConcurrentSafeSet: true, SideEffectScope: tool.ScopeNone}
 	bar := tool.SafetyInfo{ConcurrentSafe: false, ConcurrentSafeSet: true, SideEffectScope: tool.ScopeWorkspace}
 
-	// Create distinct keys via input key field so parallel calls of the same tool name work.
-	mkTools := func(recs *[]intervalRecord, mu *sync.Mutex) []tool.Tool {
+	newGatedRun := func(spec [][2]string, hooks *hook.Registry, gateKeys []string) *toolGateRun {
+		h := &toolGateRun{
+			mu:        &sync.Mutex{},
+			activeAll: &atomic.Int64{},
+			maxAll:    &atomic.Int64{},
+			parSawM:   &atomic.Int64{},
+			parSawC:   &atomic.Int64{},
+			parSawD:   &atomic.Int64{},
+			entered:   make(chan string, 32),
+		}
+		releaseCh := make(map[string]chan struct{}, len(gateKeys))
+		onceMap := make(map[string]*sync.Once, len(gateKeys))
+		for _, k := range gateKeys {
+			releaseCh[k] = make(chan struct{})
+			onceMap[k] = &sync.Once{}
+		}
+		h.openKey = func(k string) {
+			once, ok := onceMap[k]
+			if !ok {
+				return
+			}
+			once.Do(func() { close(releaseCh[k]) })
+		}
+
+		var parLive, barLive atomic.Int64
 		mk := func(name string, s tool.SafetyInfo) tool.Tool {
+			isPar := name == "pread"
 			return &safetyTestTool{name: name, safety: s, body: func(input json.RawMessage) (func(context.Context) (*tool.Result, error), error) {
 				var in struct {
 					K string `json:"k"`
 				}
 				_ = json.Unmarshal(input, &in)
-				return func(context.Context) (*tool.Result, error) {
+				return func(ctx context.Context) (*tool.Result, error) {
+					if isPar {
+						parLive.Add(1)
+						switch in.K {
+						case "C":
+							h.parSawC.Store(barLive.Load())
+						case "D":
+							h.parSawD.Store(barLive.Load())
+						}
+					} else {
+						h.parSawM.Store(parLive.Load())
+						barLive.Add(1)
+					}
+					cur := h.activeAll.Add(1)
+					for {
+						prev := h.maxAll.Load()
+						if cur <= prev || h.maxAll.CompareAndSwap(prev, cur) {
+							break
+						}
+					}
 					start := time.Now().UnixNano()
-					time.Sleep(8 * time.Millisecond)
+					h.entered <- in.K // buffered cap 32 > calls per run: never blocks
+					if ch := releaseCh[in.K]; ch != nil {
+						select {
+						case <-ch:
+						case <-ctx.Done():
+						}
+					}
 					end := time.Now().UnixNano()
-					mu.Lock()
-					*recs = append(*recs, intervalRecord{key: in.K, start: start, end: end})
-					mu.Unlock()
+					h.mu.Lock()
+					h.recs = append(h.recs, intervalRecord{key: in.K, start: start, end: end})
+					h.mu.Unlock()
+					h.activeAll.Add(-1)
+					if isPar {
+						parLive.Add(-1)
+					} else {
+						barLive.Add(-1)
+					}
 					return &tool.Result{Content: []protocol.ToolContentPart{{Type: "text", Text: in.K}}}, nil
 				}, nil
 			}}
 		}
-		return []tool.Tool{mk("pread", par), mk("pmut", bar)}
-	}
+		tools := []tool.Tool{mk("pread", par), mk("pmut", bar)}
 
-	callsWithKeys := func(spec [][2]string) []provider.ToolCall {
-		out := make([]provider.ToolCall, 0, len(spec))
+		calls := make([]provider.ToolCall, 0, len(spec))
 		for i, sp := range spec {
-			out = append(out, provider.ToolCall{ID: fmt.Sprintf("c%d", i), Name: sp[0], Input: fmt.Sprintf(`{"k":%q}`, sp[1])})
+			calls = append(calls, provider.ToolCall{
+				ID: fmt.Sprintf("c%d", i), Name: sp[0], Input: fmt.Sprintf(`{"k":%q}`, sp[1]),
+			})
 		}
-		return out
-	}
-
-	runOnce := func(spec [][2]string, hooks *hook.Registry) []intervalRecord {
-		var mu sync.Mutex
-		var recs []intervalRecord
-		tools := mkTools(&recs, &mu)
 		model := &scriptedProvider{streamFor: func(call int, _ provider.Request) provider.Stream {
 			if call == 0 {
 				return &scriptedStream{next: eventSequence([]provider.Event{
-					&provider.ToolCalls{Calls: callsWithKeys(spec)},
+					&provider.ToolCalls{Calls: calls},
 					&provider.Finish{Reason: "tool_calls"},
 				}, nil)}
 			}
@@ -534,14 +614,39 @@ func TestToolSchedulingIntervalBarriersParallelOverlapAndHookGuard(t *testing.T)
 			o.ToolMaxConcurrency = 4
 			o.Hooks = hooks
 		})
+		h.store = store
+		h.sessionID = session.ID
+		// Registered after startStreamingToolRuntime so LIFO cleanup opens all
+		// remaining gates before waiting for runtime shutdown.
+		t.Cleanup(func() {
+			for k := range releaseCh {
+				h.openKey(k)
+			}
+		})
 		promptSession(t, store, rt, session, "go")
-		ex := waitTerminalExecution(t, store, session.ID)
-		if ex.Status != protocol.ExecutionStatusSucceeded {
-			t.Fatalf("execution failed: %+v", ex)
+		return h
+	}
+
+	collectUntil := func(entered <-chan string, wantKeys []string, timeout time.Duration, phase string) {
+		want := make(map[string]bool, len(wantKeys))
+		for _, k := range wantKeys {
+			want[k] = true
 		}
-		mu.Lock()
-		defer mu.Unlock()
-		return append([]intervalRecord(nil), recs...)
+		deadline := time.Now().Add(timeout)
+		for len(want) > 0 {
+			remaining := time.Until(deadline)
+			if remaining <= 0 {
+				t.Fatalf("timed out in %s waiting for entries %v", phase, want)
+			}
+			timer := time.NewTimer(remaining)
+			select {
+			case k := <-entered:
+				timer.Stop()
+				delete(want, k)
+			case <-timer.C:
+				t.Fatalf("timed out in %s waiting for entries %v", phase, want)
+			}
+		}
 	}
 
 	spec := [][2]string{
@@ -549,18 +654,32 @@ func TestToolSchedulingIntervalBarriersParallelOverlapAndHookGuard(t *testing.T)
 		{"pmut", "M"},
 		{"pread", "C"}, {"pread", "D"},
 	}
-	recs := runOnce(spec, nil)
+	g := newGatedRun(spec, nil, []string{"A", "B", "C", "D"})
+	collectUntil(g.entered, []string{"A", "B"}, 10*time.Second, "group0 entry")
+	if g.activeAll.Load() < 2 {
+		t.Fatalf("group 0 A and B both parked inside Run yet activeAll = %d, want >= 2", g.activeAll.Load())
+	}
+	g.openKey("A")
+	g.openKey("B")
+
+	collectUntil(g.entered, []string{"C", "D"}, 10*time.Second, "group2 entry")
+	g.openKey("C")
+	g.openKey("D")
+
+	ex := waitTerminalExecution(t, g.store, g.sessionID)
+	if ex.Status != protocol.ExecutionStatusSucceeded {
+		t.Fatalf("main execution failed: %+v", ex)
+	}
+	recs := g.snapshotRecs()
 	if len(recs) != 5 {
 		t.Fatalf("interval records = %d, want 5", len(recs))
 	}
-	// Non-vacuous: parallel pairs inside group 0 and group 2 overlap.
 	if !intervalsOverlap(findInterval(recs, "A"), findInterval(recs, "B")) {
 		t.Error("parallel group 0 A and B did NOT overlap — read parallelism lost")
 	}
 	if !intervalsOverlap(findInterval(recs, "C"), findInterval(recs, "D")) {
 		t.Error("parallel group 2 C and D did NOT overlap — read parallelism lost")
 	}
-	// Cross-group / across-barrier overlaps must be exactly 0.
 	crossPairs := [][2]string{{"A", "M"}, {"B", "M"}, {"A", "C"}, {"B", "D"}, {"M", "C"}, {"M", "D"}, {"A", "D"}, {"B", "C"}}
 	crossCount := 0
 	for _, p := range crossPairs {
@@ -571,18 +690,71 @@ func TestToolSchedulingIntervalBarriersParallelOverlapAndHookGuard(t *testing.T)
 	if crossCount != 0 {
 		t.Errorf("dangerous cross-group interval overlaps = %d, want 0", crossCount)
 	}
+	// Independent counter-based cross-check: barrier M started with 0 parallel
+	// calls in Run, and C/D each started with 0 barrier calls in Run.
+	if g.parSawM.Load() != 0 {
+		t.Errorf("barrier M entered while %d parallel calls still in Run", g.parSawM.Load())
+	}
+	if g.parSawC.Load() != 0 || g.parSawD.Load() != 0 {
+		t.Errorf("parallel C/D entered while barrier M in Run: parSawC=%d parSawD=%d", g.parSawC.Load(), g.parSawD.Load())
+	}
 
 	// A/B with execute.before hook: two parallel-tagged tools must serialize.
 	par2Spec := [][2]string{{"pread", "A"}, {"pread", "B"}}
-	recsNoHook := runOnce(par2Spec, nil)
+	gCtrl := newGatedRun(par2Spec, nil, []string{"A", "B"})
+	collectUntil(gCtrl.entered, []string{"A", "B"}, 10*time.Second, "control entry")
+	gCtrl.openKey("A")
+	gCtrl.openKey("B")
+	if ctrlEx := waitTerminalExecution(t, gCtrl.store, gCtrl.sessionID); ctrlEx.Status != protocol.ExecutionStatusSucceeded {
+		t.Fatalf("control execution failed: %+v", ctrlEx)
+	}
+	ctrlRecs := gCtrl.snapshotRecs()
+	if !intervalsOverlap(findInterval(ctrlRecs, "A"), findInterval(ctrlRecs, "B")) || gCtrl.maxAll.Load() < 2 {
+		t.Fatalf("control without hook: two parallel tools should overlap (overlap=%v maxInRun=%d)",
+			intervalsOverlap(findInterval(ctrlRecs, "A"), findInterval(ctrlRecs, "B")), gCtrl.maxAll.Load())
+	}
+
 	hookReg := hook.NewRegistry()
 	hookReg.OnToolExecuteBefore(func(*hook.ToolExecuteBefore) error { return nil })
-	recsHook := runOnce(par2Spec, hookReg)
-	if !intervalsOverlap(findInterval(recsNoHook, "A"), findInterval(recsNoHook, "B")) {
-		t.Fatal("control without hook: two parallel tools should overlap")
+	gHook := newGatedRun(par2Spec, hookReg, []string{"A", "B"})
+
+	// First call enters and parks on its closed gate. Identify which key came
+	// first and prove the second does NOT enter during a bounded window while
+	// the first is still held inside Run.
+	var firstKey string
+	select {
+	case firstKey = <-gHook.entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("hook run: first tool never entered Run")
 	}
-	if intervalsOverlap(findInterval(recsHook, "A"), findInterval(recsHook, "B")) {
+	secondKey := "B"
+	if firstKey == "B" {
+		secondKey = "A"
+	}
+	if got := gHook.activeAll.Load(); got != 1 {
+		t.Fatalf("hook run: activeAll at first entry hold = %d, want 1", got)
+	}
+	select {
+	case k := <-gHook.entered:
+		t.Fatalf("hook run: second parallel call %s entered while hook-serialized %s still held in Run", k, firstKey)
+	case <-time.After(150 * time.Millisecond):
+	}
+	gHook.openKey(firstKey)
+	collectUntil(gHook.entered, []string{secondKey}, 10*time.Second, "hook second entry after first released")
+	gHook.openKey(secondKey)
+
+	if hookEx := waitTerminalExecution(t, gHook.store, gHook.sessionID); hookEx.Status != protocol.ExecutionStatusSucceeded {
+		t.Fatalf("hook execution failed: %+v", hookEx)
+	}
+	hookRecs := gHook.snapshotRecs()
+	if len(hookRecs) != 2 {
+		t.Fatalf("hook run interval records = %d, want 2", len(hookRecs))
+	}
+	if intervalsOverlap(findInterval(hookRecs, "A"), findInterval(hookRecs, "B")) {
 		t.Error("with execute.before hook: parallel-tagged tools overlapped (hook rename guard inactive)")
+	}
+	if gHook.maxAll.Load() != 1 {
+		t.Errorf("with execute.before hook: max simultaneous Run calls = %d, want exactly 1", gHook.maxAll.Load())
 	}
 }
 

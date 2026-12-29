@@ -201,7 +201,7 @@ func TestSchedulingStoreFaultTapInjectsDelay(t *testing.T) {
 	tap := &benchSQLTap{delaySub: "inbox_items"}
 	tap.delayNS.Store(int64(15 * time.Millisecond))
 	start := time.Now()
-	if err := tap.beforeQuery(context.Background(), `SELECT id FROM inbox_items WHERE session_id = ?`); err != nil {
+	if err := tap.beforeQuery(context.Background(), `SELECT id FROM inbox_items WHERE session_id = ?`, nil, false); err != nil {
 		t.Fatalf("beforeQuery: %v", err)
 	}
 	if elapsed := time.Since(start); elapsed < 15*time.Millisecond {
@@ -209,7 +209,7 @@ func TestSchedulingStoreFaultTapInjectsDelay(t *testing.T) {
 	}
 	// Non-matching query must not be delayed.
 	start = time.Now()
-	if err := tap.beforeQuery(context.Background(), `SELECT id FROM messages WHERE session_id = ?`); err != nil {
+	if err := tap.beforeQuery(context.Background(), `SELECT id FROM messages WHERE session_id = ?`, nil, false); err != nil {
 		t.Fatal(err)
 	}
 	if elapsed := time.Since(start); elapsed > 5*time.Millisecond {
@@ -218,7 +218,7 @@ func TestSchedulingStoreFaultTapInjectsDelay(t *testing.T) {
 	// Canceled context aborts delay promptly.
 	cctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := tap.beforeQuery(cctx, `SELECT id FROM inbox_items`); err == nil {
+	if err := tap.beforeQuery(cctx, `SELECT id FROM inbox_items`, nil, false); err == nil {
 		t.Error("canceled ctx during delay returned nil error")
 	}
 }

@@ -36,11 +36,14 @@ import (
 // calls. ---
 
 type benchSQLTap struct {
-	queries   atomic.Int64
-	rows      atomic.Int64
-	valueByte atomic.Int64
-	delayNS   atomic.Int64 // >0 delays matching queries by this duration
-	delaySub  string       // substring required in SQL to delay (immutable after setup)
+	queries    atomic.Int64
+	rows       atomic.Int64
+	valueByte  atomic.Int64
+	delayNS    atomic.Int64                                                                         // >0 delays matching queries by this duration
+	delayed    atomic.Int64                                                                         // number of queries that actually applied a delay
+	delaySub   string                                                                               // substring required in SQL to delay (immutable after setup)
+	matchDelay func(query string, args []driver.NamedValue, isExec bool) bool                       // optional custom delay matcher; overrides delaySub when non-nil (immutable after setup)
+	beforeHook func(ctx context.Context, query string, args []driver.NamedValue, isExec bool) error // optional pre-query gate/hook (immutable after setup)
 }
 
 func (t *benchSQLTap) totals() (q, rows, bytes int64) {
@@ -50,15 +53,30 @@ func (t *benchSQLTap) totals() (q, rows, bytes int64) {
 	return t.queries.Load(), t.rows.Load(), t.valueByte.Load()
 }
 
-func (t *benchSQLTap) beforeQuery(ctx context.Context, query string) error {
+func (t *benchSQLTap) beforeQuery(ctx context.Context, query string, args []driver.NamedValue, isExec bool) error {
 	if t == nil {
 		return nil
 	}
 	t.queries.Add(1)
+	if t.beforeHook != nil {
+		if err := t.beforeHook(ctx, query, args, isExec); err != nil {
+			return err
+		}
+	}
 	delay := t.delayNS.Load()
-	if delay <= 0 || t.delaySub == "" || !strings.Contains(query, t.delaySub) {
+	if delay <= 0 {
 		return nil
 	}
+	matched := false
+	if t.matchDelay != nil {
+		matched = t.matchDelay(query, args, isExec)
+	} else {
+		matched = t.delaySub != "" && strings.Contains(query, t.delaySub)
+	}
+	if !matched {
+		return nil
+	}
+	t.delayed.Add(1)
 	timer := time.NewTimer(time.Duration(delay))
 	defer timer.Stop()
 	select {
@@ -180,14 +198,14 @@ func (c *benchSQLConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driv
 }
 
 func (c *benchSQLConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
-	if err := c.tap.beforeQuery(ctx, query); err != nil {
+	if err := c.tap.beforeQuery(ctx, query, args, true); err != nil {
 		return nil, err
 	}
 	return c.inner.(driver.ExecerContext).ExecContext(ctx, query, args)
 }
 
 func (c *benchSQLConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
-	if err := c.tap.beforeQuery(ctx, query); err != nil {
+	if err := c.tap.beforeQuery(ctx, query, args, false); err != nil {
 		return nil, err
 	}
 	rows, err := c.inner.(driver.QueryerContext).QueryContext(ctx, query, args)
@@ -233,7 +251,7 @@ func (s *benchSQLStmt) Query(args []driver.Value) (driver.Rows, error) {
 }
 
 func (s *benchSQLStmt) ExecContext(ctx context.Context, args []driver.NamedValue) (driver.Result, error) {
-	if err := s.tap.beforeQuery(ctx, s.query); err != nil {
+	if err := s.tap.beforeQuery(ctx, s.query, args, true); err != nil {
 		return nil, err
 	}
 	ec, ok := s.inner.(driver.StmtExecContext)
@@ -244,7 +262,7 @@ func (s *benchSQLStmt) ExecContext(ctx context.Context, args []driver.NamedValue
 }
 
 func (s *benchSQLStmt) QueryContext(ctx context.Context, args []driver.NamedValue) (driver.Rows, error) {
-	if err := s.tap.beforeQuery(ctx, s.query); err != nil {
+	if err := s.tap.beforeQuery(ctx, s.query, args, false); err != nil {
 		return nil, err
 	}
 	qc, ok := s.inner.(driver.StmtQueryContext)

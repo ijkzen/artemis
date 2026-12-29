@@ -375,7 +375,9 @@ type PendingCanceller interface {
 // InboxLocks names the item edit locks a queue must respect: a held item
 // waits in the queue until its editor releases it, so a running edit never
 // races the delivery it is rewriting. The daemon wires its lock broker; nil
-// holds nothing.
+// holds nothing. Held is called on the scheduler loop goroutine when applying
+// eligibility results, so implementations must stay an in-memory, non-blocking
+// lookup with no store I/O.
 type InboxLocks interface {
 	Held(sessionID, itemID string) string
 }
@@ -465,6 +467,12 @@ type Runtime struct {
 	cmds   chan any
 	mu     sync.Mutex
 	active map[string]*activeExecution
+	// loopDone closes only after loop exits and schedCheckWG (all spawned
+	// eligibility probe goroutines) has drained to zero. Shutdown waits on it
+	// when the runtime was started so Shutdown returning guarantees no
+	// scheduler or probe goroutine can touch the store afterwards (P2-1).
+	loopDone     chan struct{}
+	schedCheckWG sync.WaitGroup
 	// abandonedTools counts tool goroutines closed as outcome_unknown after
 	// ToolCancelGrace whose underlying Run goroutine has not exited yet. Atomic
 	// and Runtime-scoped so stragglers stay visible even after their execution
@@ -628,6 +636,7 @@ func New(store *state.Store, opts Options) *Runtime {
 		opts:                opts,
 		log:                 opts.Logger,
 		cmds:                make(chan any, 1024),
+		loopDone:            make(chan struct{}),
 		active:              map[string]*activeExecution{},
 		deleting:            map[string]bool{},
 		waiters:             map[string][]chan struct{}{},
@@ -746,10 +755,40 @@ func (r *Runtime) RunningAbandonedTools() int64 {
 // session is left untouched except for its running children. A user interrupt
 // closes with execution.interrupted(user) and releases the durable claim, so
 // neither this process nor a later restart auto-resumes the stopped turn.
+// See InterruptTree for the explicit cancel-dispatch, ack and terminal contracts.
 func (r *Runtime) Interrupt(sessionID string) bool {
-	// Read the tree before taking the runtime lock: the query can wait on the
-	// store, and a child spawned after this read is covered by the parent's
-	// canceled context in StartSubagent.
+	_, open := r.InterruptTree(sessionID)
+	return open
+}
+
+// InterruptTree performs Interrupt and also returns the descendant session IDs
+// resolved for the stop (so HTTP handlers can cancel descendant background jobs
+// without issuing a second DescendantSessionIDs query). Three explicit
+// contracts (P2-1, ADR-0038):
+//   - Cancel dispatch (memory): the target's own cancel signal is dispatched
+//     under r.mu BEFORE any SQLite query, so descendant-tree store latency never
+//     delays stopping the target execution, and a child spawned after the tree
+//     walk starts is still covered by the parent's cancelled context in
+//     StartSubagent.
+//   - Ack (this call's return): returns only after dispatching cancel to every
+//     active execution in the resolved tree (re-checked under r.mu) and
+//     durably releasing idle sessions' execution claims through per-session
+//     ReleaseExecutionClaim, so a restart never auto-resumes work the user
+//     stopped. Slow store I/O can still delay ack by design; cancel dispatch of
+//     the target does not wait on it.
+//   - Terminal completion: actors flush interrupted terminal events on their
+//     own goroutines and are observed through durable execution.interrupted
+//     events in each session's log, not by the ack return itself.
+func (r *Runtime) InterruptTree(sessionID string) ([]string, bool) {
+	r.mu.Lock()
+	open := r.active[sessionID] != nil
+	if target := r.active[sessionID]; target != nil {
+		r.cancelPending(sessionID, permission.CancelInterrupted)
+		target.cancel()
+	}
+	r.mu.Unlock()
+
+	// Read the descendant tree once (target already cancelled above).
 	ctx, cancel := context.WithTimeout(context.Background(), stopDescendantTimeout)
 	descendants, err := r.store.DescendantSessionIDs(ctx, sessionID)
 	cancel()
@@ -757,10 +796,13 @@ func (r *Runtime) Interrupt(sessionID string) bool {
 		r.log.Warn("agent: read subagent tree for interrupt", "session", sessionID, "error", err)
 	}
 
+	all := make([]string, 0, len(descendants)+1)
+	all = append(all, sessionID)
+	all = append(all, descendants...)
+
 	r.mu.Lock()
-	open := r.active[sessionID] != nil
 	var idle []string
-	for _, id := range append(descendants, sessionID) {
+	for _, id := range all {
 		execution := r.active[id]
 		if execution == nil {
 			idle = append(idle, id)
@@ -785,7 +827,7 @@ func (r *Runtime) Interrupt(sessionID string) bool {
 			}
 		}
 	}
-	return open
+	return descendants, open
 }
 
 // BeginDeleteTree reserves sessionID and its descendants for deletion and
@@ -1013,6 +1055,7 @@ func (r *Runtime) appendStreamingReasoning(sessionID, messageID, delta string) {
 func (r *Runtime) Shutdown(ctx context.Context) error {
 	r.mu.Lock()
 	first := !r.closed
+	started := r.started
 	r.closed = true
 	for sessionID, execution := range r.active {
 		r.cancelPending(sessionID, permission.CancelShutdown)
@@ -1030,6 +1073,11 @@ func (r *Runtime) Shutdown(ctx context.Context) error {
 	if first {
 		go func() {
 			r.wg.Wait()
+			if started {
+				// loop closes loopDone only after its own exit and after every
+				// in-flight eligibility probe goroutine has finished store I/O.
+				<-r.loopDone
+			}
 			r.mu.Lock()
 			r.streaming = map[string]streamState{}
 			r.mu.Unlock()
@@ -1077,145 +1125,6 @@ func (r *Runtime) clearStreamingMessage(sessionID, messageID string) {
 	defer r.mu.Unlock()
 	if stream, ok := r.streaming[sessionID]; ok && stream.messageID == messageID {
 		delete(r.streaming, sessionID)
-	}
-}
-
-type wakeCmd struct {
-	sessionID   string
-	workspaceID string
-}
-
-// resumeCmd asks the scheduler to start a recovery actor for a claimed
-// session, even when no pending inbox item remains to deliver.
-type resumeCmd struct {
-	sessionID   string
-	workspaceID string
-}
-
-type doneCmd struct {
-	sessionID   string
-	workspaceID string
-	// pause keeps the session from auto-starting pending items after an
-	// interruption; a later wake resumes it.
-	pause bool
-}
-
-// loop owns all scheduling state. State lives in this goroutine, so no lock
-// guards the pending list. Execution admission follows OpenCode V2: there is no
-// global or per-workspace execution quota and no cross-workspace round-robin, so
-// every idle session with runnable work starts immediately. Only one execution
-// runs per session; `r.active` under `r.mu` enforces that single-actor bound.
-func (r *Runtime) loop() {
-	var pending []wakeCmd
-	queued := map[string]bool{}
-	// recovering marks queued sessions admitted by ResumeSuspended, which may
-	// start with an empty pending inbox and run a continuation turn directly.
-	recovering := map[string]bool{}
-	wokeWhileActive := map[string]bool{}
-
-	// firstRunnable returns whether the session has a pending item no edit
-	// lock holds. A locked item waits in the inbox until its editor releases
-	// it, so a running edit never races the delivery it is rewriting.
-	firstRunnable := func(sessionID string) bool {
-		ctx, cancel := context.WithTimeout(r.ctx, 5*time.Second)
-		defer cancel()
-		items, err := r.store.ListPendingItems(ctx, sessionID)
-		if err != nil {
-			r.log.Warn("agent: read pending inbox", "session", sessionID, "error", err)
-			return false
-		}
-		for i := range items {
-			if r.opts.Locks == nil || r.opts.Locks.Held(sessionID, items[i].ID) == "" {
-				return true
-			}
-		}
-		return false
-	}
-
-	// hasRunnable reports whether the scheduler may start the session: it has
-	// pending work, the queue is not paused, and no edit lock holds every
-	// item back.
-	hasRunnable := func(sessionID string) bool {
-		ctx, cancel := context.WithTimeout(r.ctx, 5*time.Second)
-		defer cancel()
-		if r.store.HasSessionMoveControl(ctx, sessionID) ||
-			r.store.HasPendingSessionCompactionControl(ctx, sessionID) {
-			return true
-		}
-		if r.store.InboxPaused(ctx, sessionID) {
-			return false
-		}
-		return firstRunnable(sessionID)
-	}
-
-	enqueue := func(workspaceID, sessionID string) {
-		if queued[sessionID] {
-			return
-		}
-		pending = append(pending, wakeCmd{sessionID: sessionID, workspaceID: workspaceID})
-		queued[sessionID] = true
-	}
-
-	canRecover := func(sessionID string) bool {
-		ctx, cancel := context.WithTimeout(r.ctx, 5*time.Second)
-		defer cancel()
-		return !r.store.InboxPaused(ctx, sessionID)
-	}
-
-	startReady := func() {
-		batch := pending
-		pending = nil
-		for _, next := range batch {
-			sessionID := next.sessionID
-			delete(queued, sessionID)
-			isRecovery := recovering[sessionID]
-			delete(recovering, sessionID)
-			if r.Active(sessionID) {
-				continue
-			}
-			if isRecovery {
-				if !canRecover(sessionID) {
-					continue
-				}
-			} else if !hasRunnable(sessionID) {
-				continue
-			}
-			r.startActorMode(sessionID, next.workspaceID, isRecovery)
-		}
-	}
-
-	for {
-		select {
-		case <-r.ctx.Done():
-			return
-		case command := <-r.cmds:
-			switch cmd := command.(type) {
-			case wakeCmd:
-				if r.Active(cmd.sessionID) {
-					// The running actor picks steers up itself; remember the
-					// wake so an interrupt does not strand the new item.
-					wokeWhileActive[cmd.sessionID] = true
-					continue
-				}
-				enqueue(cmd.workspaceID, cmd.sessionID)
-			case resumeCmd:
-				if r.Active(cmd.sessionID) {
-					continue
-				}
-				recovering[cmd.sessionID] = true
-				enqueue(cmd.workspaceID, cmd.sessionID)
-			case doneCmd:
-				woke := wokeWhileActive[cmd.sessionID]
-				delete(wokeWhileActive, cmd.sessionID)
-				// An interrupt without a new wake holds remaining work until
-				// the next explicit wake.
-				hold := cmd.pause && !woke
-				if !hold && !r.Active(cmd.sessionID) && hasRunnable(cmd.sessionID) {
-					enqueue(cmd.workspaceID, cmd.sessionID)
-				}
-			}
-			startReady()
-		}
 	}
 }
 

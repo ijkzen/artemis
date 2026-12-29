@@ -257,7 +257,7 @@ invoke_agent（gen_ai.operation.name=invoke_agent，每个 execution 唯一 root
 
 ### P2-1：调度器的同步 SQLite I/O 造成跨会话队头阻塞
 
-**状态：源码确定；需故障注入测尾延迟。**
+**状态：Phase 3 子项 3 已落地（ADR-0038，实测与门禁见 §9.3）**。`Runtime.loop` 已迁至 `internal/agent/scheduler.go` 且**自身零 SQL**：命令只做内存状态机更新，资格读取改为单会话单 SQL 往返的 `Store.ReadScheduleEligibility`（`/*schedule-elig*/`，无 payload 解码，锁检查 `Locks.Held` 留在 loop 应用时内存复查）。会话三态 `idle/queued/probing` 保证**同会话至多 1 个探针 SQL 在飞**（`probing` 期间新 wake 只递增 `gen`、不再排队或并发起第二个探针，完成时 `gen` 不匹配直接重排 1 次最新检查），全局最多 4 个按需 goroutine 并发（空闲时 0 个驻留 worker），因此单个慢会话即使遭遇 wake 风暴也只占 **1 个 worker + 1 条读连接**；会话回 idle 时 `stateMap`/`gen`/`lastWS` 全部删项自清理（零常驻 map 残留）；`doneCmd` 原先 2 次 `hasRunnable` 合并为至多 1 次异步检查；`Shutdown` 新增等待 `loopDone`（含全部在飞探针 SQL 退出）。`InterruptTree` 把目标执行的内存取消放到任何 descendant SQL **之前**（快速 cancel-dispatch 契约），ack 仍在树内取消与逐会话 `ReleaseExecutionClaim` 完成后返回，HTTP handler 复用 `InterruptTree` 返回的后代 ID 做 jobs 取消、不再二次 `DescendantSessionIDs`。以下为修复前原始证据保留。
 
 `Runtime.loop` 在同一个 goroutine 中接收所有 wake/resume/done，然后同步执行 `hasRunnable`/`canRecover`：`internal/agent/agent.go:943-1054`。一次 `hasRunnable` 可顺序查询 move control、compaction control、pause 和 pending items；这些检查共享一个 5s context，而 `firstRunnable` 内部另建自己的 5s context（`:954-984`），不是“每项各 5s”，但慢查询仍串行占用唯一调度循环。`startReady` 又逐 session 执行这些查询。
 
@@ -402,7 +402,8 @@ invoke_agent（gen_ai.operation.name=invoke_agent，每个 execution 唯一 root
 - **已完成 P1-4（契约/上限/envelope 部分）**：先明确并文档化 `executionsProvider` 的槽位/attempt 语义（严格委派物理 attempt 槽、交互 observer 计入在飞），上计数与可选/有界 cap（硬顶不超过配置值、per-workspace 只降不升、AIMD 不越配置顶）、共享 429 `Retry-After` 冷却（配额耗尽不冻桶）；根据 32/128 session、429、公平性和成本数据决定默认 envelope（实测见 §9.1 与 ADR-0036）。`limits.inbox`/`jobs*`/`ptys*` 同步接入消费者并修复 `limits` 非正值放宽漏洞。
 - **已完成 P2-2（工具安全元数据、并发 cap 与串行屏障）**：保留只读并行（纯 `readonly/b4` 全对重叠且吞吐与 `off` 持平；混合格只读簇 28=C(8,2) 全重叠）与 provider-order 结果语义、`tool.called` 顺序；真实内建 `write→read` 陈旧验证率从 `off` 中位 12.5%/16.7%（样本 0%–20.8% / 0%–50%）降到 `on` 全样本 **0.000**，跨安全类区间交织 `on` 全为 **0**，`maxConcurrency` 从不越上限；吞吐上屏障顺序化与只读超 cap 的代价如实报告（见 §9.2 与 ADR-0037）。
 - **已完成 automation/headless/agent-tree 预算（交互式默认无界保留）**：对 automation（默认 15M token / 30m 墙钟跑飞包络）与 headless（默认 15M token，墙钟/步数交外部 harness）及共享 agent-tree 窗口优先启用硬预算（step/token/cost/wall 四维均可配），超限独立 `execution.failed(code="budget_exceeded")` 不伪装普通成功/用户中断；交互式长任务 `InteractiveTree` 与 `harness.maxSteps` 默认仍无界（与此前 P1 用户拍板一致，真实任务分布未测前不设武断小上限），详见 §9.1 与 ADR-0036。
-- 用户本轮确认的 Phase 3 扩展项（超出原报告 §5 三条）：P2-1 调度器同步 SQLite 队头阻塞治理、P2-3 targeted Stop（`expectedExecutionId`），分别在后续子项独立验收记录。
+- **已完成 P2-1（用户本轮确认的 Phase 3 扩展项：调度器同步 SQLite 队头阻塞治理）**：`Runtime.loop` 自身零 SQL，改由有界按需异步探针跑单 SQL 资格读取 + `gen` 代际与 loop 侧锁复查；`Interrupt` 目标先内存取消再查后代树且 HTTP 合并去重 descendant 查询，`Shutdown` 等待 loop 与全部探针退出；明确 cancel-dispatch / ack / terminal 三段契约（详见 §9.3 与 ADR-0038）。
+- 用户本轮确认的 Phase 3 扩展项剩余：**P2-3 targeted Stop（`expectedExecutionId`）**，作为子项 4 独立验收记录（另两项报告原始条目与预算扩展已分别落地于子项 1/2，见上）。
 
 ## 6. 不应误报为缺陷的事项
 
@@ -1163,3 +1164,126 @@ Overhead 基准第一版在同一个 session 上连跑 2,000 轮且未设置 `Co
   - `ok   rest (93s)`
 - 完成时间（本地）：`2026-12-29T16:18:14`。
 - **零 wire/schema/配置变更核验**：未改 `api/openapi.yaml`、`protocol/`（含 ogen 文件与手写注释）、`internal/state` migration 或 `internal/config` 键（`ToolMaxConcurrency` 仅为 `agent.Options` 字段）；`go.mod` 零改动。§4.2 八个最小/非最小矩阵套件至此全部落地并纳入 `make bench` 默认正则。
+
+### 9.3 子项 3：P2-1 调度循环零 SQL 化、有界资格探针与 Interrupt 契约分离
+
+**设计决策与参考出处**：见 ADR-0038（OpenCode V2 `run-coordinator.ts` per-key fiber 与门铃/accepted-vs-settlement 分离、Codex 每会话 `submission_loop` 与异步后 `Arc::ptr_eq` 代际复核、ZCode 内存命令队列）。本小节记录实测对照数据与门禁证据：
+
+- **前后基准同源码对照**：`before.test` 由 `git archive HEAD`（`3e1131f`，未含 P2-1 生产改动）干净导出目录 + 同一套共享测试文件编译（`-buildvcs=false`、非 `-race`、`CGO_ENABLED=0`）；`after.test` 以完全相同测试源码集合在工作树编译（均不含 post 专属内部测试文件）。两二进制 `-test.list='.*'` 排序后 **262 项零 diff**，基准函数与夹具源码逐字相同。固定 `-test.benchtime=Nx` 跳过校准、`-test.count=5`（每格 5 样本）、共 **26 格 130 行**矩阵 + 6 代表格 × 3 交错轮 = **18** 次 `/usr/bin/time -l` 进程记录。
+- **对称单 victim 故障注入**：仅延迟绑定参数含 `victimID` 且命中 legacy 调度器独有探针 SQL（`HasPendingSessionCompactionControl` 全仓无 actor 调用方）或新探针 `/*schedule-elig*/` 前缀的只读查询——前后两侧都是「每次 victim 资格评估恰好延迟 1 条 SQL、actor 查询零延迟」；中断组仅延迟 `DescendantSessionIDs` 的 `WITH RECURSIVE tree(id, depth)`。注意 `beforeQuery` 在池连接检出后执行，延迟期间占用 `s.Read` 4 个连接之一（与真实慢查询物理效应一致）。
+- **为何完成延迟格最大取 `3s`（`0/50/200ms/1s/3s`）+ 单独真实 5s 超时测试**：legacy `hasRunnable` 与新 `runScheduleCheck` 都带 **5s 查询 context 超时**（`stopDescendantTimeout` 也为 5s），注入恰好 `5.0s` 的 sleep 与 `5s` ctx 截止同刻竞态（真正 ≥5s 的卡查询本就应被 ctx 取消，而非等它完成；首跑 after `delay=5s` 正是撞在这个精确边界超时上失败）。故完成延迟矩阵封顶 `3s`（不修改生产 5s 超时预算），另用跨版本 `TestSchedulerFiveSecondStoreStallRecoversAfterTimeout` 让探针 hook 一直等到真实 5s `ctx.Done()` 触发，专门验证 ≥5s 卡死下的无关会话不受影响、探针被 ctx 真取消、不热重试、故障后一次显式 wake 干净恢复（基线红、修复后绿）。
+- **指标口径**：无关 `wake→active` = `execution.started.CreatedMs − Wake 发起 wall ms`（只统计无关会话，不混入 victim）；`done→successor` = 后继执行 `started.CreatedMs − 前一轮 succeeded.CreatedMs`（同一 DB 时钟，第二个 prompt 只在第一个 `execution.succeeded` 落盘后投递，保证是独立后继 execution）；`Interrupt cancel delivery` = 调 `Interrupt` 到目标 provider stream 观测到 `ctx.Done()`；`ack` = 到 `Interrupt` 返回；`stop→terminal` = 到观测到目标 `execution.interrupted`；`ack→terminal` 为**有符号值**（负值表示 actor 终态事件先于 ack 完成空闲 claim 释放落盘）。基准内置硬非空洞断言：每会话 provider 调用次数精确等于预期、延迟格延迟命中数非零/零延迟格零命中、每轮树含恰好 3 个真实子会话，另配 `make check` 下 `-race` 运行的夹具契约测试。
+
+#### 基线红绿行为矩阵（-race 二进制）
+
+全部本地实跑（`-race` 预编译测试二进制，`GORACE=atexit_sleep_ms=0`、`GODEBUG=goindex=0`）。
+
+**跨版本队头阻塞与恢复契约（前 vs 后）**：
+
+- **基线（`/tmp/p2-1-before.test`：干净 `git archive HEAD` = `3e1131f` 导出目录 + 完全相同共享测试文件编译，生产代码零改动）在三个不同机制上精确红在目标断言**：
+  - `TestSchedulerEligibilitySQLDoesNotBlockUnrelatedSessions`：*unrelated sessions were blocked behind one session's in-flight eligibility SQL on the scheduler*（窗口 `1.5s` 严格小于 legacy `hasRunnable` 的 5s SQL 超时，victim 探针仍卡闸门）。
+  - `TestInterruptCancelsTargetBeforeDescendantTreeSQL`：*target execution cancel was not delivered while descendant tree SQL was still blocked*（`2s` 窗口内 `DescendantSessionIDs` 仍卡闸门）。
+  - `TestSchedulerFiveSecondStoreStallRecoversAfterTimeout`：*unrelated sessions blocked during one victim's 5s store stall*（`3s` 窗口内 victim 探针仍卡到真实 5s `ctx.Done()` 才释放）。
+  - 5 个跨版本契约/夹具测试在基线 `-test.count=5` 下全绿：**25/25** 顶层 `PASS` + **10/10** 子测试 `PASS`，0 失败、0 race。
+- **修复后最终二进制（`/tmp/p2-1-after.test`）**：
+  - `-test.list='.*'` 排序与基线**零 diff（262 项完全一致）**。
+  - 同 8 个共享测试在修复后 `-race` 二进制上 `-test.count=3`：**24/24** 顶层 `PASS`（子测试全过），0 失败、0 race——基线 3 个红测全部转绿。
+
+**验证过程中抓到并修复的问题（如实记录，不靠盲目重跑掩盖）**：
+
+1. **首轮全量 `make check` 在分片并行高负载下抓出一个真实调度状态机 bug（我们修复代码的并发窗口，非基线既有问题）**：初版 `loop` 在 `dispatch` 发出探针 1 时就 `delete(recovering, sid)`，此时探针 SQL 还在飞、actor 尚未写进 `r.active`；此时到达的普通 `Wake` 使 `gen` 递增并触发陈旧结果重排，但 `recovering` 已被提前消费，重排探针带着 `recovery=false` 把 `resumeCmd` 降级成了普通非恢复准入（分片 0 中 `TestRecoverResumesClaimedTurnWithPromptAndPriorWork` 报 `restart=0`）。修法：`recovering` 粘性保留到 untracked idle 迁移才清除（`clearIdleMaps` 统一删 `stateMap`/`gen`/`lastWS`/`recovering`，只在 `gen` 匹配结果、`r.Active` 跳过或停机时触发；完成侧重排保留 `recovering`）。证据链：
+   - 新增确定性回归测试 `TestSchedulerResumeIntentSurvivesMidProbeWake` 在未修代码上 **3/3 失败**且失败文案精确为 *"recovery execution did not start after stale probe requeue (resume intent lost?)"*（`/tmp/p2-1-resume-race-before-fix.log`），修复后 `-race -count=30` **30/30 全过**，`TestRecoverResumesClaimedTurnWithPromptAndPriorWork` `-race -count=15` **15/15 全过**。
+   - 把「dispatch 时提前删 `recovering`」固化为变异 **M9** 重新注入最终代码，被该测试精确杀死（见下方 9 变异表）。
+2. **首轮 `make check` 同时暴露 P2-2 `TestToolSchedulingIntervalBarriersParallelOverlapAndHookGuard` 磁盘文件里仍是 `time.Sleep(8ms)`**（此前的加固说明称已改闸门版但文件未落盘；高负载下 B goroutine 未在 8ms 内进入 `Run` 导致 8ms sleep 区间不相交，分片 0 报 `parallel group 0 A and B did NOT overlap`）。这次真正落盘为**每对并行簇独立关闭的 release 闸门 + `entered` 握手 + 原子在飞计数器 + hook 首调用持续停靠期间的第二调用禁入窗口**（原全部断言保留并加强：跨组零交织同时由区间相交计数 `==0` 与入口在飞计数 `==0` 双重断言；hook 串行同时由禁入窗口与全程 `maxInRun==1` 断言）。`-race -count=50` **50/50 全过**（`ok ... 91.370s`），并在 `tool_schedule.go` 上做**双向 `-overlay` 变异验证**：hook 检查改 `return true`（过度并行）被 hook 窗口杀死、强制 `parallel=false`（过度串行丢只读并行）被 group0 同时进入握手超时杀死。
+
+**最终代码上的 post 专属与全包 `-race`**：
+
+- 6 个 post 专属内部测试（真值表、worker 饱和合并、Shutdown 等探针退出 happens-before、`InterruptTree` 后代与无关隔离、200 并发 wake 同会话单探针、mid-probe wake 恢复意图不丢）`-race -count=20 -parallel=6` 共 **120 次执行全过**（`ok ... 31.845s`）。
+- 最终代码全包 `-race`：`ok  	github.com/ijkzen/artemis/internal/agent	148.163s`、`ok  	github.com/ijkzen/artemis/internal/daemon	94.785s`、`ok  	github.com/ijkzen/artemis/sdk/server	48.704s` 全绿；`internal/state` 全包 `-race` 也早先通过且此后 `state` 生产零改动（`ok ... 95.699s`，含 `ReadScheduleEligibility` 逐字段 legacy 等价、SchemaVersion 34/35 门禁、`EXPLAIN QUERY PLAN` 索引验证）。下方 `make check` 再对全仓全分片把关。
+
+#### 正式基准对照表
+
+#### 既有 `BenchmarkRuntimeScheduling`（基准源码逐字不变；每格固定 `b.N`；5 样本中位数）
+
+| cell | b.N | admit→started p50 ms（前→后） | admit→started p95 ms（前→后） | submit p95 ms（前→后） | execs/s（前→后） |
+|---|---:|---:|---:|---:|---:|
+| `fanout/sessions=1/telemetry=off` | 3 | 0.000 → 0.000 | 0.000 → 0.000 | 0.305 → 0.394 | 624.5 → 627.5 |
+| `fanout/sessions=1/telemetry=on` | 3 | 0.000 → 0.000 | 0.000 → 0.000 | 0.306 → 0.337 | 635.2 → 607.3 |
+| `fanout/sessions=128/telemetry=off` | 3 | 59.000 → 37.000 | 87.000 → 44.000 | 25.960 → 25.810 | 667.1 → 790.7 |
+| `fanout/sessions=128/telemetry=on` | 3 | 59.000 → 38.000 | 88.000 → 44.000 | 25.700 → 25.960 | 664.5 → 784.9 |
+| `fanout/sessions=32/telemetry=off` | 3 | 13.000 → 10.000 | 22.000 → 13.000 | 7.668 → 7.742 | 677.8 → 765.4 |
+| `fanout/sessions=32/telemetry=on` | 3 | 13.000 → 10.000 | 22.000 → 13.000 | 7.844 → 7.824 | 671.0 → 747.7 |
+| `fanout/sessions=8/telemetry=off` | 3 | 2.000 → 2.000 | 7.000 → 7.000 | 2.723 → 2.886 | 567.6 → 599.7 |
+| `fanout/sessions=8/telemetry=on` | 3 | 2.000 → 3.000 | 6.000 → 6.000 | 2.644 → 2.686 | 581.3 → 608.9 |
+| `store-fault/sessions=8/delay=0s` | 3 | 2.000 → 3.000 | 6.000 → 7.000 | 2.620 → 3.086 | 567.9 → 586.4 |
+| `store-fault/sessions=8/delay=20ms` | 3 | 353.000 → 306.000 | 502.000 → 530.000 | 527.600 → 530.600 | 8.1 → 7.8 |
+| `store-fault/sessions=8/delay=5ms` | 3 | 105.000 → 89.000 | 147.000 → 153.000 | 153.200 → 154.700 | 28.0 → 26.9 |
+| `wake-storm/sessions=8/off` | 3 | 2.000 → 3.000 | 6.000 → 6.000 | 2.658 → 2.708 | 585.0 → 594.0 |
+| `wake-storm/sessions=8/storm` | 3 | 2.000 → 3.000 | 7.000 → 7.000 | 2.778 → 3.067 | 582.4 → 560.8 |
+
+#### `BenchmarkRuntimeSchedulingIsolation/victim-elig`（仅慢 victim 会话的资格探针延迟；无关会话延迟单列，不混入 victim）
+
+| cell | b.N | 无关 wake→active p50 ms（前→后） | 无关 wake→active p95 ms（前→后） | 无关 done→successor p50 ms（前→后） | 无关 done→successor p95 ms（前→后） | 轮墙钟 p50 ms（前→后） | 延迟探针命中/轮（前→后） |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `victim-elig/sessions=32/delay=1s` | 2 | 1024.000 → 7.000 | 1040.000 → 11.000 | 1020.000 → 12.000 | 1036.000 → 14.000 | 2110.0 → 1007.0 | 2.00 → 2.00 |
+| `victim-elig/sessions=32/delay=200ms` | 3 | 215.000 → 7.000 | 227.000 → 12.000 | 209.000 → 13.000 | 220.000 → 15.000 | 491.9 → 396.3 | 2.00 → 2.00 |
+| `victim-elig/sessions=32/delay=50ms` | 3 | 64.000 → 6.000 | 75.000 → 10.000 | 57.000 → 13.000 | 69.000 → 15.000 | 186.3 → 96.4 | 2.00 → 2.00 |
+| `victim-elig/sessions=8/delay=0ms` | 3 | 2.000 → 2.000 | 5.000 → 4.000 | 3.000 → 2.000 | 4.000 → 5.000 | 25.2 → 24.1 | 0.00 → 0.00 |
+| `victim-elig/sessions=8/delay=1s` | 2 | 1007.000 → 3.000 | 1012.000 → 4.000 | 1002.000 → 3.000 | 1010.000 → 5.000 | 2040.0 → 1007.0 | 2.00 → 2.00 |
+| `victim-elig/sessions=8/delay=200ms` | 3 | 205.000 → 3.000 | 209.000 → 4.000 | 6.000 → 3.000 | 205.000 → 4.000 | 425.1 → 401.8 | 2.00 → 2.00 |
+| `victim-elig/sessions=8/delay=3s` | 1 | 3008.000 → 3.000 | 3011.000 → 3.000 | 3003.000 → 3.000 | 3009.000 → 4.000 | 6043.0 → 3007.0 | 2.00 → 2.00 |
+| `victim-elig/sessions=8/delay=50ms` | 3 | 54.000 → 2.000 | 56.000 → 4.000 | 4.000 → 3.000 | 56.000 → 4.000 | 123.7 → 102.9 | 2.00 → 2.00 |
+
+#### `BenchmarkRuntimeSchedulingIsolation/interrupt-tree`（后代树 SQL 延迟；1 活跃子会话 + 2 空闲子会话，target 运行中）
+
+| cell | b.N | 目标取消送达 p50/p95 ms（前→后） | Interrupt ack p50/p95 ms（前→后） | 停止→终态 p50 ms（前→后） | ack→终态 p50 ms（前→后，有符号） | 无关唤醒→active p95 ms（前→后） | 树查询延迟/次（前→后） |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `interrupt-tree/children=3/delay=0ms` | 5 | 0.403/0.444 → 0.030/0.036 | 0.43/0.69 → 0.67/0.82 | 1.32 → 0.66 | 0.86 → -0.03 | 0.305 → 0.697 | 0.00 → 0.00 |
+| `interrupt-tree/children=3/delay=1s` | 3 | 1004.000/1004.000 → 0.042/0.054 | 1004.00/1004.00 → 1004.00/1004.00 | 1007.00 → 1.16 | 3.60 → -1003.00 | 0.558 → 0.722 | 1.00 → 1.00 |
+| `interrupt-tree/children=3/delay=200ms` | 5 | 203.300/203.700 → 0.037/0.047 | 203.40/203.90 → 203.70/204.00 | 207.10 → 1.25 | 3.45 → -202.50 | 0.770 → 1.044 | 1.00 → 1.00 |
+| `interrupt-tree/children=3/delay=3s` | 1 | 3003.000/3003.000 → 0.037/0.037 | 3004.00/3004.00 → 3003.00/3003.00 | 3008.00 → 0.84 | 4.24 → -3003.00 | 0.360 → 0.532 | 1.00 → 1.00 |
+| `interrupt-tree/children=3/delay=50ms` | 5 | 52.910/53.650 → 0.033/0.053 | 52.94/54.18 → 52.83/53.35 | 54.54 → 0.94 | 1.47 → -51.96 | 0.478 → 0.888 | 1.00 → 1.00 |
+
+#### `/usr/bin/time -l` 进程级 CPU 与峰值 RSS（每格 3 次交错进程运行，中位数）
+
+| group | b.N | real s（前→后） | 总 CPU s（user+sys，前→后） | 峰值 RSS MiB（前→后） |
+|---|---:|---:|---:|---:|
+| `legacy_fanout32` | 3 | 0.230 → 0.220 | 0.590 → 0.520 | 34.5 → 34.3 |
+| `legacy_fault5ms` | 3 | 1.360 → 1.390 | 0.560 → 0.570 | 29.6 → 29.6 |
+| `legacy_fault20ms` | 3 | 4.460 → 4.530 | 0.860 → 0.800 | 29.4 → 29.8 |
+| `iso_elig8_200ms` | 3 | 1.850 → 1.320 | 0.660 → 0.420 | 31.4 → 31.3 |
+| `iso_elig32_200ms` | 2 | 1.610 → 0.920 | 1.440 → 0.720 | 34.1 → 34.4 |
+| `iso_interrupt200ms` | 3 | 1.140 → 1.750 | 0.180 → 0.200 | 26.7 → 26.7 |
+
+#### 变异验证与全量门禁
+
+**Overlay 变异验证（Go `-overlay`，不改动工作树生产文件；先跑干净 `-race` 对照组 `exit=0` 全绿；每个变异体均编译通过且失败在指定测试的断言上、`0` 条 data race 报告，不靠编译失败或无关超时充数）**：
+
+| 变异体 | `-overlay` 变异内容 | 杀伤测试 | 实测结果 |
+|---|---|---|---|
+| `M1-sync-probe-on-loop` | 将探针改为在 loop goroutine 内同步执行 SQL（退化回同步 loop） | `TestSchedulerEligibilitySQLDoesNotBlockUnrelatedSessions` | 杀死（`rc=1`，精确命中「无关会话被单会话资格 SQL 阻塞」断言；日志 `p2-1-mut-M1-sync-probe-on-loop.log`） |
+| `M2-ignore-edit-locks` | `scheduleItemRunnable` 忽略 `Locks.Held` 对所有 pending item 直接判可跑 | `TestSchedulerEditLocksHoldAndReleaseDelivery` + `TestScheduleItemRunnablePrecedenceAndLockTable` | 杀死（`rc=1`，编辑锁用例与真值表失败；日志 `p2-1-mut-M2-ignore-edit-locks.log`） |
+| `M3-recovery-no-special-case` | 删除 `recovery`（resumeCmd）走 `!InboxPaused` 的独立分支 | `TestScheduleItemRunnablePrecedenceAndLockTable` | 杀死（`rc=1`，恢复意图空队列续跑与 move 控制差异用例失败；日志 `p2-1-mut-M3-recovery-no-special-case.log`） |
+| `M4-pause-before-control` | 把 `InboxPaused` 判断挪到 move/compaction 控制检查之前（破坏优先级） | `TestScheduleItemRunnablePrecedenceAndLockTable` | 杀死（`rc=1`，move/compaction 绕过 pause 用例失败；日志 `p2-1-mut-M4-pause-before-control.log`） |
+| `M5-interrupt-cancel-after-tree-sql` | 删掉 `InterruptTree` 在 descendant SQL 之前的目标内存取消块（退回先查树再取消） | `TestInterruptCancelsTargetBeforeDescendantTreeSQL` | 杀死（`rc=1`，精确命中「descendant SQL 阻塞时目标取消未送达」断言；日志 `p2-1-mut-M5-interrupt-cancel-after-tree-sql.log`） |
+| `M6-shutdown-skip-loopdone` | `Shutdown` 跳过 `<-r.loopDone` 等待 | `TestShutdownWaitsForInFlightProbeExitBeforeReturning` | 杀死（`rc=1`，精确命中「探针未退出 Shutdown 即返回」断言；日志 `p2-1-mut-M6-shutdown-skip-loopdone.log`） |
+| `M7-no-queued-coalescing` | 删掉 `enqueue` 的 `schedQueued` 去重早退（重复入队） | `TestSchedulerCoalescesWakesWhileWorkersSaturated` | 杀死（`rc=1`，合并探针计数/单 actor 断言失败；日志 `p2-1-mut-M7-no-queued-coalescing.log`） |
+| `M8-allow-concurrent-same-session-probe` | 把 `stateMap` 的 `schedProbing` 分支标签改成不匹配值使其落入 default（允许同会话并发第二个探针） | `TestSchedulerSingleSessionAtMostOneProbeDuringStorm` | 杀死（`rc=1`，victim 在首探针仍卡闸门时探针数 >1 或发生重叠断言失败；日志 `p2-1-mut-M8-allow-concurrent-same-session-probe.log`） |
+| `M9-premature-recovering-delete-at-dispatch` | 在探针 dispatch 时提前 `delete(recovering, sid)`（精确复现 `make check` 首轮暴露的真 bug） | `TestSchedulerResumeIntentSurvivesMidProbeWake` | 杀死（`rc=1`，精确命中「stale probe 重排后恢复执行未启动（resume 意图丢失）」断言；日志 `p2-1-mut-M9-premature-recovering-delete-at-dispatch.log`） |
+
+**门禁与跨平台检查实跑结果**：
+
+- 聚焦 `golangci-lint@v2.15.0`（与 Makefile 同版本）覆盖 `internal/agent`/`internal/state`/`internal/daemon`：**`0 issues.`**（`focused_lint_rc=0`，日志 `/tmp/p2-1-lint.log`）。
+- `make licenses`：**`licenses_exit=0`**（`go.mod`/`go.sum`/`scripts/license-allowlist.txt` 零改动、零新增第三方模块）。
+- `make check-cross`：**`check_cross_exit=0`**（darwin/linux/windows 三目标 vet + 测试交叉编译全过，日志 `/tmp/p2-1-check-cross.log`）。
+- 默认 `make bench` 正则冒烟（不覆盖 `BENCH` 正则，仅缩 `BENCHTIME=3x`）：`make bench BENCHTIME=3x BENCH_COUNT=1 BENCH_PKG=./internal/agent` → **`make_bench_smoke_rc=0 lines=151 fail_lines=0`**（P2-2 后 138 行 + `BenchmarkRuntimeSchedulingIsolation` 新增 13 格 = **151 行**；默认未锚定 `RuntimeScheduling` 分支自动纳入新套件，同时 26 格调度相关基准在默认正则下全部实跑通过；日志 `/tmp/p2-1-make-bench-smoke.log`）。
+- 全量 `make check`（启动时 CPU busy 15.20% < 30%，日志 `/tmp/artemis-p3-3-make-check.log`）：**`make_check_exit=0`**，`--- FAIL`/`^FAIL` 行数 **0**，全仓 lint **`0 issues.`**，`snapshot-check`/`gen-check`/`fmt-check`/`test-i18n`/`designlint`/`build`/vet 全过；测试分组全部 `ok`：
+  - `ok   __internal_ui (11s)`
+  - `ok   __internal_mobileui (11s)`
+  - `ok   __internal_daemon (69s)`
+  - `ok   __internal_state (69s)`
+  - `ok   __sdk_server (69s)`
+  - `ok   __internal_agent (108s)`
+  - `ok   rest (104s)`
+- 完成时间（本地）：`2026-12-29T17:47:22`。
+- **零 wire/schema/配置变更核验**：未改 `api/openapi.yaml`、`protocol/`、`internal/state/migrations/` 或 `internal/config` 键（纯 runtime 调度与 `state` 只读查询方法新增）；`go.mod`/`go.sum` 零改动。P2-3 targeted Stop（`expectedExecutionId`）不在本子项范围，仍按 Phase 0 夹具待子项 4 处理。
