@@ -493,12 +493,32 @@ func (h *Handler) GenerateSession(ctx context.Context, req *protocol.GenerateReq
 }
 
 // InterruptSession implements POST /api/v1/sessions/{id}/interrupt. It
-// acknowledges with 202 whether or not an execution is running.
-func (h *Handler) InterruptSession(ctx context.Context, params protocol.InterruptSessionParams) error {
+// acknowledges with 202 whether or not an execution is running, whether the
+// request stopped work or was a targeted no-op (P2-3, ADR-0039).
+func (h *Handler) InterruptSession(ctx context.Context, req protocol.OptInterruptRequest, params protocol.InterruptSessionParams) error {
 	sessionID := string(params.ID)
 	if _, err := h.store.GetSession(ctx, sessionID); err != nil {
 		return notFound(err, "session_not_found", "session not found")
 	}
+	if req.Set {
+		// Targeted generation stop. Mismatch or idle is a 202 no-op that must
+		// not cancel executions, background jobs, claims or inbox state.
+		if h.runtime == nil {
+			return nil
+		}
+		applied, descendants := h.runtime.InterruptExpected(sessionID, req.Value.ExpectedExecutionId)
+		if applied && h.jobs != nil {
+			h.jobs.CancelSession(sessionID)
+			for _, id := range descendants {
+				if id != sessionID {
+					h.jobs.CancelSession(id)
+				}
+			}
+		}
+		return nil
+	}
+
+	// Legacy bodyless request (or empty JSON body): session-wide stop.
 	var descendants []string
 	if h.runtime != nil {
 		// InterruptTree resolves the descendant IDs once and returns them so

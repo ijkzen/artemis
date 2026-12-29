@@ -787,10 +787,22 @@ type Invoker interface {
 	// from just before a crash may run again. A per-claim durable resume counter is bounded (default 10
 	// resumes; the 11th fails with `execution.failed` code `resume_exhausted` and releases the claim). The
 	// reply is `202` whether or not an execution is running, so the request is safe to repeat. Errors:
-	// `404 session_not_found`.
+	// `400` on a malformed body, `404 session_not_found`.
+	//
+	// Optional body `expectedExecutionId` (P2-3, ADR-0039): when omitted (no body) or via legacy SDK
+	// clients that send no body, this is a legacy session-wide stop of whatever execution is current, and
+	// keeps the session-wide behavior on descendants and background jobs. When `expectedExecutionId` is
+	// present, it is a targeted stop: the server atomically checks under the runtime lock that the
+	// session's currently open execution has exactly this durable execution ID and only stops that matched
+	// execution (plus its descendant subtree active at the stop boundary). On mismatch
+	// (`expectedExecutionId` names an older/completed or different execution) or when no execution is
+	// currently open, the server performs an explicit no-op (no execution cancelled, no background jobs
+	// cancelled, no idle claim released or queue paused) and still acknowledges with `202` (matching
+	// ZCode's `guard.stopTargetChanged` noop-ack contract: a stale Stop ack must never error or
+	// retry-storm).
 	//
 	// POST /api/v1/sessions/{id}/interrupt
-	InterruptSession(ctx context.Context, params InterruptSessionParams) error
+	InterruptSession(ctx context.Context, request OptInterruptRequest, params InterruptSessionParams) error
 	// ListAgentDefinitions invokes listAgentDefinitions operation.
 	//
 	// Returns the workspace's resolved agent profiles — the built-in profiles, discovered definition
@@ -7976,15 +7988,27 @@ func (c *Client) sendImportSessions(ctx context.Context, request *ImportSessions
 // from just before a crash may run again. A per-claim durable resume counter is bounded (default 10
 // resumes; the 11th fails with `execution.failed` code `resume_exhausted` and releases the claim). The
 // reply is `202` whether or not an execution is running, so the request is safe to repeat. Errors:
-// `404 session_not_found`.
+// `400` on a malformed body, `404 session_not_found`.
+//
+// Optional body `expectedExecutionId` (P2-3, ADR-0039): when omitted (no body) or via legacy SDK
+// clients that send no body, this is a legacy session-wide stop of whatever execution is current, and
+// keeps the session-wide behavior on descendants and background jobs. When `expectedExecutionId` is
+// present, it is a targeted stop: the server atomically checks under the runtime lock that the
+// session's currently open execution has exactly this durable execution ID and only stops that matched
+// execution (plus its descendant subtree active at the stop boundary). On mismatch
+// (`expectedExecutionId` names an older/completed or different execution) or when no execution is
+// currently open, the server performs an explicit no-op (no execution cancelled, no background jobs
+// cancelled, no idle claim released or queue paused) and still acknowledges with `202` (matching
+// ZCode's `guard.stopTargetChanged` noop-ack contract: a stale Stop ack must never error or
+// retry-storm).
 //
 // POST /api/v1/sessions/{id}/interrupt
-func (c *Client) InterruptSession(ctx context.Context, params InterruptSessionParams) error {
-	_, err := c.sendInterruptSession(ctx, params)
+func (c *Client) InterruptSession(ctx context.Context, request OptInterruptRequest, params InterruptSessionParams) error {
+	_, err := c.sendInterruptSession(ctx, request, params)
 	return err
 }
 
-func (c *Client) sendInterruptSession(ctx context.Context, params InterruptSessionParams) (res *InterruptSessionAccepted, err error) {
+func (c *Client) sendInterruptSession(ctx context.Context, request OptInterruptRequest, params InterruptSessionParams) (res *InterruptSessionAccepted, err error) {
 	otelAttrs := []attribute.KeyValue{
 		otelogen.OperationID("interruptSession"),
 		semconv.HTTPRequestMethodKey.String("POST"),
@@ -8051,6 +8075,9 @@ func (c *Client) sendInterruptSession(ctx context.Context, params InterruptSessi
 	r, err := ht.NewRequest(ctx, "POST", u)
 	if err != nil {
 		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeInterruptSessionRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
 	}
 
 	stage = "SendRequest"

@@ -6737,6 +6737,24 @@ func (s *InterruptReason) UnmarshalText(data []byte) error {
 	}
 }
 
+// Ref: #/components/schemas/InterruptRequest
+type InterruptRequest struct {
+	// Durable execution ID expected to be running on this session when Stop is applied. Match is decided
+	// atomically on the server; a mismatch or already-idle session is a 202 no-op that never stops a newer
+	// execution.
+	ExpectedExecutionId string `json:"expectedExecutionId"`
+}
+
+// GetExpectedExecutionId returns the value of ExpectedExecutionId.
+func (s *InterruptRequest) GetExpectedExecutionId() string {
+	return s.ExpectedExecutionId
+}
+
+// SetExpectedExecutionId sets the value of ExpectedExecutionId.
+func (s *InterruptRequest) SetExpectedExecutionId(val string) {
+	s.ExpectedExecutionId = val
+}
+
 // InterruptSessionAccepted is response for InterruptSession operation.
 type InterruptSessionAccepted struct{}
 
@@ -10876,6 +10894,52 @@ func (o OptInterruptReason) Get() (v InterruptReason, ok bool) {
 
 // Or returns value if set, or given parameter if does not.
 func (o OptInterruptReason) Or(d InterruptReason) InterruptReason {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptInterruptRequest returns new OptInterruptRequest with value set to v.
+func NewOptInterruptRequest(v InterruptRequest) OptInterruptRequest {
+	return OptInterruptRequest{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptInterruptRequest is optional InterruptRequest.
+type OptInterruptRequest struct {
+	Value InterruptRequest
+	Set   bool
+}
+
+// IsSet returns true if OptInterruptRequest was set.
+func (o OptInterruptRequest) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptInterruptRequest) Reset() {
+	var v InterruptRequest
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptInterruptRequest) SetTo(v InterruptRequest) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptInterruptRequest) Get() (v InterruptRequest, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptInterruptRequest) Or(d InterruptRequest) InterruptRequest {
 	if v, ok := o.Get(); ok {
 		return v
 	}

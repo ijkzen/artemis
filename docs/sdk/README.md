@@ -361,11 +361,16 @@ and concatenate received chunks in order for the live text. Buffered deltas are
 always flushed before `message.completed`, which carries the full text; control
 and tool events are never coalesced.
 
-`Interrupt` answers `202` whether or not an execution is running. It aborts
-the provider stream, flushes partial output, and closes the execution with
-`execution.interrupted` (reason `user`, `shutdown`, `superseded`, `inactivity`,
-or `server_restarted`). A stopped prompt returns to the inbox as pending and
-the session pauses: a new prompt resumes it.
+`Interrupt` answers `202` whether or not an execution is running. By default
+(no `InterruptOption`) it is the legacy session-wide stop: it aborts the
+provider stream, flushes partial output, and closes the execution with
+`execution.interrupted` (reason `user`). A stopped prompt returns to the inbox
+as pending and the session pauses: a new prompt resumes it. Pass
+`sdk.WithExpectedExecutionID(execID)` for a generation-targeted Stop: the
+server stops only if the session's currently open execution has exactly
+`execID` (cancelling its matched subtree and jobs); on mismatch or an idle
+session it performs a `202` no-op that cancels nothing and leaves jobs and
+claims untouched — so a Stop clicked on A can never kill successor B.
 
 `daemon.Start` and `server.Start` also run automatic restart recovery before
 serving requests, after acquiring the state directory's single-instance lock.

@@ -285,7 +285,7 @@ invoke_agent（gen_ai.operation.name=invoke_agent，每个 execution 唯一 root
 
 ### P2-3：Stop 没有目标代际，可能误停新 execution
 
-**状态：Phase 0 已建立确定性的 A→B 陈旧 Stop 夹具并复现误停 B；API 与产品行为尚未修改。**
+**状态：Phase 3 子项 4 已落地（ADR-0039，实测与门禁见 §9.4）**。`api/openapi.yaml` 的 interrupt 路由新增可选 JSON `requestBody`（`InterruptRequest`，必填字符串 `expectedExecutionId`、`additionalProperties: false`）并已 `make gen`（`gen-check` 通过）；`Runtime` 新增 `InterruptExpected`（`activeExecution.execID` 在 `AppendClaimedBatch` 提交后原子发布，Step 1 在**同一次 `r.mu`** 内比对当前活跃执行 ID 与取消目标；`mismatch`/`idle` 为**纯内存零 SQL 的 202 no-op**——不取消执行/ask、不释放 claim、不取消 jobs、不动收件箱；match 的 Step 3 后代循环不含根会话并过滤 `startedAt <= cutoff`）；daemon 只在 `applied=true` 时取消 jobs；SDK `Interrupt` 变为 `opts ...InterruptOption` 变参（零选项仍发无 body legacy 请求，`WithExpectedExecutionID` 传代际）。原 Phase 0 夹具 `TestDelayedInterruptForCompletedExecutionStopsSuccessor` 已翻转为 `TestDelayedTargetedInterruptForCompletedExecutionLeavesSuccessorRunning`（断言 202 且 B 继续运行、日志 0 个 `execution.interrupted`），`TestLegacyHTTPInterruptWithoutExecutionGenerationStopsSuccessor` 未改名未改断言且全绿；实测 `mismatch 1000/1000` 不停 B 且 1000 次零 SQL，`match 1000/1000` 只停目标不停无关会话；`targeted-match` 的 `stop_ack→terminal`（`ack→terminal` p50）约 0.32ms 与 legacy 相当，`mismatch` noop 平均约 57ns/次、零分配零 SQL。以下为修复前原始证据保留。
 
 当前 OpenAPI 的 interrupt 只有 path session ID（`api/openapi.yaml:1271-1287`），生成的 `InterruptSessionParams` 也只有 ID（`protocol/oas_parameters_gen.go:5560-5573`），SDK 同样只传 sessionID（`sdk/resources.go:386-395`）。Server 收到后直接停止“当时的当前 execution”。
 
@@ -362,7 +362,7 @@ invoke_agent（gen_ai.operation.name=invoke_agent，每个 execution 唯一 root
 | `RuntimeDeltaFanout` | delta 大小/速率；subscriber 1/8/64；合批窗口 | events/s、CPU、带宽、drop、末 token 延迟 | P2-6 |
 | `RuntimeSessionChurn` | 1k/10k 创建/删除；删除与 compaction 竞态 | 缓存 entry、heap/RSS、goroutine | P2-5 |
 
-**Phase 1 最小落地范围与上表关系**：第 5 节 Phase 1 只要求四个最小套件（`RuntimeContextBuild`、`RuntimeScheduling`、`RuntimeCancellation`、`RuntimeCrashMatrix`），本轮已全部落地；上表中的非最小套件对应各修复阶段实施（避免在只加观测阶段为未落地的策略预写空基准）：其中 `RuntimeStreamRecovery` 已随 Phase 2 P1-3 正式落地（3 场景 × off/on = 6 个子基准，见 §8.3 与 ADR-0033）；`RuntimeSessionChurn` 与 `RuntimeDeltaFanout` 也已分别随 Phase 2 P2-5、P2-6 落地（见 §8.4、§8.5）；此外 Phase 3 P1-4 资源包络补充套件 `BenchmarkRuntimeProviderEnvelope`（30 个子基准格，见 §9.1 与 ADR-0036）也已纳入 `make bench` 默认正则；Phase 3 P2-2 的 `BenchmarkRuntimeToolScheduling`（23 个子基准格，见 §9.2 与 ADR-0037）也已落地——**至此 §4.2 的 8 个矩阵套件全部落地并纳入 `make bench` 默认正则**。落地参数有两处与上表示例值不同，均已在 ADR-0030 记录理由：
+**Phase 1 最小落地范围与上表关系**：第 5 节 Phase 1 只要求四个最小套件（`RuntimeContextBuild`、`RuntimeScheduling`、`RuntimeCancellation`、`RuntimeCrashMatrix`），本轮已全部落地；上表中的非最小套件对应各修复阶段实施（避免在只加观测阶段为未落地的策略预写空基准）：其中 `RuntimeStreamRecovery` 已随 Phase 2 P1-3 正式落地（3 场景 × off/on = 6 个子基准，见 §8.3 与 ADR-0033）；`RuntimeSessionChurn` 与 `RuntimeDeltaFanout` 也已分别随 Phase 2 P2-5、P2-6 落地（见 §8.4、§8.5）；此外 Phase 3 P1-4 资源包络补充套件 `BenchmarkRuntimeProviderEnvelope`（30 个子基准格，见 §9.1 与 ADR-0036）也已纳入 `make bench` 默认正则；Phase 3 P2-2 的 `BenchmarkRuntimeToolScheduling`（23 个子基准格，见 §9.2 与 ADR-0037）也已落地——**至此 §4.2 的 8 个矩阵套件全部落地并纳入 `make bench` 默认正则**。此外 Phase 3 还落地了 `RuntimeSchedulingIsolation`（13 格，随 `RuntimeScheduling` 默认正则覆盖，P2-1）与 `RuntimeTargetedStop`（3 格，`Makefile` `BENCH` 默认正则加入 `TargetedStop`，P2-3），当前默认 `make bench` 单轮共 **154 行**。落地参数有两处与上表示例值不同，均已在 ADR-0030 记录理由：
 
 1. `RuntimeScheduling` 的 store fault 落在 `inbox_items` SQL 查询延迟 `0/5/20ms` 而非 `0/50/200ms`：实测 8 个 session 一轮会触发约 45 条 `inbox_items` 查询，50/200ms 逐条延迟串行叠加到约 2.3s/9.2s 每轮（正式参数确定前的初步试跑 `b.N=1` 实测为 2.33s 和 9.17s/op），主要反映“查询次数 × 固定延迟”而非调度器竞争行为；0/5/20ms 保留毫秒级存储抖动对调度延迟的影响且基准可在合理时间收敛。SQL tap 的 `delayNS` 支持任意时长，后续压测仍可自行加大。
 2. `RuntimeContextBuild` 在单一 store 上用**零写入稳态路径**测量 `context-load`（1 次 `providerRequest`，即 `auto` 关闭时的加载）与 `auto-skip`（`compactAndRebuild` 跳过 + `providerRequest`，Phase 1 基线时实测 `context_loads/op` 为 1 与 2；Phase 2 P1-1 后为 1 与 1，见 §8.1），历史规模取 100/1k/10k 条消息，checkpoint 维度为 `none`/`after`（真实手动 checkpoint + 固定 20 条 checkpoint 后消息）。`auto-compact` 全量压缩步本身会写 checkpoint 导致状态跨轮漂移，其每次 step 3 次 `loadConversation`（对比 `auto` 关闭 1 次、skip 2 次）由专门的 `context_loads` 不变量测试精确断言，避免基准为追求稳态而测假路径。
@@ -403,7 +403,7 @@ invoke_agent（gen_ai.operation.name=invoke_agent，每个 execution 唯一 root
 - **已完成 P2-2（工具安全元数据、并发 cap 与串行屏障）**：保留只读并行（纯 `readonly/b4` 全对重叠且吞吐与 `off` 持平；混合格只读簇 28=C(8,2) 全重叠）与 provider-order 结果语义、`tool.called` 顺序；真实内建 `write→read` 陈旧验证率从 `off` 中位 12.5%/16.7%（样本 0%–20.8% / 0%–50%）降到 `on` 全样本 **0.000**，跨安全类区间交织 `on` 全为 **0**，`maxConcurrency` 从不越上限；吞吐上屏障顺序化与只读超 cap 的代价如实报告（见 §9.2 与 ADR-0037）。
 - **已完成 automation/headless/agent-tree 预算（交互式默认无界保留）**：对 automation（默认 15M token / 30m 墙钟跑飞包络）与 headless（默认 15M token，墙钟/步数交外部 harness）及共享 agent-tree 窗口优先启用硬预算（step/token/cost/wall 四维均可配），超限独立 `execution.failed(code="budget_exceeded")` 不伪装普通成功/用户中断；交互式长任务 `InteractiveTree` 与 `harness.maxSteps` 默认仍无界（与此前 P1 用户拍板一致，真实任务分布未测前不设武断小上限），详见 §9.1 与 ADR-0036。
 - **已完成 P2-1（用户本轮确认的 Phase 3 扩展项：调度器同步 SQLite 队头阻塞治理）**：`Runtime.loop` 自身零 SQL，改由有界按需异步探针跑单 SQL 资格读取 + `gen` 代际与 loop 侧锁复查；`Interrupt` 目标先内存取消再查后代树且 HTTP 合并去重 descendant 查询，`Shutdown` 等待 loop 与全部探针退出；明确 cancel-dispatch / ack / terminal 三段契约（详见 §9.3 与 ADR-0038）。
-- 用户本轮确认的 Phase 3 扩展项剩余：**P2-3 targeted Stop（`expectedExecutionId`）**，作为子项 4 独立验收记录（另两项报告原始条目与预算扩展已分别落地于子项 1/2，见上）。
+- **已完成 P2-3（用户本轮确认的 Phase 3 扩展项：targeted Stop `expectedExecutionId`）**：OpenAPI 可选 JSON body + `make gen`、SDK 变参 `WithExpectedExecutionID`、`Runtime.InterruptExpected` 原子匹配与零 SQL noop、后代树 cutoff 归属保护、Phase 0 陈旧夹具翻转且 legacy 兼容测试原样保留（详见 §9.4 与 ADR-0039）。至此用户拍板的 Phase 3 全部四项子任务（报告三项含预算扩展 + P2-1 + P2-3）均已各自独立落地验收；用户明确排除的 P2-4 未做（见 §9.5）。
 
 ## 6. 不应误报为缺陷的事项
 
@@ -418,7 +418,7 @@ invoke_agent（gen_ai.operation.name=invoke_agent，每个 execution 唯一 root
 
 - **P0 修复验证**：临时 overlay 先证明 nil `completeMessage` 会 panic；随后真实 execute 测试在基线上因 partial text 未落盘而失败，在只移动 streaming 清理的中间版本上复现 recover 二次 nil panic，最终修复后通过所有事件/投影断言。临时 overlay 已删除。P0-1 已提交为 `34e54ba`。
 - **Phase 0 目标反证**：分别临时翻转三个目标断言并运行真实夹具：不合作工具在 250ms 后仍为 running；committed read 后断流仍只有 1 次 provider 调用；带 `expectedExecutionId=A` 的延迟 HTTP Stop 送达后 B 为 interrupted/user 而非 running。三次均按预期红色失败，随后已恢复当前行为断言并重新验证绿色。它们分别证明当前没有 250ms 内有界终态、没有第二次 provider 调用、targeted Stop 仍误停 B；P1-3 的红色运行尚未走到续跑分支，continuation 请求校验器由独立 synthetic 正/反例覆盖，真实 runtime 续跑与请求校验的串联仍留待 P1-3 实现后验收。
-- **Phase 0 绿色回归**：agent 侧对不合作工具、committed-result 断流、continuation validator 反例、execute panic、既有 provider failure 执行 `GODEBUG=goindex=0 go test -race -shuffle=on -count=10 ./internal/agent -run '^(TestCommittedReadContinuationRejectsUnpairedRecoveryRequest|TestInterruptUncooperativeToolWaitsForRunReturn|TestRetryableStreamFailureAfterCommittedToolResultStopsExecution|TestExecutionPanicFlushesPartialAndSettlesLedgerExactlyOnce|TestProviderFailureCancelsToolsWithoutRetry)$'`，通过（16.684s）；SDK 侧执行 `GODEBUG=goindex=0 go test -race -shuffle=on -count=10 ./sdk/server -run '^(TestDelayedInterruptForCompletedExecutionStopsSuccessor|TestLegacyHTTPInterruptWithoutExecutionGenerationStopsSuccessor|TestInterruptFlushesPartialOutputAndClosesTheExecution)$'`，通过（14.261s）。这些是当前行为 characterization，后续目标行为落地时只翻转各段指定的 targeted/bounded/continuation 断言，legacy 兼容断言保持不变。（注：该行是 Phase 0 时点的历史执行记录；其中 `TestInterruptUncooperativeToolWaitsForRunReturn` 与 `TestRetryableStreamFailureAfterCommittedToolResultStopsExecution` 已分别在 Phase 2 P1-2/P1-3 翻转为目标断言并改名为 `TestInterruptUncooperativeToolSettlesBoundedUnknownBeforeRunReturn`、`TestRetryableStreamFailureAfterCommittedToolResultRecovers`，请勿直接复制含旧名的 `-run` 命令。）
+- **Phase 0 绿色回归**：agent 侧对不合作工具、committed-result 断流、continuation validator 反例、execute panic、既有 provider failure 执行 `GODEBUG=goindex=0 go test -race -shuffle=on -count=10 ./internal/agent -run '^(TestCommittedReadContinuationRejectsUnpairedRecoveryRequest|TestInterruptUncooperativeToolWaitsForRunReturn|TestRetryableStreamFailureAfterCommittedToolResultStopsExecution|TestExecutionPanicFlushesPartialAndSettlesLedgerExactlyOnce|TestProviderFailureCancelsToolsWithoutRetry)$'`，通过（16.684s）；SDK 侧执行 `GODEBUG=goindex=0 go test -race -shuffle=on -count=10 ./sdk/server -run '^(TestDelayedInterruptForCompletedExecutionStopsSuccessor|TestLegacyHTTPInterruptWithoutExecutionGenerationStopsSuccessor|TestInterruptFlushesPartialOutputAndClosesTheExecution)$'`，通过（14.261s）。这些是当前行为 characterization，后续目标行为落地时只翻转各段指定的 targeted/bounded/continuation 断言，legacy 兼容断言保持不变。（注：该行是 Phase 0 时点的历史执行记录；其中 `TestInterruptUncooperativeToolWaitsForRunReturn` 与 `TestRetryableStreamFailureAfterCommittedToolResultStopsExecution` 已分别在 Phase 2 P1-2/P1-3 翻转为目标断言并改名为 `TestInterruptUncooperativeToolSettlesBoundedUnknownBeforeRunReturn`、`TestRetryableStreamFailureAfterCommittedToolResultRecovers`，且 Phase 3 P2-3 已把 `TestDelayedInterruptForCompletedExecutionStopsSuccessor` 翻转为目标断言并改名为 `TestDelayedTargetedInterruptForCompletedExecutionLeavesSuccessorRunning`（`TestLegacyHTTPInterruptWithoutExecutionGenerationStopsSuccessor` 保持原名原语义），请勿直接复制含旧名的 `-run` 命令。）
 - `GODEBUG=goindex=0 go test -race -count=1 ./internal/agent -run '^TestSchedulerRunsBeyondRetiredGlobalAndWorkspaceQuotas$'`：通过（2.826s），确认当前 scheduler 允许 12 个 session 同时进入 fake provider。
 - `GODEBUG=goindex=0 go test -race -count=1 ./internal/agent`：通过（60.374s）。说明上述缺口未被当前 agent 包回归测试捕获，不代表已验证修复。
 - `GODEBUG=goindex=0 GORACE=atexit_sleep_ms=0 go test -race -count=1 ./sdk/server -run '^TestDaemonSIGKILLCrashRestartAutoResumes$'`：通过（2.372s）。该测试证明恢复主路径可用，但不断言崩溃前 partial text 保留。
@@ -562,7 +562,7 @@ invoke_agent（gen_ai.operation.name=invoke_agent，每个 execution 唯一 root
 - **cooperative / permission-wait**：cooperative 工具收到取消后落终态 p50 为 `0.112ms`（off）/`0.108ms`（on），execution 终态 p50 `0.479ms` / `0.478ms`（`ns/op` 约 `0.478` / `0.475ms`）。`permission-wait` 取消时真实 `permission.Gate` 的 ask 等待及时返回，工具终态 p50 `0.103ms`（off）/`0.112ms`（on），exec 终态 p50 `0.458ms`（off）/`0.484ms`（on，`on` 区间 `0.477–0.505` 略高于 `off` 的 `0.444–0.470`）；夹具测试断言 permission 等待工具 `Run` **0 次**执行、恰好一次 `tool.failed`、零 open tool call。
 - **uncooperative-tool（P1-2 核心现状）**：ctx 取消**送达** `Run` 的延迟仅 `0.032ms`（p95 `0.038ms`，off/on 相同）——取消信号本身几乎瞬时到达；但工具忽略 ctx 时，终态只能等 `Run` 自行返回，**当前没有有界终态保证**，因此计时窗在测完 `cancel_delivery` 后即停表，release 和最终收尾放在计时区外，`exec 终态` 列明确记为 `—`（绝不用假的快速 `ns/op` 掩盖无界收尾）。夹具测试单独验证 release 前 execution 仍为 `running`、release 后为 `interrupted/user` 且账本恰好一次。后续 P1-2 加取消宽限期后，应把「取消→终态（超宽限期强制收尾）」纳入计时并对比这张基线。
 - **shell-process（真实进程终止）**：真实 `tool.Shell` 运行 `sleep 30` 后取消，端到端工具终态 p50 `23.11ms`（off）/`23.06ms`（on），exec 终态 p50 `23.65ms`/`23.60ms`——主要耗时在真实子进程组终止与回收（~23ms 内核/进程清理时间），`Interrupt` ack 仍只有 `0.038ms`；telemetry on/off 区间高度重叠（差值远小于进程回收时间波动）。
-- **ab-switch（Stop A → 起 B 代际切换）**：A 终态距 Stop 调用起点 `t0` 的 p50 为 `0.387ms`（off）/`0.391ms`（on），B 开始 `1.050ms`/`1.073ms`，B 完成 `2.031ms`/`2.138ms`。`on` 略慢但区间重叠；注意本夹具的 B 路径是「A `execution.interrupted` 落盘 + 撤回 A 剩余项 + `ResumeInbox` + 重新 admit B + `Wake`」的完整恢复+新命令路径（含队列恢复操作）。当前 Stop 仍无目标代际（P2-3 的误停缺陷已由 Phase 0 characterization 测试钉住），这张表给后续 targeted Stop 提供「不拖慢正常 A→B 切换」的对照基线。
+- **ab-switch（Stop A → 起 B 代际切换）**：A 终态距 Stop 调用起点 `t0` 的 p50 为 `0.387ms`（off）/`0.391ms`（on），B 开始 `1.050ms`/`1.073ms`，B 完成 `2.031ms`/`2.138ms`。`on` 略慢但区间重叠；注意本夹具的 B 路径是「A `execution.interrupted` 落盘 + 撤回 A 剩余项 + `ResumeInbox` + 重新 admit B + `Wake`」的完整恢复+新命令路径（含队列恢复操作）。当前 Stop 仍无目标代际（P2-3 的误停缺陷已由 Phase 0 characterization 测试钉住），这张表给后续 targeted Stop 提供「不拖慢正常 A→B 切换」的对照基线。（注：「当前 Stop 仍无目标代际」属当时记录；targeted Stop 已于 Phase 3 子项 4 落地，实测延迟对照见 §9.4 与 ADR-0039。）
 
 ##### 4.4 `BenchmarkRuntimeCrashMatrix`（P0-1 / P2-4 基线）
 
@@ -1286,4 +1286,91 @@ Overhead 基准第一版在同一个 session 上连跑 2,000 轮且未设置 `Co
   - `ok   __internal_agent (108s)`
   - `ok   rest (104s)`
 - 完成时间（本地）：`2026-12-29T17:47:22`。
-- **零 wire/schema/配置变更核验**：未改 `api/openapi.yaml`、`protocol/`、`internal/state/migrations/` 或 `internal/config` 键（纯 runtime 调度与 `state` 只读查询方法新增）；`go.mod`/`go.sum` 零改动。P2-3 targeted Stop（`expectedExecutionId`）不在本子项范围，仍按 Phase 0 夹具待子项 4 处理。
+- **零 wire/schema/配置变更核验**：未改 `api/openapi.yaml`、`protocol/`、`internal/state/migrations/` 或 `internal/config` 键（纯 runtime 调度与 `state` 只读查询方法新增）；`go.mod`/`go.sum` 零改动。P2-3 targeted Stop（`expectedExecutionId`）不在本子项范围，仍按 Phase 0 夹具待子项 4 处理。（注：P2-3 现已在子项 4 落地，见 §9.4 与 ADR-0039。）
+
+### 9.4 子项 4：P2-3 targeted Stop（`expectedExecutionId`）
+
+**规格与契约**：见 ADR-0039 与 `api/openapi.yaml`（`InterruptRequest`、`POST /api/v1/sessions/{id}/interrupt` 描述已写明三种结果与 202 语义；`make gen` 由 ogen v1.27.0 生成，`make gen-check` 通过）。参考对齐：ZCode `stopActiveForegroundExecution` 的 `stopped`/`idle`/`mismatch` 三态与 `guard.stopTargetChanged` noop ACK（`expectedForegroundExecutionId` 已定义时 `idle` 或 `mismatch` 都 noop）；Codex 定向先例 `interrupt_turn_if_no_pending_input` 在锁内核对 `turn_id` 后先回复再异步清理；Artemis 沿用 ADR-0038 的 cancel-dispatch / ack / terminal 分离与单次 descendant 树查询复用。SDK 遵循 ADR-0008（pre-1.0 可变但本次源码向后兼容：零选项仍走无 body legacy；`WithExpectedExecutionID` 显式传代际）。
+
+**行为与 1000/1000 量化验收实测（全部本地 `-race`）**：
+
+- **Phase 0 陈旧 Stop 翻转 + legacy 兼容**（`-race -count=3`，5 个 targeted/legacy 测试合计 **15/15 全绿**，整包 7.7s）：
+  - 翻转后的 `TestDelayedTargetedInterruptForCompletedExecutionLeavesSuccessorRunning`：A 运行时创建带 `expectedExecutionId=A` 的 JSON POST，transport 闸门拖到 A `succeeded`、B running 后放行 → 响应 **202**，B 的 ID 不变且 `running`，SessionLog 里 `execution.interrupted` 事件数精确为 **0**，200ms 负窗口后仍 running，`models.Calls()==2`（只有 A 和 B）。
+  - 未改名的 `TestLegacyHTTPInterruptWithoutExecutionGenerationStopsSuccessor`：现有 SDK 无 body `client.Interrupt(ctx, session.ID)` 经同一延迟门送达 → 202 且 B 仍按 legacy session-wide 语义变 `interrupted/user`。
+- **额外 SDK/HTTP 契约测试**（同批 `-race -count=3` 全绿）：
+  - `TestDelayedTargetedInterruptMatchingExecutionStopsOnlyA`：targeted 匹配在 A 仍运行时送达 → 202，A `interrupted/user`；A 的 item 退回 pending（`SessionSync.Inbox` 精确 1 个 pending）后经 `ResumeInbox` 续跑到新 execution `succeeded`；总模型调用精确 2 次（A 一次流 + 续跑一次），日志 `interrupted=1, succeeded=1`。
+  - `TestTargetedInterruptWireValidationAndEmptyBodyLegacy`（真实 HTTP handler + bearer token）：缺必填 `{}`、未知字段、错 JSON 类型、坏 JSON、尾部多余 JSON 五种全部 **400**；`text/plain` 体经 Artemis 错误映射也是 **400 `invalid_body`**（与生成源码及实测一致，非 415）；未知 session **404**；以上请求执行后 A 全部保持 `running` 不受影响；wrong expected → **202 noop** A 仍 running；`Content-Type: application/json` + 空 body → **202 legacy** 把 A 停成 `interrupted/user`（同时覆盖 `clientkit` bodyless `postJSON(nil)` 路径——`clientkit` 全包 `-race` 通过含 body=="" 断言）。
+  - `TestTargetedInterruptMismatchPreservesJobsAndMatchCancelsThem`（独立 `//go:build unix` 文件 `sdk/server/interrupt_target_unix_test.go`，`sleep 30` 后台任务）：turn 2 运行中 + 后台 job `running` 时发 `WithExpectedExecutionID("ex_stale_mismatch")` → 200ms 后 turn 2 仍 running、job 仍 `running`（noop 连 jobs 都不取消）；再发 `WithExpectedExecutionID(turn2.ID)` → turn 2 `interrupted/user` 且 `waitJobCompleted` 返回 `cancelled`。session 标题设非空排除 title 生成抢占 fake 脚本步进的测试竞态（测试编写期实锤过一次）。
+- **运行时定向守卫与 1000/1000 压力测试**（`internal/agent/interrupt_expected_internal_test.go`）：
+  - `TestInterruptExpectedMismatchThousandNoopsNeverStopB`：真实 A 跑成 `succeeded`（读 `LatestExecution` 取真 `execAID`）→ 后继 B 进入模型 hold → 连续 1000 次带 `execAID` 的 `InterruptExpected` 返回 `applied=false`（**1000/1000 不停 B**），1000 次合计 `benchSQLTap` 查询增量精确 **0 SQL**，B 的取消信号零触发且 durable 行仍 running；随后对照 legacy `Interrupt` 立即取消 B。`-race` 单次约 1.0–1.7s，`-count=5` 全过。
+  - `TestInterruptExpectedMatchThousandStopsOnlyTargetA`：一个无关会话 U 全程保持模型 hold 运行，循环 1000 轮每轮起真实运行 A（独立会话防「被停 item 退回 pending」撑满 100 条收件箱上限——首轮实测 iter 100 触发默认 inbox limit 后改为此隔离方式）→ 读内存 `execID` 断言非空后发 match → **1000/1000** 取消目标 A（`holdA.cancelled` 全部收到）且 U 取消信号 **0/1000**（循环后 U 仍 active）；最后对照 legacy 停 U。`-race -count=5` 全过（每轮实测稳定在 30.8–31.0s，与分片内其他并行测试重叠执行）。
+  - `TestInterruptExpectedMismatchAndIdleNoopArePureMemoryZeroSQL`：running mismatch 与「idle 但留有 durable claim」两种场景都精确 **0 SQL**；后者 claim 在 targeted noop 后仍在（`ExecutionClaim` 存在），而对照 legacy 无 body Interrupt 会释放该 claim（`ErrNotFound`）——反证测试非空洞且 legacy 清理语义未破坏。
+  - `TestTargetedInterruptMatchNeverCancelsSuccessorDuringTreeWalk`：`DescendantSessionIDs` 卡测试闸门期间目标 A 已取消并完成 interrupted、后继 B 在同 session 启动并进入模型流后才放行树查询 → `InterruptExpected` 返回 `applied=true` 但 **B 不被取消、活跃 ID 仍是 B**，对照 legacy 能停 B（直接钉死报告要求的「父代际变化后不误停新子树」）。
+  - `TestTargetedInterruptMatchSkipsDescendantActorStartedAfterCutoff`：真实子会话在 cutoff 时 idle，树 SQL 仍卡闸门期间于 cutoff 后在子会话上新起 actor → 该 post-cutoff 子执行不被取消且不在返回的 `treeIDs` 里；对照显式 `Interrupt` 子会话能停它。`-race -count=5` 全过。
+- **跨平台与测试包兼容**：`sdk`（`1.407s`）、`sdk/server`（`44.359s`）、`internal/clientkit`（`5.107s`）三包全量 `-race` 全绿；`make check-cross` `exit=0`（含 windows/amd64 cross vet——首轮 windows cross-vet 抓到含 `sleep 30` Unix shell 的 jobs 测试引用了 `//go:build unix` 的 `job_test.go` helper，已把该测试单独移入 `interrupt_target_unix_test.go` 并复验通过）；默认 `make bench` 冒烟新增 `TargetedStop` 3 格后 **154 行、0 失败**（见下方门禁段）。
+
+#### Overlay 变异矩阵
+
+先跑 3 组干净 `-race` 对照：**3/3 全绿 `exit=0`**（agent mismatch 组、agent 归属守卫组、sdk jobs/noop 组）。下表 5 个致命变异全部**编译通过**（无 `[build failed]`、无未用变量错误）且只失败在指定测试的断言上、**0** 条 `DATA RACE`：
+
+| 变异 | `-overlay` 变异内容 | 实测失败测试 | rc |
+|---|---|---|---:|
+| `PM1-ignore-expected-id` | Step 1 匹配条件忽略 expectedExecutionId（凡有活跃执行即视为匹配） | `TestInterruptExpectedMismatchAndIdleNoopArePureMemoryZeroSQL`、`TestInterruptExpectedMismatchThousandNoopsNeverStopB` | 1 |
+| `PM2-daemon-cancels-jobs-on-noop` | daemon 在 targeted noop（applied=false）时也取消会话后台 jobs | `TestTargetedInterruptMismatchPreservesJobsAndMatchCancelsThem` | 1 |
+| `PM3-composite-root-and-cutoff-bypass` | 复合绕过 Step 3 根会话排除与 startedAt<=cutoff 两层守卫（重扫根会话且不滤 cutoff） | `TestTargetedInterruptMatchNeverCancelsSuccessorDuringTreeWalk` | 1 |
+| `PM4-descendant-cutoff-disabled` | 单独禁用 startedAt<=cutoff 过滤（让 cutoff 后新起的后代执行也被取消） | `TestTargetedInterruptMatchSkipsDescendantActorStartedAfterCutoff` | 1 |
+| `PM5-never-publish-execid` | execute 从不把 durable execution ID 发布到 activeExecution（内存代际不可知） | `TestTargetedInterruptMatchNeverCancelsSuccessorDuringTreeWalk` | 1 |
+
+**如实记录的冗余探针（预期存活，实测确认存活）**：只单独删除 Step 3 里的防御行 `if id == sessionID { continue }`（`PM6-only-skip-survived`，实测 `rc=0`、归属测试仍全绿）——我们如实报告这个结果而不藏。原因是：Step 3 循环本来就只遍历 `DescendantSessionIDs` 的结果（其 SQL 只查 `WHERE parent_id = ?`，结果里不含根会话），且独立的 `startedAt <= cutoff` 过滤层在复合注入中也仍会拦截后继 B；所以单独这一行是纯纵深冗余，不是唯一承重墙。它的复合删除（`PM3`，同时把根会话塞进循环并去掉 cutoff 过滤）**已被** `TestTargetedInterruptMatchNeverCancelsSuccessorDuringTreeWalk` **杀死**。其余 5 个非冗余承重守卫均有各自的独立单点变异被杀证据。
+
+
+#### `BenchmarkRuntimeTargetedStop` 延迟实测
+
+方法：非 `-race` 预编译二进制（`CGO_ENABLED=0`、`go test -buildvcs=false -c`，SHA-256 记录在 `/tmp/p2-3-bench-summary.log`），固定 `-test.benchtime`（`stop/*` 为 `50x`，`mismatch/noop` 为 `2000x`，跳过校准）、`-test.count=5`（每格 5 样本，行数、`b.N`、零 `FAIL` 行、`noop` 格 `sql_queries_per_call == 0` 全部硬断言）。`stop/legacy` 与 `stop/targeted-match` 共享完全相同的计时器外准备/清理夹具。`mismatch/noop` 在一个被 hold 的运行中后继 B 上连续测 2000 次陈旧 targeted Stop。`ack→terminal` 为 `Interrupt`/`InterruptExpected` 返回到预挂订阅读到 `execution.interrupted` 的有符号单调时间。
+
+| cell | b.N | ack ns/op（noop 为均值） | ack p50/p95 ms | ack→terminal p50/p95 ms（有符号） | call→terminal p50/p95 ms | 吞吐（ops/s） | B/op | SQL/次 |
+|---|---:|---|---|---|---|---|---:|---:|
+| `stop/legacy` | 50 | 386551 | 0.0295/0.0644 | 0.3048/0.6490 | 0.3397/0.6822 | 2587 | 83764 | — |
+| `stop/targeted-match` | 50 | 394799 | 0.0294/0.0493 | 0.3186/0.5978 | 0.3527/0.6213 | 2533 | 84340 | — |
+| `mismatch/noop` | 2000 | 56.7 ns/次（亚时钟滴答均值） | —（低于时钟刻度） | — | — | 17.63M 次/s | 0 | 0 |
+
+解读：targeted match 相比 legacy **没有引入新的停止卡顿**（`stop_ack→terminal` 即 `ack→terminal` p50 约 0.32ms、p95 约 0.60ms，优于或与 legacy 的 0.30/0.65ms 同水平；p95 ack 0.049ms 还略低于 legacy 0.064ms；吞吐 ~2533 vs ~2587 stops/s 在几个百分点运行波动内）。陈旧 mismatch noop 平均 **~57 ns/次**、**0 B/op 零分配**、**0 SQL**（~1760 万次/s），防误停完全没有把 Stop 变成新的慢路径。表中 `ns/op` 列对 `stop/*` 为整个 `measure` 计时均值（含订阅等待终态事件），noop 行为 2000 次调用的均值；noop 单次耗时低于本机 monotonic 时钟刻度（~42ns），故 `ms` p50 四舍五入为 0 展示为亚刻度说明，以 `ns/op` 均值与吞吐表达精确量级。
+
+#### 门禁与全量检查
+
+**门禁与全量检查实跑结果**：
+
+- 测试加固补充（如实记录）：P2-2 的 `TestToolSchedulingInterruptBehindBarrierSuppressesQueuedBodies` 原先在收到 barrier `bEntered` 后就假设 3 条 `tool.called` 都已落盘并立即 Interrupt；而 `tools.go` 的 `start` 循环逐个持久化 `tool.called` 且每轮开头检查 `t.ctx.Err()`（ctx 取消即停止接收后续 slot，符合设计），满载下中断抢在第 3 条写入前导致 `called=2`（但已接收的 2 个 slot 仍各恰好 1 个终态、`qRan==0`、`endedCount==1`）。加固为 interrupt 前用预挂订阅事件驱动等齐 3 条持久 `tool.called` 并复查屏障仍持有（`qRan==0`）后再发 Interrupt；原全部断言一字未弱（`called==3`、`endedCount==1`、每槽恰好 1 终态、无 `outcome_unknown`、`qRan==0`）。加固后 `-race -count=30` **30/30 全过**，且组前驱等待旁路 `-overlay` 变异被精确杀死（实测失败于 `queued tools ran behind barrier before interrupt: qRan=2`）。
+
+- 聚焦 `golangci-lint@v2.15.0`（`internal/agent`/`internal/daemon`/`sdk`）与全量 `make check` lint：**`0 issues.`**（`focused_lint_rc=0`，日志 `/tmp/p2-3-lint.log`）。
+- `make licenses`：**`licenses_exit=0`**（零新增第三方模块，`go.mod`/`go.sum`/allowlist 零改动）；`make gen-check`：**`gen_check_exit=0`**（ogen 生成文件无手改漂移，`make gen` 只改动 interrupt 相关的 `protocol/oas_*.go`）；`make check-cross`：**`check_cross_exit=0`**（darwin/linux/windows vet + 测试交叉编译全过；含 Unix shell `sleep 30` 的 jobs 测试带 `//go:build unix` 独立在 `interrupt_target_unix_test.go`）。注意 P2-3 **有** OpenAPI 与 `protocol/oas_*.go` 生成代码改动（这是本子项需求本身），但零 migration、`internal/config` 键或 `go.mod` 改动。
+- `sdk`、`sdk/server`、`internal/clientkit` 全量 `-race`（验证变参 `Interrupt` 与 bodyless `postJSON(nil)` 向后兼容）：**`sdk_clientkit_race_exit=0`**（`sdk 1.407s`、`sdk/server 44.359s`、`clientkit 5.107s`，日志 `/tmp/p2-3-sdk-clientkit-race.log`）。
+- 默认 `make bench` 正则冒烟（未覆盖默认 `BENCH` 字符串本身，只改 Makefile `BENCH` 默认变量加入 `|TargetedStop`；冒烟调用不覆盖 `BENCH`）：`make bench BENCHTIME=3x BENCH_COUNT=1 BENCH_PKG=./internal/agent` → **`make_bench_smoke_rc=0 lines=154 fail_lines=0`**（151 + `BenchmarkRuntimeTargetedStop` 3 格 = **154 行**；日志 `/tmp/p2-3-make-bench-smoke.log`）。
+- 全量 `make check`（启动时 CPU busy 24.78% < 30%，日志 `/tmp/artemis-p3-4-make-check.log`）：**`make_check_exit=0`**，`--- FAIL`/`^FAIL` 行数 **0**，全仓 lint **`0 issues.`**，`snapshot-check`/`gen-check`/`fmt-check`/`test-i18n`/`designlint`/`build`/vet 全过；测试分组全部 `ok`：
+  - `ok   __internal_ui (15s)`
+  - `ok   __internal_mobileui (15s)`
+  - `ok   __internal_daemon (15s)`
+  - `ok   __internal_state (15s)`
+  - `ok   __sdk_server (19s)`
+  - `ok   __internal_agent (107s)`
+  - `ok   rest (103s)`
+- 完成时间（本地）：`2026-12-29T18:33:09`。`git status` 脚本核验零 `internal/ui`/`mobileui`/`clientcore`/`clientkit` 改动、零 migration/config/go.mod 改动。
+
+### 9.5 Phase 3 总体收尾与边界（用户拍板范围全部落地）
+
+**完成范围**：用户拍板 Phase 3 范围为「报告三项（P1-4 provider 准入契约/资源包络、`executionsProvider` 与预算；P2-2 工具安全元数据/并发 cap/串行屏障；automation/headless/agent-tree 预算）+ 扩展 P2-1（调度器同步 SQLite 队头阻塞）+ 扩展 P2-3（targeted Stop `expectedExecutionId`）」，节奏为每个子项独立验证并直提本地 `main`（未 push、未建分支），**明确不包含 P2-4**。
+
+| 子项 | 对应报告/扩展项 | 本地 `main` 提交 | ADR | 核心交付与代表性实测 |
+|---|---|---|---|---|
+| 子项 1 | P1-4 + automation/headless/agent-tree 预算 | `8f28d4f` | ADR-0036 | `executionsProvider` 定为按 provider 严格委派物理 attempt 槽（默认 4，项目只降不升且 `>=1` 修复下限绕过），交互根 observer 首发直发计在飞，429 Retry-After 共享冷却（配额耗尽不冻桶），槽位在工具/退避释放；jobs 前台进程入包络；automation 默认 15M token/30m、headless 15M token 树预算超限 `failed(budget_exceeded)`，交互树默认无界保留 |
+| 子项 2 | P2-2 工具安全元数据/cap/屏障 | `3e1131f` | ADR-0037 | 16 内建 `SafetyProvider`（5 并行 11 屏障）+ MCP hint 推导（权限 `AskByDefault` 不放宽、P1-3 恢复范围不扩大、hook 保守串行）；流式增量分组 + 组完成链，`ToolMaxConcurrency` 默认 10（`<0` 旧并发）；真实 `write→read` 陈旧验证率 `off` 中位 12.5%/16.7% → `on` 全样本 0.000，跨类交织 0；§4.2 八矩阵套件全部落地 |
+| 子项 3 | P2-1 调度器 SQLite 队头阻塞 | `8721e25` | ADR-0038 | `loop` 零 SQL（`scheduler.go`），三态 `stateMap` 保证同会话至多 1 探针 SQL 在飞、全局至多 4 按需 goroutine，`gen` 陈旧完成侧重排 1 次且 `recovering` 粘性至 idle 才清理（修复首轮 `make check` 抓出的恢复意图降级 bug）；`ReadScheduleEligibility` 单 SQL 往返；`Shutdown` 等 `loopDone`；`InterruptTree` 目标先内存取消后查树、HTTP 复用树结果去掉二次树查询。3s victim 探针延迟下无关 `wake→active` p50 3008ms→3ms；目标取消送达 200ms/1s/3s 下 `~D`→0.037–0.042ms |
+| 子项 4 | P2-3 targeted Stop | 本子项（见 git log 当前 `main`） | ADR-0039 | OpenAPI `InterruptRequest` + `make gen`、SDK 变参 `WithExpectedExecutionID`、`InterruptExpected` 原子代际匹配与零 SQL noop、Step 3 不碰根且 `startedAt<=cutoff` 过滤；翻转 Phase 0 陈旧夹具、legacy 测试原样全绿；mismatch `1000/1000` 不停 B 且 0 SQL，match `1000/1000` 只停目标；targeted match `ack→terminal` p50 ~0.32ms、noop 平均 ~57ns/次零分配 |
+
+**Phase 3 之后仍未做或明确保留的边界（如实声明，不夸大覆盖）**：
+
+1. **P2-4（崩溃恢复部分正文 checkpoint / 副作用不确定性重设计）**：用户本轮明确排除，未做；既有 P1-3 committed read-only 恢复与 P1-2 `outcome_unknown` 有界终态保持原样。
+2. **Targeted Stop 的产品端采用边界**：本轮交付 wire/OpenAPI、server/runtime 与 SDK 可选参数；桌面/移动端 Stop 按钮和 `clientkit.Connection.Interrupt` 仍走无 body legacy session-wide Stop（用户确认的子项范围未含 UI 接线，后续若要把按钮切到 `expectedExecutionId` 只需让 `clientcore`/`clientkit` 传当前显示 execution ID）。HTTP 202 无响应体，所以 SDK `Interrupt` 返回 `error` 而不直接返回「已停/未停」布尔；需要精确区分的调用方读该执行 ID 的 durable 终态事件。`jobs.Manager` 内存索引按 session 不按 execution 代际，match 窗口内同根会话全新后台 job 的极窄归属边界已在 ADR-0039 如实写明。
+3. **资源治理默认值的既定边界**：交互根模型首发仍走 observer 直发（不设物理 attempt 硬 cap，重试才共享冷却，对齐 ZCode）；`ToolMaxConcurrency` 仅是 Go `agent.Options` 字段、不进 `internal/config` 文件；树 `cost` 预算依赖 catalog 建议价 `CostUSD`（非账单精确值）；`5s` 资格 SQL 查询超时预算保留，≥5s 的真实慢查询会被 ctx 取消而不是无限等待完成。
+4. **队头阻塞治理的目标边界**：P2-1 消除的是**单个慢会话把无关会话按 `延迟 × session 数` 串行放大**；若存储故障同时拖慢所有会话的 `inbox_items` 查询并占满 `s.Read` 的 4 个连接（报告既有 `store-fault` 全量注入格），瓶颈在连接池/存储本身而非 loop，吞吐基本持平，已如实报告。
+5. **证据层级边界**：Phase 3 全部性能微基准均用可控 fake provider/合成负载测量 runtime 机制本身（与 Phase 1/2 口径一致），未做真实模型任务通过率 A/B，也不拿微基准替代真实任务质量结论。所有 Phase 3 提交均留在本地 `main`，push 时机由用户决定。

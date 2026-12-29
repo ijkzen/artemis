@@ -560,6 +560,17 @@ type activeExecution struct {
 	workspaceID string
 	cancel      context.CancelFunc
 	reason      atomic.Value // stores protocol.InterruptReason as a string
+	// execID holds this actor's durable execution ID once AppendClaimedBatch
+	// commits in execute. Atomic because targeted Stop reads it on caller
+	// goroutines while execute writes it once on the execution goroutine.
+	// Nil before durable start: an expected ID cannot match it (a client can
+	// only know an execution ID that is already durable).
+	execID atomic.Pointer[string]
+	// startedAt is set under r.mu when startActorMode inserts this actor into
+	// r.active and never changes afterwards. Targeted Stop uses it as a cutoff
+	// so post-match SQL walks never cancel descendants admitted for a later
+	// execution that could only register after r.mu was released.
+	startedAt time.Time
 	// step is the execution's step counter. Only the execution goroutine
 	// touches it.
 	step int64
@@ -615,6 +626,17 @@ type activeExecution struct {
 	parentID      string
 	rootSessionID string
 	treePosLoaded bool
+}
+
+func (e *activeExecution) setExecutionID(id string) {
+	e.execID.Store(&id)
+}
+
+func (e *activeExecution) executionID() string {
+	if p := e.execID.Load(); p != nil {
+		return *p
+	}
+	return ""
 }
 
 func (e *activeExecution) setReason(reason protocol.InterruptReason) {
@@ -818,16 +840,90 @@ func (r *Runtime) InterruptTree(sessionID string) ([]string, bool) {
 	// A user stop on an idle session must also clear any unreleased claim (for
 	// example a claim left claimed while its queue was paused), or a restart
 	// would resume work the user explicitly stopped.
-	if len(idle) > 0 {
-		releaseCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		for _, id := range idle {
-			if err := r.store.ReleaseExecutionClaim(releaseCtx, id); err != nil {
-				r.log.Warn("agent: release idle execution claim on interrupt", "session", id, "error", err)
-			}
+	r.releaseIdleClaims(idle)
+	return descendants, open
+}
+
+// InterruptExpected performs a generation-targeted user stop on sessionID for
+// the open execution whose durable execution ID equals expectedExecutionID
+// (P2-3, ADR-0039). It returns (applied, descendants):
+//   - If sessionID has no open execution, or its current open execution's ID
+//     differs from expectedExecutionID (including an actor whose durable batch
+//     has not committed yet), it is a pure in-memory NO-OP: returns
+//     (false, nil), executes zero SQL, cancels no execution or pending ask,
+//     releases no idle claim, and changes no inbox or job state.
+//   - If matched under r.mu, it dispatches the target's cancel in the SAME r.mu
+//     critical section (before any SQL), then resolves descendants once and
+//     cancels active descendants admitted at or before the stop cutoff and
+//     releases idle descendant claims via per-session ReleaseExecutionClaim.
+//     Returns (true, descendants) where descendants are descendant session IDs
+//     eligible for caller-side jobs cancellation (excluding sessionID itself).
+//
+// Target attribution across the tree SQL window: the Step-3 descendant loop
+// never includes sessionID itself (and defensively skips it), so once matched
+// execution A is cancelled in Step 1, a successor execution B that starts on
+// sessionID while DescendantSessionIDs runs can never be cancelled by this call.
+// Descendant active executions are only cancelled when startedAt <= cutoff
+// (captured under r.mu before A's slot can pass to B), excluding actors admitted
+// for B after the stop decision; StartSubagent's own ctx checks discard or stop
+// children racing a cancelled parent context.
+func (r *Runtime) InterruptExpected(sessionID, expectedExecutionID string) (bool, []string) {
+	r.mu.Lock()
+	target := r.active[sessionID]
+	if target == nil || target.executionID() != expectedExecutionID {
+		r.mu.Unlock()
+		return false, nil
+	}
+	cutoff := time.Now()
+	r.cancelPending(sessionID, permission.CancelInterrupted)
+	target.cancel()
+	r.mu.Unlock()
+
+	// Read the descendant tree once (target root already cancelled in Step 1).
+	ctx, cancel := context.WithTimeout(context.Background(), stopDescendantTimeout)
+	descendants, err := r.store.DescendantSessionIDs(ctx, sessionID)
+	cancel()
+	if err != nil {
+		r.log.Warn("agent: read subagent tree for targeted interrupt", "session", sessionID, "error", err)
+	}
+
+	var treeIDs []string
+	var idle []string
+	r.mu.Lock()
+	for _, id := range descendants {
+		if id == sessionID {
+			continue
+		}
+		execution := r.active[id]
+		if execution == nil {
+			idle = append(idle, id)
+			treeIDs = append(treeIDs, id)
+			continue
+		}
+		if execution.startedAt.After(cutoff) {
+			continue
+		}
+		r.cancelPending(id, permission.CancelInterrupted)
+		execution.cancel()
+		treeIDs = append(treeIDs, id)
+	}
+	r.mu.Unlock()
+
+	r.releaseIdleClaims(idle)
+	return true, treeIDs
+}
+
+func (r *Runtime) releaseIdleClaims(idle []string) {
+	if len(idle) == 0 {
+		return
+	}
+	releaseCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for _, id := range idle {
+		if err := r.store.ReleaseExecutionClaim(releaseCtx, id); err != nil {
+			r.log.Warn("agent: release idle execution claim on interrupt", "session", id, "error", err)
 		}
 	}
-	return descendants, open
 }
 
 // BeginDeleteTree reserves sessionID and its descendants for deletion and
@@ -1149,7 +1245,7 @@ func (r *Runtime) startActorMode(sessionID, workspaceID string, recovering bool)
 		return false
 	}
 	execCtx, cancel := context.WithCancel(r.ctx)
-	execution := &activeExecution{workspaceID: workspaceID, cancel: cancel, recovering: recovering}
+	execution := &activeExecution{workspaceID: workspaceID, cancel: cancel, recovering: recovering, startedAt: time.Now()}
 	execution.setReason(protocol.InterruptReasonUser)
 	r.active[sessionID] = execution
 	r.wg.Add(1)

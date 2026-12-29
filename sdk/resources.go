@@ -379,19 +379,57 @@ func (c *Client) DeleteAttachment(ctx context.Context, id protocol.ID) error {
 	return publicError(api.DeleteAttachment(ctx, protocol.DeleteAttachmentParams{ID: id}))
 }
 
-// Interrupt asks the session's execution to stop. The server acknowledges
-// with 202 whether or not an execution is running, so the call is safe to
-// repeat. An interrupted execution closes with execution.interrupted (reason
-// user) and flushes its partial output. A user interrupt releases the durable
-// execution claim, so a later server restart never auto-resumes the turn;
-// graceful shutdown interrupts (reason shutdown) keep the claim for restart
-// recovery.
-func (c *Client) Interrupt(ctx context.Context, sessionID protocol.ID) error {
+// InterruptOption configures optional behavior of Client.Interrupt. Construct
+// values with WithExpectedExecutionID; the zero option list preserves legacy
+// session-wide interrupt semantics.
+type InterruptOption func(*interruptOptions)
+
+type interruptOptions struct {
+	expectedID string
+	expected   bool
+}
+
+// WithExpectedExecutionID makes Interrupt a generation-targeted stop: the
+// server stops the session only when its currently open execution has this
+// durable execution ID, and performs a 202 no-op (stopping nothing and leaving
+// jobs and claims untouched) on mismatch or when the session is idle. Useful
+// when a client showed execution A, clicked Stop, and the HTTP request arrives
+// after A already completed and a newer execution B started.
+func WithExpectedExecutionID(executionID protocol.ID) InterruptOption {
+	return func(o *interruptOptions) {
+		o.expectedID = string(executionID)
+		o.expected = true
+	}
+}
+
+// Interrupt asks the session's execution to stop. With no InterruptOption it
+// preserves legacy session-wide behavior and sends no request body. The server
+// acknowledges with 202 whether or not an execution is running (and also 202
+// for a targeted no-op from WithExpectedExecutionID), so the call is safe to
+// repeat. A matched or legacy user interrupt closes with execution.interrupted
+// (reason user) and flushes partial output. A user interrupt releases the
+// durable execution claim, so a later server restart never auto-resumes the
+// turn; graceful shutdown interrupts (reason shutdown) keep the claim for
+// restart recovery.
+func (c *Client) Interrupt(ctx context.Context, sessionID protocol.ID, opts ...InterruptOption) error {
 	api, err := c.generated()
 	if err != nil {
 		return err
 	}
-	return publicError(api.InterruptSession(ctx, protocol.InterruptSessionParams{ID: sessionID}))
+	var cfg interruptOptions
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+	var req protocol.OptInterruptRequest
+	if cfg.expected {
+		req = protocol.OptInterruptRequest{
+			Value: protocol.InterruptRequest{ExpectedExecutionId: cfg.expectedID},
+			Set:   true,
+		}
+	}
+	return publicError(api.InterruptSession(ctx, req, protocol.InterruptSessionParams{ID: sessionID}))
 }
 
 // Compact admits a durable manual compaction control and waits for its

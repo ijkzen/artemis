@@ -244,6 +244,7 @@ func (r *Runtime) execute(ctx context.Context, sessionID, workspaceID string, ex
 		return false
 	}
 	executionID = started[0].ID
+	execution.setExecutionID(executionID)
 	trace.setExecutionID(executionID)
 
 	first := true

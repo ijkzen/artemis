@@ -922,8 +922,11 @@ Exited with code 1
     normally. Recovery never auto-approves pending permission/question asks and never re-runs
     open tool calls closed as `server_restarted`.
 - Cancellation: `POST /sessions/{id}/jobs/{jobID}/cancel` terminates the group and injects the
-  completion item with `state="cancelled"`. Session interrupt and delete cancel all of the
-  session's jobs (#8, #9 §14).
+  completion item with `state="cancelled"`. Legacy bodyless session interrupt (or a
+  generation-*matched* targeted Stop carrying `expectedExecutionId` equal to the open
+  execution's ID) and session delete cancel all of the session's jobs (#8, #9 §14, ADR-0039).
+  A targeted Stop that mismatches the current execution (or arrives while the session is
+  idle) is a `202` no-op and cancels **none** of its jobs.
 - PTYs are separate: the `shell` tool never allocates a PTY and a background job is not a PTY.
 
 ## 6. `question`

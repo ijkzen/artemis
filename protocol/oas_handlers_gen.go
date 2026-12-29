@@ -9706,7 +9706,19 @@ func (s *Server) handleImportSessionsRequest(args [0]string, argsEscaped bool, w
 // from just before a crash may run again. A per-claim durable resume counter is bounded (default 10
 // resumes; the 11th fails with `execution.failed` code `resume_exhausted` and releases the claim). The
 // reply is `202` whether or not an execution is running, so the request is safe to repeat. Errors:
-// `404 session_not_found`.
+// `400` on a malformed body, `404 session_not_found`.
+//
+// Optional body `expectedExecutionId` (P2-3, ADR-0039): when omitted (no body) or via legacy SDK
+// clients that send no body, this is a legacy session-wide stop of whatever execution is current, and
+// keeps the session-wide behavior on descendants and background jobs. When `expectedExecutionId` is
+// present, it is a targeted stop: the server atomically checks under the runtime lock that the
+// session's currently open execution has exactly this durable execution ID and only stops that matched
+// execution (plus its descendant subtree active at the stop boundary). On mismatch
+// (`expectedExecutionId` names an older/completed or different execution) or when no execution is
+// currently open, the server performs an explicit no-op (no execution cancelled, no background jobs
+// cancelled, no idle claim released or queue paused) and still acknowledges with `202` (matching
+// ZCode's `guard.stopTargetChanged` noop-ack contract: a stale Stop ack must never error or
+// retry-storm).
 //
 // POST /api/v1/sessions/{id}/interrupt
 func (s *Server) handleInterruptSessionRequest(args [1]string, argsEscaped bool, w http.ResponseWriter, r *http.Request) {
@@ -9796,6 +9808,22 @@ func (s *Server) handleInterruptSessionRequest(args [1]string, argsEscaped bool,
 	}
 
 	var rawBody []byte
+	request, rawBody, close, err := s.decodeInterruptSessionRequest(r)
+	if err != nil {
+		err = &ogenerrors.DecodeRequestError{
+			OperationContext: opErrContext,
+			Err:              err,
+		}
+		if encodeErr := encodeErrorResponse(s.h.NewError(ctx, err), w, span); encodeErr != nil {
+			defer recordError("DecodeRequest", err)
+		}
+		return
+	}
+	defer func() {
+		if err := close(); err != nil {
+			recordError("CloseRequest", err)
+		}
+	}()
 
 	var response *InterruptSessionAccepted
 	if m := s.cfg.Middleware; m != nil {
@@ -9804,7 +9832,7 @@ func (s *Server) handleInterruptSessionRequest(args [1]string, argsEscaped bool,
 			OperationName:    InterruptSessionOperation,
 			OperationSummary: "Interrupt the session's execution",
 			OperationID:      "interruptSession",
-			Body:             nil,
+			Body:             request,
 			RawBody:          rawBody,
 			Params: middleware.Parameters{
 				{
@@ -9817,7 +9845,7 @@ func (s *Server) handleInterruptSessionRequest(args [1]string, argsEscaped bool,
 		}
 
 		type (
-			Request  = struct{}
+			Request  = OptInterruptRequest
 			Params   = InterruptSessionParams
 			Response = *InterruptSessionAccepted
 		)
@@ -9830,12 +9858,12 @@ func (s *Server) handleInterruptSessionRequest(args [1]string, argsEscaped bool,
 			mreq,
 			unpackInterruptSessionParams,
 			func(ctx context.Context, request Request, params Params) (response Response, err error) {
-				err = s.h.InterruptSession(ctx, params)
+				err = s.h.InterruptSession(ctx, request, params)
 				return response, err
 			},
 		)
 	} else {
-		err = s.h.InterruptSession(ctx, params)
+		err = s.h.InterruptSession(ctx, request, params)
 	}
 	if err != nil {
 		if errRes, ok := errors.Into[*ErrorStatusCode](err); ok {

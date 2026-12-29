@@ -53,12 +53,13 @@ func awaitDelayedInterruptSignal(t *testing.T, signal <-chan struct{}, what stri
 	}
 }
 
-// Phase 0 characterization for P2-3: an HTTP Stop is created while execution A
-// is running and carries expectedExecutionId=A, but transport delivery is held
-// until A succeeds and B is running. The current wire/server ignores the
-// prospective target field and stops B. The target mismatch path is a no-op that
-// leaves B running; this targeted assertion must then flip.
-func TestDelayedInterruptForCompletedExecutionStopsSuccessor(t *testing.T) {
+// Targeted mismatch contract for P2-3 (flips the Phase 0 fixture formerly named
+// TestDelayedInterruptForCompletedExecutionStopsSuccessor): an HTTP Stop is
+// created while execution A is running and carries expectedExecutionId=A, but
+// transport delivery is held until A succeeds and B is running. Because
+// expectedExecutionId=A no longer matches the running execution B, the targeted
+// request is a 202 no-op and B keeps running untouched.
+func TestDelayedTargetedInterruptForCompletedExecutionLeavesSuccessorRunning(t *testing.T) {
 	t.Parallel()
 	exerciseDelayedHTTPInterruptAfterSuccessorStarts(t, true)
 }
@@ -71,9 +72,9 @@ func TestLegacyHTTPInterruptWithoutExecutionGenerationStopsSuccessor(t *testing.
 	exerciseDelayedHTTPInterruptAfterSuccessorStarts(t, false)
 }
 
-// exerciseDelayedHTTPInterruptAfterSuccessorStarts creates either a prospective
-// targeted request or the current bodyless SDK request while A is running. The
-// same transport gate delivers it only after A succeeds and B is running.
+// exerciseDelayedHTTPInterruptAfterSuccessorStarts creates either a targeted
+// request or a bodyless SDK request while A is running. The same transport gate
+// delivers it only after A succeeds and B is running.
 func exerciseDelayedHTTPInterruptAfterSuccessorStarts(t *testing.T, targeted bool) {
 	t.Helper()
 
@@ -138,8 +139,8 @@ func exerciseDelayedHTTPInterruptAfterSuccessorStarts(t *testing.T, targeted boo
 
 	response := make(chan delayedInterruptResult, 1)
 	if targeted {
-		// This prospective field captures the intended generation before A ends;
-		// the current OpenAPI schema does not declare it yet.
+		// Targeted generation field declared in OpenAPI (InterruptRequest):
+		// captures execution A's ID while A is running before delivery delay.
 		body, err := json.Marshal(map[string]string{"expectedExecutionId": string(first.ID)})
 		if err != nil {
 			t.Fatalf("encode targeted interrupt: %v", err)
@@ -205,6 +206,38 @@ func exerciseDelayedHTTPInterruptAfterSuccessorStarts(t *testing.T, targeted boo
 	case <-time.After(testWaitBudget):
 		t.Fatal("timed out waiting for the delayed interrupt response")
 	}
+	if targeted {
+		// Mismatch noop was fully decided before its 202 reply: B must still be
+		// running with zero interrupted executions anywhere in the durable log.
+		current, ok := latestExecution(t, client, session.ID)
+		if !ok || current.ID != second.ID || current.Status != protocol.ExecutionStatusRunning {
+			t.Fatalf("after targeted stale Stop (202), execution state = %+v (ok=%v), want B %s running", current, ok, second.ID)
+		}
+		interruptedEvents := 0
+		for env, logErr := range client.SessionLog(ctx, session.ID, 0, false) {
+			if logErr != nil {
+				t.Fatalf("SessionLog: %v", logErr)
+			}
+			if env.Type == protocol.EventExecutionInterrupted {
+				interruptedEvents++
+			}
+		}
+		if interruptedEvents != 0 {
+			t.Fatalf("durable execution.interrupted events after targeted mismatch = %d, want 0", interruptedEvents)
+		}
+		// Bounded negative window: B must never be stopped even shortly after
+		// the noop ack (guards against async post-ack cancellation bugs).
+		time.Sleep(200 * time.Millisecond)
+		stillB, ok := latestExecution(t, client, session.ID)
+		if !ok || stillB.ID != second.ID || stillB.Status != protocol.ExecutionStatusRunning {
+			t.Fatalf("execution B state 200ms after targeted mismatch = %+v, want running", stillB)
+		}
+		if calls := models.Calls(); calls != 2 {
+			t.Errorf("provider calls = %d, want A and B only (no extra execution)", calls)
+		}
+		return
+	}
+
 	waitFor(t, "execution B interrupted by the delayed request", func() bool {
 		current, ok := latestExecution(t, client, session.ID)
 		return ok && current.ID == second.ID && current.Status == protocol.ExecutionStatusInterrupted

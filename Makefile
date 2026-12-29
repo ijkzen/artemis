@@ -188,7 +188,7 @@ test-fresh:
 # timing) and is opt-in, never part of `make check`. Slice suites with BENCH=...,
 # set BENCHTIME=1s and BENCH_COUNT=5 for benchstat comparisons (see
 # docs/research/agent-runtime-review.md §4.3/§5 Phase 1).
-BENCH ?= Runtime(ContextBuild|Scheduling|Cancellation|CrashMatrix|TelemetryOverhead|StreamRecovery|SessionChurn|DeltaFanout|ProviderEnvelope|ToolScheduling)
+BENCH ?= Runtime(ContextBuild|Scheduling|Cancellation|CrashMatrix|TelemetryOverhead|StreamRecovery|SessionChurn|DeltaFanout|ProviderEnvelope|ToolScheduling|TargetedStop)
 BENCH_PKG ?= ./internal/agent/...
 BENCHTIME ?= 200ms
 BENCH_COUNT ?= 1

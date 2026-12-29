@@ -990,6 +990,9 @@ func TestToolSchedulingInterruptBehindBarrierSuppressesQueuedBodies(t *testing.T
 
 	store, session := newCompactionSession(t)
 	rt := startStreamingToolRuntime(t, store, model, []tool.Tool{bTool, qTool}, nil, nil)
+	// Subscribe BEFORE prompting so durable tool.called events buffer in order.
+	sub := store.SubscribeSession(session.ID)
+	defer sub.Close()
 	promptSession(t, store, rt, session, "start")
 
 	select {
@@ -1000,6 +1003,28 @@ func TestToolSchedulingInterruptBehindBarrierSuppressesQueuedBodies(t *testing.T
 	assertNoSignalWithin(t, bEntered, 30*time.Millisecond, "extra barrier entries")
 	if got := qRan.Load(); got != 0 {
 		t.Fatalf("queued tools ran behind barrier before interrupt: qRan=%d", got)
+	}
+	// Barrier body entry (bEntered) only proves slot 1 was admitted and started:
+	// start() persists tool.called one call at a time and checks t.ctx.Err() at
+	// each iteration top (tools.go:395), so an early Interrupt can legitimately
+	// stop admission of later calls. Wait until all 3 tool.called are durable
+	// BEFORE interrupting so called==3 below is deterministic — while group 0's
+	// barrier is still blocked, group 1 bodies still cannot run.
+	callCtx, cancelCalls := context.WithTimeout(context.Background(), 10*time.Second)
+	calledSeen := 0
+	for calledSeen < 3 {
+		ev, ok := sub.Recv(callCtx)
+		if !ok {
+			cancelCalls()
+			t.Fatalf("subscription closed before 3 tool.called durable (saw %d): %v", calledSeen, callCtx.Err())
+		}
+		if ev.Type == protocol.EventToolCalled {
+			calledSeen++
+		}
+	}
+	cancelCalls()
+	if got := qRan.Load(); got != 0 {
+		t.Fatalf("queued bodies ran after 3 tool.called but before interrupt (barrier failed to hold): qRan=%d", got)
 	}
 	if !rt.Interrupt(session.ID) {
 		t.Fatal("Interrupt returned false")
