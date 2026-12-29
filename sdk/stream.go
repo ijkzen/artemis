@@ -34,6 +34,13 @@ func (c *Client) Events(ctx context.Context) iter.Seq2[protocol.EventEnvelope, e
 // meta and are never replayed) until the session is deleted or the stream
 // fails.
 //
+// Transient message.delta / message.reasoning Text fields are contiguous text
+// chunks: the server may coalesce adjacent provider deltas within a bounded
+// window (default 30 ms, ADR-0035). Concatenating Text in receive order yields
+// the exact streamed text, and buffered deltas are flushed before
+// message.completed is emitted. Chunk boundaries/counts are therefore not a
+// fixed 1-per-token contract; tool/permission/control events are not coalesced.
+//
 // The watermark is always the log's own last sequence. A caller that asked
 // for a later sequence sees a smaller one here and learns that its position
 // was beyond the log.

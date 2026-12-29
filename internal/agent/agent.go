@@ -128,6 +128,20 @@ type Options struct {
 	// in Runtime.RunningAbandonedTools() until they exit. Zero or negative uses
 	// DefaultToolCancelGrace (250ms).
 	ToolCancelGrace time.Duration
+	// DeltaBatchWindow coalesces streamed text/reasoning deltas for live fan-out
+	// (in-memory SessionSync streaming buffer and transient message.delta /
+	// message.reasoning broker events). Durable message text accumulation and
+	// terminal events are unaffected. Zero uses DefaultDeltaBatchWindow. A
+	// negative value DISABLES coalescing (immediate per-delta publish, zero new
+	// goroutines or timer). Go Options only — never a config file key.
+	DeltaBatchWindow time.Duration
+	// DeltaBatchMaxBytes triggers an immediate flush when pending delta bytes
+	// reach this size (ZCode 4096). Zero or negative uses default 4096.
+	DeltaBatchMaxBytes int
+	// DeltaBatchMaxEvents triggers an immediate flush once this many raw
+	// provider deltas arrive since the last flush (ZCode 128). Zero or negative
+	// uses default 128.
+	DeltaBatchMaxEvents int
 	// MaxRetries bounds how many times one step retries a failed or stalled
 	// provider request. Zero uses DefaultMaxRetries (10); a negative value
 	// disables retries.
@@ -339,6 +353,15 @@ func (o Options) withDefaults() Options {
 	}
 	if o.ToolCancelGrace <= 0 {
 		o.ToolCancelGrace = DefaultToolCancelGrace
+	}
+	if o.DeltaBatchWindow == 0 {
+		o.DeltaBatchWindow = DefaultDeltaBatchWindow
+	}
+	if o.DeltaBatchMaxBytes <= 0 {
+		o.DeltaBatchMaxBytes = DefaultDeltaBatchMaxBytes
+	}
+	if o.DeltaBatchMaxEvents <= 0 {
+		o.DeltaBatchMaxEvents = DefaultDeltaBatchMaxEvents
 	}
 	if o.MaxRetries == 0 {
 		o.MaxRetries = DefaultMaxRetries

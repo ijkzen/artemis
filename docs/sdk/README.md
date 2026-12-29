@@ -354,8 +354,12 @@ prompt, err := client.Prompt(ctx, session.ID, sdk.PromptRequest{
 step boundary of a running execution. While an execution is running, the sync
 read's `streaming` field carries the assistant text accumulated so far; a
 reconnecting client replaces its buffer with it rather than appending tokens
-twice. Token deltas are transient and never replayed; `message.completed`
-carries the full text.
+twice. Token deltas are transient and never replayed; the server may coalesce
+adjacent text deltas within a bounded window (default 30 ms, ADR-0035), so treat
+`message.delta` `Text` as a contiguous chunk (not a fixed 1-per-token boundary)
+and concatenate received chunks in order for the live text. Buffered deltas are
+always flushed before `message.completed`, which carries the full text; control
+and tool events are never coalesced.
 
 `Interrupt` answers `202` whether or not an execution is running. It aborts
 the provider stream, flushes partial output, and closes the execution with

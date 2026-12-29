@@ -330,7 +330,7 @@ invoke_agent（gen_ai.operation.name=invoke_agent，每个 execution 唯一 root
 
 ### P2-6：流式事件逐 delta 发布，缺少合批与速率治理
 
-**状态：源码确定；需用高速 fake provider 测收益。**
+**状态：已修复（Phase 2 子项 5 完成，ADR-0035）**。默认采用 **`30ms` trailing 窗口 + `4096` 字节 / `128` 条触发阈值**（`agent.Options` 字段可调，`DeltaBatchWindow < 0` 完全关闭，不进 config 文件），由本轮 `RuntimeDeltaFanout` 扫参与 `/usr/bin/time` 进程 CPU 实测选定（30ms 同时是 ZCode 已接线 `DELIVERY_PROFILES.continuous` 窗口，并在实测中同时取得最少事件 39/订阅者与最低 CPU 1.02 CPU-s）。合批仅作用于 live transient `message.delta`/`message.reasoning` 与内存实时缓冲，工具边界与流尾强制 flush、拼文 SHA-256 零误差。实测中速/高速 delta 事件减少 **98.8%–99.3%**、慢订阅者 drop 率 **1.0 → 0.0**、中速进程 CPU **-86.9%**、高速 CPU **-78.2%**、64 订阅者分配字节 **-94.4%**（完整数据见 §8.5）。**§5 Phase 2 五项至此全部完成。**
 
 每个非空 TextDelta/ReasoningDelta 都立即 JSON marshal、创建事件并调用 `PublishTransient`（`internal/agent/execution.go:1303-1322,1444-1459`）。`PublishTransient` 本身不做合批，直接在 broker lock 下逐订阅者入队（`internal/state/broker.go:191-208,280-307`）。每订阅者队列 4096 是有效保护，但高速细粒度 delta 会增加锁竞争、事件分配、SSE frame 和客户端 reducer/render 次数。
 
@@ -362,7 +362,7 @@ invoke_agent（gen_ai.operation.name=invoke_agent，每个 execution 唯一 root
 | `RuntimeDeltaFanout` | delta 大小/速率；subscriber 1/8/64；合批窗口 | events/s、CPU、带宽、drop、末 token 延迟 | P2-6 |
 | `RuntimeSessionChurn` | 1k/10k 创建/删除；删除与 compaction 竞态 | 缓存 entry、heap/RSS、goroutine | P2-5 |
 
-**Phase 1 最小落地范围与上表关系**：第 5 节 Phase 1 只要求四个最小套件（`RuntimeContextBuild`、`RuntimeScheduling`、`RuntimeCancellation`、`RuntimeCrashMatrix`），本轮已全部落地；上表中的非最小套件对应各修复阶段实施（避免在只加观测阶段为未落地的策略预写空基准）：其中 `RuntimeStreamRecovery` 已随 Phase 2 P1-3 正式落地（3 场景 × off/on = 6 个子基准，见 §8.3 与 ADR-0033）；其余三个（`RuntimeToolScheduling`、`RuntimeDeltaFanout`、`RuntimeSessionChurn`）继续留待 P2-2、P2-6、P2-5 相应阶段实施。落地参数有两处与上表示例值不同，均已在 ADR-0030 记录理由：
+**Phase 1 最小落地范围与上表关系**：第 5 节 Phase 1 只要求四个最小套件（`RuntimeContextBuild`、`RuntimeScheduling`、`RuntimeCancellation`、`RuntimeCrashMatrix`），本轮已全部落地；上表中的非最小套件对应各修复阶段实施（避免在只加观测阶段为未落地的策略预写空基准）：其中 `RuntimeStreamRecovery` 已随 Phase 2 P1-3 正式落地（3 场景 × off/on = 6 个子基准，见 §8.3 与 ADR-0033）；`RuntimeSessionChurn` 与 `RuntimeDeltaFanout` 也已分别随 Phase 2 P2-5、P2-6 落地（见 §8.4、§8.5）；至此 8 个矩阵套件仅剩 `RuntimeToolScheduling` 继续留待 P2-2 工具并发能力声明/并发上限阶段实施（不在 Phase 2 范围内）。落地参数有两处与上表示例值不同，均已在 ADR-0030 记录理由：
 
 1. `RuntimeScheduling` 的 store fault 落在 `inbox_items` SQL 查询延迟 `0/5/20ms` 而非 `0/50/200ms`：实测 8 个 session 一轮会触发约 45 条 `inbox_items` 查询，50/200ms 逐条延迟串行叠加到约 2.3s/9.2s 每轮（正式参数确定前的初步试跑 `b.N=1` 实测为 2.33s 和 9.17s/op），主要反映“查询次数 × 固定延迟”而非调度器竞争行为；0/5/20ms 保留毫秒级存储抖动对调度延迟的影响且基准可在合理时间收敛。SQL tap 的 `delayNS` 支持任意时长，后续压测仍可自行加大。
 2. `RuntimeContextBuild` 在单一 store 上用**零写入稳态路径**测量 `context-load`（1 次 `providerRequest`，即 `auto` 关闭时的加载）与 `auto-skip`（`compactAndRebuild` 跳过 + `providerRequest`，Phase 1 基线时实测 `context_loads/op` 为 1 与 2；Phase 2 P1-1 后为 1 与 1，见 §8.1），历史规模取 100/1k/10k 条消息，checkpoint 维度为 `none`/`after`（真实手动 checkpoint + 固定 20 条 checkpoint 后消息）。`auto-compact` 全量压缩步本身会写 checkpoint 导致状态跨轮漂移，其每次 step 3 次 `loadConversation`（对比 `auto` 关闭 1 次、skip 2 次）由专门的 `context_loads` 不变量测试精确断言，避免基准为追求稳态而测假路径。
@@ -395,7 +395,7 @@ invoke_agent（gen_ai.operation.name=invoke_agent，每个 execution 唯一 root
 - **已完成 P1-2**：统一 `ToolCancelGrace`（默认 250ms，ZCode 对齐、Phase 1 基线校准余量）有界取消契约，合成 `outcome_unknown` 工具终态与迟到结果原子互斥，straggler 计数持续可见；前后 Cancellation 基准对比见 §8.2 与 ADR-0032。
 - **已完成 P1-3**：只对显式 `ReadOnlyTool` 且已干净 settle 的工具实现 committed-result 恢复（runtime 主动重调旧工具 = 0），`partial_unsettled`（aborted/unknown）与 `ineligible`（mutation/同名/非法输入）走不自动恢复的独立策略并附明确失败说明；新增 `RuntimeStreamRecovery` 基准落地（原 §4.2 留给 P1-3 的套件），见 §8.3 与 ADR-0033。
 - **已完成 P2-5**：`compactLocks` 引用计数锁池自洁（`refs==0` 删除）、snapshot 仓库句柄租约 + retire 安全逐出、`snapshotDisabled` 随 session/workspace 删除清理；新增 `RuntimeSessionChurn` 基准（N=1k/10k/1k 实测残余 0、goroutine 零增长），见 §8.4 与 ADR-0034。
-- P2-6 以 fake-provider 数据选择合批参数。
+- **已完成 P2-6**：用 fake-provider `RuntimeDeltaFanout` 扫参选定默认 `30ms` 窗口 + `4096B`/`128` 阈值（30ms 同为 ZCode 已接线 continuous 窗口），工具边界/流尾强制 flush 且拼文 SHA-256 无损，慢订阅者 drop 1→0，进程 CPU -79%~-87%；详见 §8.5 与 ADR-0035。Phase 2 五项至此全部落地。
 
 ### Phase 3：用数据定资源治理与工具调度默认值
 
@@ -847,3 +847,111 @@ Overhead 基准第一版在同一个 session 上连跑 2,000 轮且未设置 `Co
 **读数补充（如实解释堆数字）**：三档残余 map 条目都是**精确整数 0**，goroutine 差值都是**精确 0**。强制 GC + `FreeOSMemory` 后的 `HeapAlloc` 差值很小但不为绝对 0（N=1k 非 git +22 KiB，N=10k 非 git +244 KiB，N=1k git +156 KiB）——注意基线本身也有百 KiB 量级的 Go runtime/SQLite 池波动（两行 `heap_before` 分别为 1242 和 1084 KiB），该增量反映运行时池/基线波动而非缓存条目随 N 线性残留：若缓存按会话残留，10,000 会话光 `snapshotDisabled` + `compactLocks` 键值（含字符串 session ID）就至少数千 KB 且条目数会是 10,000/10,000 而非 0（旧代码在夹具测试里正是如此，新夹具的 `N=1,000` 非空断言证明了清理确实生效）。git 模式 `ns/op`（123.8ms/会话）主要花在真实 `git` 子进程快照而非缓存操作（非 git 模式同逻辑仅 ~9–12ms），git 模式 N=10,000 未跑是避免数十分钟纯 git 子进程重复开销，差异已在测试参数上明确标注。
 
 二进制 SHA-256 `361724725e30dbb4250114ce0f7eae6c4909b75913c0c478b5e363da85583a67`（`/tmp/artemis-agent-p2-5-bench.test`），各组原始输出在 `/tmp/artemis-p2-5-churn-non-git-1k.txt`、`/tmp/artemis-p2-5-churn-non-git-10k.txt`、`/tmp/artemis-p2-5-churn-git-1k.txt`（`churn_*_rc` 全为 0）。
+
+### 8.5 子项 5：P2-6 以 fake-provider 数据选 delta 合批参数与治理
+
+**设计文档**：[ADR-0035](../adr/0035-delta-coalescing-window-and-thresholds.md)；`GLOSSARY.md` 新增 **Delta coalescing** 词条；`protocol/event.go` 为 `EventMessageDelta` / `MessageDeltaData` 与 `EventMessageReasoning` / `MessageReasoningDeltaData` 补充「Text 为连续片段、窗口内可合并相邻 delta、按接收顺序拼接严格等于完整原文」的文档注释（**零 wire/OpenAPI 字段变更**，ogen 生成代码未动、`gen-check` 验证零漂移）。
+
+**源码核查后的参考口径（不照搬未接线代码）**：
+
+- **OpenCode V2**：`packages/core/src/session/runner/publish-llm-event.ts:78` `deltaBatchInterval = 100`（100ms **trailing-edge** 定时器，按 fragment 合并 `pending` 字符串，无字符/条数阈值；`end()`、`step-finish`、`failAssistant` 均先 flush 尾部再发终态；`publishPending` 在新块开始前先 flush 保持跨块顺序）。
+- **ZCode**（核查了 import 接线关系）：
+  - `continuousStreamCoalescer.ts:3-5` 的 `16ms / 4096 / 128` 算法本身是相邻同 key 合并 + 阈值 flush + 非合并事件前先 flush，但在该 checkout **没有任何 import 调用方**（属于未接线快照代码），且其 `dispose()` 直接丢弃 pending（用于断连拆除而非流结束）。因此**只借用它的 `4096` 字节和 `128` 条阈值与非合并边界先 flush 原则，不把 `16ms` 冒充为 ZCode 线上前台窗口**，尾部也绝不丢弃。
+  - ZCode **真正接线**的前台连续流窗口是 `packages/shared/src/zcode-protocol-v4/core.ts:35-56` `DELIVERY_PROFILES` 的 **`continuous.flushWindowMs = 30`**；`1500ms / 96` 的 `zcodeSessionEventCoalescer.ts` 只接在 `background-summary` 模式（且 `dispose()` 会 flush）。这也解释了为什么我们最终默认选 30ms 不是凭空拍数：它同时是参考接线值和我们实测 Pareto 最优点。
+
+**落地机制**：
+
+- **参数**：默认 **`DeltaBatchWindow = 30ms`**、`DeltaBatchMaxBytes = 4096`、`DeltaBatchMaxEvents = 128`，全部是 `agent.Options` 字段（`<=0` 或 `==0` 规则：`Window == 0` 用默认 30ms、**`Window < 0` 显式关闭合批**恢复逐条立即发布；字节/条数 `<=0` 用默认），**不进 `internal/config` 配置文件**（ADR-0002）。关闭路径 `dc == nil` 跑原始内联代码，零新 goroutine/timer/分配。
+- **合批范围严格限于 live fan-out**：只合批 `Runtime.streaming` 实时缓冲更新与 transient `message.delta`/`message.reasoning`（相邻同类型合并成连续片段，分类型交错仍保持到达顺序）；`text.WriteString`/`reasoning.append` durable 累加、repetition detector、全部工具/权限/重试/`message.completed`/execution 终态事件**一律不合批不延迟**。每次 flush 在锁内换出 pending 缓冲后，在 `flushMu` 串行保护下更新 streaming 并调用**一次**可变参 `PublishTransient(events...)`（一次 broker 锁入队一批合并事件，同时减少 broker 锁、JSON marshal、队列项、SSE 帧与客户端 reducer 次数；每个合并事件用新 `evt_` ID，客户端 transient ID 去重不会误杀）。
+- **trailing timer + 零丢信号唤醒**：`time.Timer` 只由 worker goroutine 自己 Reset/Stop（无跨 goroutine timer 竞态）；`add` 只在「缓冲从空变非空（`wasEmpty`）」或「字节/条数阈值命中」时向 cap-1 缓冲 `wakeCh` 非阻塞投递信号——批次中途 token 不逐条唤醒 worker，cap-1 缓冲保证信号不丢；worker 只在 `len(c.parts) == 0` 时 disarm，批次有数据时 timer 必在 ≤ window 内触发或阈值触发。
+- **顺序与尾部强保证**：`flushMu` 串行化整次 flush 发布，`ToolCalls` 分支在 `tools.start` 前调 `dc.flushSync()`（文本先于 durable `tool.called` 入队，测试断言 `prefixPos < toolCalledPos`）。`defer dc.close()` 注册在 `defer stream.Close()` 之后（LIFO 先跑 `dc.close()`），`close` 置 `closed` 拒新写、停 worker 并阻塞 `<-doneCh>` 等 worker 跑完最后一次 flush 再退出——所以 **`readStream` 返回时全部缓冲 delta 已经同步进入订阅者队列**，必然早于随后 append/publish 的 `message.completed` 与 execution 终态（Finish/错误/用户中断/panic 全路径 LIFO 均保证，测试与基准硬断言 `message.completed` 后 0 条 delta）。worker 生命周期严格等于单次 `readStream`，测试断言连续创建关闭 200 次 worker 后进程 goroutine 数回到基线（±2），idle session 零常驻 goroutine。
+
+**正式实测设计（全部同一无 `-race` 预编译二进制，SHA-256 `59e036d81ce9e77e5661411b7fe453716dfaf60dc70b50b63da50abedd0e9448`）**：
+
+- `BenchmarkRuntimeDeltaFanout` 共 **16 格**（10 格窗口扫参：`subs=8` 下 `rate5k`（N=5,000 原始 delta、目标 `burst=5/ms`）与 `rate50k`（N=10,000、目标 `burst=50/ms`）两档 × `window ∈ {off, 16ms, 30ms, 50ms, 100ms}`；加 6 格 fanout 扩展：`window ∈ {off, 30ms}` × `subs ∈ {1, 8, 64}`，N=5,000）。阈值统一用默认 4096B/128 条，原生定时循环 `-benchtime=3x -count=3`（48 条基准行，`delta_bench_rc=0`）。
+- 真实 `Runtime` + 真实 broker `PublishTransient` + 真实 `store.SubscribeSession` 读者；快读者在 goroutine 里跑真实 `protocol.DecodeEventData` 解码拼接（把客户端解码成本算进去）；**每格额外挂 1 个完全读取前不消费的慢订阅者**测 4096 队列溢出 `slow_subscriber_drop_rate`。
+- **额外进程 CPU/RSS 实测**：对上述扫参的每窗口每速率，各跑 **3 个独立预编译二进制进程**（`-test.benchtime=8x`（rate5k）/ `6x`（rate50k）固定轮数跳过校准，30 个进程 `rc` 全为 0，按 `off → 16ms → 30ms → 50ms → 100ms` round-robin 交错消除热漂移）用 `/usr/bin/time -l` 量真实进程 `user_s`/`sys_s`/总 CPU 秒与峰值 RSS。下表与差值全部由脚本从这些原始日志计算（本机未装 `benchstat`，用 stdlib Python 中位数脚本，原始文件在 `/tmp` 保留可用 benchstat 复算）。
+
+**窗口扫参表（5 轮中 3 轮正式值；每格 3 个样本 median）**：
+
+| rate 档（subs=8） | window | count | delta 事件/订阅者/轮 | delta JSON 字节/订阅者 | 事件降幅 vs off | 首 delta 延迟 mean ms | slow sub drop 率 | turn wall p50 ms | allocs/op (median) |
+|---|---|---|---|---|---|---|---|---|---|
+| rate5k | off | 3 | 5000.00 | 370,000 | 0.0% | 2.58 | 1.000 | 1003.0 | 145,008 |
+| rate5k | 16ms | 3 | 60.00 | 43,960 | 98.8% | 19.09 | 0.000 | 1004.0 | 26,655 |
+| rate5k | 30ms | 3 | 39.00 | 42,574 | 99.2% | 28.45 | 0.000 | 1008.0 | 25,750 |
+| rate5k | 50ms | 3 | 39.00 | 42,574 | 99.2% | 29.22 | 0.000 | 1009.0 | 25,781 |
+| rate5k | 100ms | 3 | 39.00 | 42,574 | 99.2% | 29.12 | 0.000 | 1007.0 | 25,769 |
+| rate50k | off | 3 | 10000.00 | 740,000 | 0.0% | 2.50 | 1.000 | 202.9 | 269,523 |
+| rate50k | 16ms | 3 | 67.00 | 84,422 | 99.3% | 6.00 | 0.000 | 208.2 | 46,270 |
+| rate50k | 30ms | 3 | 67.00 | 84,422 | 99.3% | 5.80 | 0.000 | 208.5 | 46,233 |
+| rate50k | 50ms | 3 | 67.00 | 84,422 | 99.3% | 5.97 | 0.000 | 208.9 | 46,277 |
+| rate50k | 100ms | 3 | 67.00 | 84,422 | 99.3% | 5.99 | 0.000 | 208.8 | 46,285 |
+
+**fan-out 扩展表（subs = 1/8/64）**：
+
+| window | subs | count | delta 事件/订阅者 | delta 帧率/s（p50 轮） | JSON 字节/订阅者 | 首 delta ms | slow drop 率 | turn p50 ms | B/op (median KiB) |
+|---|---|---|---|---|---|---|---|---|---|
+| off | 1 | 3 | 5000.0 | 4,965 | 370,000 | 3.90 | 1.000 | 1007.0 | 134,851 |
+| off | 8 | 3 | 5000.0 | 4,962 | 370,000 | 3.87 | 1.000 | 1008.0 | 347,980 |
+| off | 64 | 3 | 5000.0 | 4,943 | 370,000 | 5.08 | 1.000 | 1011.0 | 1,150,717 |
+| 30ms | 1 | 3 | 39.0 | 39 | 42,574 | 29.19 | 0.000 | 1008.0 | 3,992 |
+| 30ms | 8 | 3 | 39.0 | 39 | 42,574 | 29.05 | 0.000 | 1008.0 | 10,688 |
+| 30ms | 64 | 3 | 39.0 | 39 | 42,574 | 30.48 | 0.000 | 1012.0 | 64,324 |
+
+**进程 CPU/RSS 表（每格 3 个独立交错进程 median (min–max)）**：
+
+| rate 档（subs=8，固定轮数） | window | 进程数 | 进程总 CPU user+sys median (min–max) s | CPU 降幅 vs off | user CPU median s | sys CPU median s | 峰值 RSS median MiB | ns/op median ms |
+|---|---|---|---|---|---|---|---|---|---|
+| rate5k | off | 3 | **7.760** (7.610–7.790) | +0.0% | 5.530 | 2.220 | 33.4 | 1012.1 |
+| rate5k | 16ms | 3 | **1.140** (1.140–1.140) | -85.3% | 0.650 | 0.490 | 30.2 | 1011.2 |
+| rate5k | 30ms | 3 | **1.020** (1.020–1.050) | -86.9% | 0.580 | 0.450 | 30.0 | 1009.7 |
+| rate5k | 50ms | 3 | **1.030** (1.010–1.050) | -86.7% | 0.580 | 0.450 | 29.7 | 1009.8 |
+| rate5k | 100ms | 3 | **1.050** (1.050–1.060) | -86.5% | 0.590 | 0.460 | 30.2 | 1010.2 |
+| rate50k | off | 3 | **2.710** (2.690–2.730) | +0.0% | 2.010 | 0.680 | 36.5 | 203.8 |
+| rate50k | 16ms | 3 | **0.570** (0.560–0.590) | -79.0% | 0.410 | 0.160 | 32.8 | 210.1 |
+| rate50k | 30ms | 3 | **0.590** (0.580–0.590) | -78.2% | 0.420 | 0.170 | 32.1 | 211.0 |
+| rate50k | 50ms | 3 | **0.600** (0.590–0.610) | -77.9% | 0.420 | 0.180 | 32.0 | 210.9 |
+| rate50k | 100ms | 3 | **0.590** (0.590–0.610) | -78.2% | 0.420 | 0.170 | 32.2 | 210.7 |
+
+**读数与默认值决策依据（为什么选 30ms 而不是 16/50/100ms）**：
+
+1. **`rate5k` 下 30ms 是实测 Pareto 最优点**：`off` 每订阅者 5,000 条事件/370KB JSON、慢订阅者 drop 率 1.000、进程总 CPU 7.76 CPU-s。`16ms` 把事件压到 60 条（-98.8%）、CPU 降到 1.14 CPU-s（-85.3%），首 delta 19.09ms；**`30ms` 把事件进一步压到 39 条（-99.2%，比 16ms 少 35%）、CPU 降到 `1.02 CPU-s`（-86.9%，五格最低）**，慢订阅者 drop 0.000，首 delta 均值 28.45ms（只比 16ms 多 ~9.4ms 首 token 显示延迟）。`50ms` 和 `100ms` 的事件数**仍是 39 条**——128 条原始 delta 阈值在该速率下约 ~25ms 就已触发 flush，窗口再加大完全不减少事件/CPU，反而严格被 30ms 支配（50/100ms CPU 1.03–1.05s 且无任何事件收益）。因此 30ms 以极小且封顶的显示窗口延迟（≤30ms）换到了中速档最少的事件数和最低的实测 CPU。
+2. **高速突发档（`rate50k`）窗口间差异被阈值抹平，合批收益依旧巨大**：所有窗口都把 10,000 事件压到 **67 事件/订阅者**（**-99.3%**），JSON 字节 740,000 → 84,422（**-88.6%**，省的是 ~65.5 万字节的事件 JSON 信封开销），进程 CPU 从 **2.71 CPU-s 降到 `0.57–0.60 CPU-s`（-77.9% ~ -79.0%）**，慢订阅者 drop 从 1.000 归零；首 delta 均值只有 `~5.8–6.0ms`（对比 off 的 2.5ms 仅多 ~3.3ms），因为首波 128 条很快触发 flush。`30ms` CPU 0.59s 与最快的 16ms 0.57s 相差 0.02s（在 0.58–0.59 min–max 区间重叠内属噪声级）。turn wall p50 被定速流本身 ~203ms 主导（off ~202.9ms，on ~208.5ms，差 ~5ms 来自流 pacing 下 128 条批次节奏与尾部调度，正文完整性零差异）。
+3. **Fan-out 订阅者扩展（1/8/64）与慢订阅者保护**：`off` 下 64 订阅者单轮进程分配 **1,150,717 KiB（~1.12 GiB）**、慢订阅者全部 drop（`slow drop = 1.000`），快订阅者事件帧率约 4,943 帧/s。`30ms` 下 64 订阅者 `B/op` 降到 **64,324 KiB（~62.8 MiB，降幅 ~94.4%）**，单订阅者 39 事件（帧率约 **39 帧/s**，降两个数量级），慢订阅者 drop **全部 0.000**，turn wall p50 几乎不变（~1012ms vs ~1011ms，定速流主导），首 delta 延迟稳定在窗口量级（`~29–30ms`）。所有快读者非 drop 者的拼接 SHA-256 与预期全文哈希**零不一致**、`message.completed` 后 delta **全 0**（基准循环内逐轮硬断言）。
+4. **如实的取舍与边界说明**：
+   - **首 token 显示延迟**：慢/中速细 token 流下首个可见 delta 均值从 ~2.6ms 上升到 ~28ms（30ms 窗口的代价）；新增展示延迟上界不超过所选窗口（trailing 定时器从首个待发表 chunk 起算，缓冲在 `readStream` 返回前全部发出）。在 50k/s 高速流下因为 128 条阈值秒触发，首 delta 延迟只多了 ~3ms。若特定 Go 调用方在意首 token 毫秒级响应，可通过 `Options.DeltaBatchWindow = -1` 关闭（不进 config 文件，用户项目配置无法改）。
+   - **背景档 100ms/150ms 未选为前台默认**：OpenCode 的 100ms 对应它 fragment 粒度且不带 128 阈值，本轮为对齐公平给 100ms 格也加了 128 阈值，数据已表明在 128 阈值下 100ms 相对 30ms 没有事件或 CPU 收益；ZCode 的 150ms/1500ms 分别属于 replayable 后台档与 `background-summary` 模式，本报告不拿它们做前台正文默认。
+   - **慢订阅者 drop=0 的含义与边界**：本夹具 N=5k/10k、单会话非交互读慢订阅者显示合批在测试速率下消除了队列 4096 溢出；若客户端长时间完全不消费（分钟级）仍可能积满队列被 broker drop，broker 原有的 drop→resync 语义未改（这是正确兜底，不承诺无限慢客户端永不 resync）。合批只减少正常速率下的事件压力。
+   - **`tool.progress` 与 permission/终态未合批**：严格按报告「不要合批 tool terminal/permission 等控制事件」执行，`tool.progress` 也未改动（`tool_progress` 有自己的 gate 与 32KiB 上限）。
+
+**`sdk` 测试契约与文档同步说明**：首轮全量 `make check` 只有 `sdk/server` 分片 1 的两个测试失败——`TestPromptStreamsTextAndClosesOneExecution`（写死收到 2 个 delta 且首块必须是 `"Hello, "`，实际 30ms 窗口把两块合成 1 个 `"Hello, world."`）与 `TestReconnectMidStreamRestoresTheMessageWithoutDuplicatingTokens`（`Hold` 期间写死收满 3 个 delta，实际合并后块数变少但拼接文本完整）。按 ADR-0008（`sdk` pre-v1.0 experimental）与 `SessionLog` 契约（承诺 durable 序号连续与 transient 不重放，不承诺逐 token 分块边界），把这两处断言升级为**同等或更强的分块无关契约**：非持久化、作用域正确、块数区间 `1..N`（不超过原 provider delta 数）、仍在 `message.completed` 前（或模型仍 `Hold` 期间）全部到达、**按序拼接严格等于完整全文**（`"Hello, world."` / `"one two three"`），原有 durable 序号断言（`message.completed:8`、`log.synced:7`、重连回放 0 条 delta）全部原样保留。同时补充 `sdk.SessionLog` godoc 与 `docs/sdk/README.md` 的 chunk 拼接说明，更新后 `./sdk/...` 全量 `-race` 通过（`sdk_all_race_exit=0`）。
+
+**门禁与基准目标全量实跑结果**：
+
+- `make licenses`：**`licenses_exit=0`**（零新增第三方模块，`go.mod`/`license-allowlist` 未改）。
+- `make check-cross`：**`check_cross_exit=0`**（三目标 vet + 测试交叉编译全过，日志 `/tmp/artemis-p2-6-check-cross.log`）。
+- `make bench` 默认 `BENCH` 正则实跑冒烟：`make bench BENCHTIME=3x BENCH_COUNT=1 BENCH_PKG=./internal/agent`（不覆盖 `BENCH`）退出码 `make_bench_smoke_rc=0`，实际匹配并跑完 **85 个基准行**（`ContextBuild` 24 + `Scheduling` 13 + `Cancellation` 10 + `CrashMatrix` 10 + `TelemetryOverhead` 4 + `StreamRecovery` 6 + `SessionChurn` 2 + `DeltaFanout` 16 = 85），脚本硬断言 `lines == 85` 通过——证明 `make bench` 默认正则包含全部已落地矩阵与 Overhead 套件且无一遗漏（日志 `/tmp/artemis-p2-6-make-bench-smoke.log`）。
+- 全量 `make check`（日志 `/tmp/artemis-p2-6-make-check.log`）：**`make_check_exit=0`**，`--- FAIL`/`^FAIL` 行数 **0**，全仓 `lint` **`0 issues.`**，`gen-check`（`protocol/event.go` 仅注释改动，ogen 零漂移）/`fmt-check`/`designlint`/`snapshot-check`/`build`/i18n 全过。七个测试分片输出全部 `ok`：
+  - `ok   __internal_ui (213s)`
+  - `ok   __internal_mobileui (212s)`
+  - `ok   __internal_daemon (212s)`
+  - `ok   __internal_state (212s)`
+  - `ok   __sdk_server (212s)`
+  - `ok   __internal_agent (212s)`
+  - `ok   rest (208s)`
+- 完成时间（本地）：`2026-12-29T09:07:20`。同一性说明：正式扫参二进制（SHA-256 前缀 `59e036d8...`）编译时 `DefaultDeltaBatchWindow` 已是 `30ms` 候选值，扫参确认后**未改动任何 `internal/agent` 生产代码**；仅在扫参后把两个钉死逐 token 块数的 `sdk/server` 测试改为拼接全文+块数区间契约，并补充 `sdk` godoc/README 与 `protocol/event.go` 文档注释。随后用同一工作区代码跑全量 `make check` 全绿。
+
+
+### Phase 2 五项总收尾小结
+
+本轮按用户确认范围把 §5 的 Phase 2 五项依次全部落地，每项独立提交到 `main`（未 push，未建分支）：
+
+| 子项 | 本地 commit（未 push） | 核心改动与关键量化结果 | 设计文档 |
+|---|---|---|---|
+| P1-1 上下文重复加载与全量扫描 | `41adb01` | auto-skip `loadConversation` 2→1、压缩步 3→2；单只读事务一致快照 + checkpoint 边界 SQL 下推（legacy 全量兼容）。10k checkpoint 后 auto-skip mean 耗时 -97.8%、SQL 行 `50,103 → 恒定 52`，分配次数 ~50.2 万 → ~1,030 | ADR-0031 |
+| P1-2 工具取消宽限与 unknown 契约 | `b5d8de1` | `ToolCancelGrace` 默认 250ms，合成 `tool.failed(outcome_unknown)` 与迟到结果按槽位锁原子互斥（绝不覆盖），straggler 由 `RunningAbandonedTools()` 持续计数；不合作工具 exec 终态 p50 从无界变为 `253.3–253.6ms`，shell/cooperative 正常路径不变 | ADR-0032 |
+| P1-3 已提交只读结果断流恢复 | `29cb664` | 显式 `ReadOnlyTool` 接口（内建 `read`）+ 干净结算三档策略（`recoverable`/`partial_unsettled`/`ineligible`），从 durable 尾部 `RoleTool` 结果直接续发模型请求（无 nudge、零旧工具重调）。`RuntimeStreamRecovery` 基准恢复成功率 1.000、策略遵循率 1.000，恢复窗 p50 ~2.17ms | ADR-0033 |
+| P2-5 会话内存缓存生命周期 | `0abfbfd` | `compactLocks` 引用计数锁池 `refs==0` 自洁；`Manager.repos` 租约+retire 保证单实例安全逐出；`snapshotDisabled` 随 session/workspace 删除清理并接入 daemon。`RuntimeSessionChurn` N=1k/10k/1k 实测残余条目全 0、goroutine 零增长 | ADR-0034 |
+| P2-6 delta 合批参数与治理 | 本笔提交（hash 见 `git log`） | 30ms trailing 窗口 + 4096B/128 阈值 + 工具边界/流尾强制 flush，单 `readStream` 生命周期 worker，`Window<0` 可关。delta 事件 -98.8%~-99.3%，慢订阅者 drop 1→0，30ms 窗口下中/高速进程 CPU -86.9% / -78.2%，64 订阅者分配 -94.4%，拼文 SHA-256 零误差 | ADR-0035 |
+
+**Phase 2 边界与未做项（如实声明）**：未改 P1-4（provider 限流配置与资源包络）与 P2-1（调度器同步 SQLite 队头阻塞，属 Phase 3 用数据定资源治理范围）、P2-2（工具并发能力声明与并发上限，故 §4.2 的 `RuntimeToolScheduling` 套件仍留待 P2-2 阶段，§4.2 的 8 个矩阵套件除留给 P2-2 的 `RuntimeToolScheduling` 外其余 7 个均已落地：`RuntimeContextBuild`、`RuntimeScheduling`、`RuntimeCancellation`、`RuntimeCrashMatrix`、`RuntimeStreamRecovery`、`RuntimeSessionChurn`、`RuntimeDeltaFanout` 均已实现并纳入 `make bench` 默认正则）；未做真实模型任务 A/B（Phase 2 微基准全部用固定 fake provider 测量 runtime 机制收益，任务通过率影响仍需真实模型 A/B 才能下结论，不拿微基准替代任务质量结论）。

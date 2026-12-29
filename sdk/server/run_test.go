@@ -7,6 +7,7 @@ import (
 	"iter"
 	"net/http"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -164,6 +165,42 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 	t.Fatalf("timed out waiting for %s", what)
 }
 
+func nextStreamDeltasItem(t *testing.T, out <-chan outcome) outcome {
+	t.Helper()
+	select {
+	case o, ok := <-out:
+		if !ok {
+			t.Fatal("stream ended unexpectedly while reading message.delta chunks")
+		}
+		if o.err != nil {
+			t.Fatalf("stream failed while reading message.delta chunks: %v", o.err)
+		}
+		return o
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for message.delta chunk")
+		return outcome{}
+	}
+}
+
+// expectDeltaRunBeforeCompleted reads consecutive message.delta events up to
+// (and consuming) wantCompletedDesc. Under server delta coalescing (ADR-0035)
+// adjacent deltas may merge, so callers assert concatenated text and bounds.
+func expectDeltaRunBeforeCompleted(t *testing.T, out <-chan outcome, wantCompletedDesc string) ([]protocol.EventEnvelope, protocol.EventEnvelope) {
+	t.Helper()
+	var deltas []protocol.EventEnvelope
+	for {
+		o := nextStreamDeltasItem(t, out)
+		desc := describe(o.envelope)
+		if desc == wantCompletedDesc {
+			return deltas, o.envelope
+		}
+		if desc != "message.delta" {
+			t.Fatalf("unexpected event %s before %s (delta chunks read so far=%d)", desc, wantCompletedDesc, len(deltas))
+		}
+		deltas = append(deltas, o.envelope)
+	}
+}
+
 func TestPromptStreamsTextAndClosesOneExecution(t *testing.T) {
 	t.Parallel()
 
@@ -193,22 +230,33 @@ func TestPromptStreamsTextAndClosesOneExecution(t *testing.T) {
 	expectStream(t, out, "inbox.delivered:5")
 	expectStream(t, out, "step.started:6")
 	expectStream(t, out, "message.started:7")
-	firstDelta := expectStream(t, out, "message.delta")
-	expectStream(t, out, "message.delta")
-	completed := expectStream(t, out, "message.completed:8")
+	// Token deltas are coalescible transient chunks (ADR-0035): 2 provider
+	// deltas become 1 or 2 message.delta events, all before message.completed.
+	deltas, completed := expectDeltaRunBeforeCompleted(t, out, "message.completed:8")
 	expectStream(t, out, "step.ended:9")
 	expectStream(t, out, "inbox.consumed:10")
 	expectStream(t, out, "execution.succeeded:11")
 
-	if firstDelta.Durable.IsSet() {
-		t.Errorf("message.delta is durable: %+v", firstDelta)
+	if len(deltas) < 1 || len(deltas) > 2 {
+		t.Fatalf("delta chunk count = %d, want 1..2 coalesced chunks from 2 provider deltas", len(deltas))
 	}
-	if firstDelta.WorkspaceID.Value != workspace.ID || firstDelta.SessionID.Value != session.ID {
-		t.Errorf("delta scope = %+v, want the workspace and session", firstDelta)
+	var deltaText strings.Builder
+	for _, firstDelta := range deltas {
+		if firstDelta.Durable.IsSet() {
+			t.Errorf("message.delta is durable: %+v", firstDelta)
+		}
+		if firstDelta.WorkspaceID.Value != workspace.ID || firstDelta.SessionID.Value != session.ID {
+			t.Errorf("delta scope = %+v, want the workspace and session", firstDelta)
+		}
+		var delta protocol.MessageDeltaData
+		if err := json.Unmarshal(firstDelta.Data, &delta); err != nil {
+			t.Errorf("decode message.delta: %v", err)
+			continue
+		}
+		deltaText.WriteString(delta.Text)
 	}
-	var delta protocol.MessageDeltaData
-	if err := json.Unmarshal(firstDelta.Data, &delta); err != nil || delta.Text != "Hello, " {
-		t.Errorf("first delta = %s (%v), want %q", firstDelta.Data, err, "Hello, ")
+	if deltaText.String() != "Hello, world." {
+		t.Errorf("concatenated delta text = %q, want exact %q", deltaText.String(), "Hello, world.")
 	}
 	if got := completedTexts(t, []protocol.EventEnvelope{completed}); !reflect.DeepEqual(got, []string{"Hello, world."}) {
 		t.Errorf("completed text = %v, want the full response", got)
@@ -897,9 +945,30 @@ func TestReconnectMidStreamRestoresTheMessageWithoutDuplicatingTokens(t *testing
 	for _, want := range []string{
 		"message.created:2", "inbox.enqueued:3", "execution.started:4",
 		"inbox.delivered:5", "step.started:6", "message.started:7",
-		"message.delta", "message.delta", "message.delta",
 	} {
 		expectStream(t, out, want)
+	}
+	// Live coalesced deltas arrive while model Hold is still open: 3 provider
+	// deltas become 1..3 message.delta chunks whose concatenation is exact.
+	var midText strings.Builder
+	midDeltaCount := 0
+	for midText.String() != "one two three" {
+		o := nextStreamDeltasItem(t, out)
+		if describe(o.envelope) != "message.delta" {
+			t.Fatalf("expected message.delta before drop/Hold end, got %s", describe(o.envelope))
+		}
+		if o.envelope.Durable.IsSet() {
+			t.Errorf("message.delta is durable: %+v", o.envelope)
+		}
+		var d protocol.MessageDeltaData
+		if err := json.Unmarshal(o.envelope.Data, &d); err != nil {
+			t.Fatalf("decode mid-stream message.delta: %v", err)
+		}
+		midText.WriteString(d.Text)
+		midDeltaCount++
+	}
+	if midDeltaCount < 1 || midDeltaCount > 3 {
+		t.Errorf("mid-stream delta chunks = %d, want 1..3 coalesced chunks from 3 deltas", midDeltaCount)
 	}
 
 	// The network drops while the model is still streaming.

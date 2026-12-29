@@ -42,11 +42,15 @@ const (
 	// the model finished, the turn was interrupted, or the stream failed.
 	EventMessageCompleted = "message.completed"
 	// EventMessageDelta carries streamed assistant text. It is transient and
-	// never stored; the completed message carries the full text.
+	// never stored; the completed message carries the full text. Text is a
+	// contiguous chunk: the server may merge consecutive provider deltas within
+	// a bounded coalesce window (ADR-0035), and concatenating received Text in
+	// receive order always yields the exact streamed text before completion.
 	EventMessageDelta = "message.delta"
 	// EventMessageReasoning carries streamed assistant reasoning. It is
 	// transient and never stored; the completed message carries the recorded
-	// artifacts.
+	// artifacts. Like message.delta, Text is a contiguous chunk that the server
+	// may coalesce within a bounded window; concatenate Text in receive order.
 	EventMessageReasoning = "message.reasoning"
 
 	// EventInboxEnqueued admits a prompt into the session's durable inbox.
@@ -403,14 +407,16 @@ type MessageCompletedData struct {
 	Reasoning []MessageReasoningData `json:"reasoning,omitempty"`
 }
 
-// MessageDeltaData is the payload of the transient message.delta event.
+// MessageDeltaData is the payload of the transient message.delta event. Text is
+// one contiguous streamed text chunk (possibly coalesced from adjacent deltas
+// within the server's coalesce window); append Text in receive order.
 type MessageDeltaData struct {
 	MessageID string `json:"messageID"`
 	Text      string `json:"text"`
 }
 
-// MessageReasoningDeltaData is the payload of the transient
-// message.reasoning event.
+// MessageReasoningDeltaData is the payload of the transient message.reasoning
+// event; Text may merge adjacent reasoning deltas within the coalesce window.
 type MessageReasoningDeltaData struct {
 	MessageID string `json:"messageID"`
 	Text      string `json:"text"`

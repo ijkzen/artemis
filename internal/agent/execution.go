@@ -1510,6 +1510,17 @@ func (r *Runtime) closeOpenMessage(ctx context.Context, sessionID, messageID, te
 // runStep retries (bounded by MaxRetries) before closing as inactivity.
 func (r *Runtime) readStream(ctx context.Context, sessionID, workspaceID, messageID string, stream provider.Stream, text *strings.Builder, usage **provider.Usage, calls *[]provider.ToolCall, reasoning *reasoningTrace, finishReason *string, tools *stepTools) error {
 	defer func() { _ = stream.Close() }()
+	var dc *deltaBatcher
+	if r.opts.DeltaBatchWindow > 0 {
+		// Registered AFTER stream.Close defer so LIFO runs dc.close() first:
+		// worker final flush is published and joined BEFORE stream.Close and
+		// before readStream returns (so message.completed is never ahead of a
+		// trailing delta). Off path (DeltaBatchWindow < 0) leaves dc nil and runs
+		// the original inline publish lines with zero new goroutines/timers.
+		dc = newDeltaBatcher(r, sessionID, workspaceID, messageID, r.opts.DeltaBatchWindow,
+			r.opts.DeltaBatchMaxBytes, r.opts.DeltaBatchMaxEvents)
+		defer dc.close()
+	}
 	var det *streamLoopDetector
 	if r.opts.Harness.StreamLoopGuard {
 		det = newStreamLoopDetector()
@@ -1553,16 +1564,24 @@ func (r *Runtime) readStream(ctx context.Context, sessionID, workspaceID, messag
 				return &provider.Error{Code: provider.CodeRepetitionLoop, Message: "Model output degenerated into a repetition loop in text; discarding partial stream.", Retryable: true}
 			}
 			text.WriteString(event.Text)
-			r.appendStreamingText(sessionID, messageID, event.Text)
-			r.publishDelta(sessionID, workspaceID, messageID, event.Text)
+			if dc != nil {
+				dc.add(false, event.Text)
+			} else {
+				r.appendStreamingText(sessionID, messageID, event.Text)
+				r.publishDelta(sessionID, workspaceID, messageID, event.Text)
+			}
 		case *provider.ReasoningDelta:
 			if det.observeDelta("reasoning", event.Text) {
 				return &provider.Error{Code: provider.CodeRepetitionLoop, Message: "Model output degenerated into a repetition loop in reasoning; discarding partial stream.", Retryable: true}
 			}
 			reasoning.append(event, time.Now())
 			if event.Text != "" {
-				r.appendStreamingReasoning(sessionID, messageID, event.Text)
-				r.publishReasoningDelta(sessionID, workspaceID, messageID, event.Text)
+				if dc != nil {
+					dc.add(true, event.Text)
+				} else {
+					r.appendStreamingReasoning(sessionID, messageID, event.Text)
+					r.publishReasoningDelta(sessionID, workspaceID, messageID, event.Text)
+				}
 			}
 		case *provider.Usage:
 			copied := *event
@@ -1571,6 +1590,11 @@ func (r *Runtime) readStream(ctx context.Context, sessionID, workspaceID, messag
 			if len(event.Calls) == 0 || tools.disableAll {
 				// tools.disableAll (maxSteps final step): never execute tools.
 				continue
+			}
+			if dc != nil {
+				// Flush pending text before durable tool.called / tool execution so
+				// non-coalescible tool boundaries never overtake buffered text.
+				dc.flushSync()
 			}
 			if det != nil {
 				looped := false
