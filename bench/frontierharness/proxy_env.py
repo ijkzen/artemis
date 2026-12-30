@@ -240,7 +240,7 @@ if __name__ == "__main__":
 INFRA_NO_PROXY_HOSTS = (
     "localhost,127.0.0.1,192.168.64.4,gateway.ijkzen.cn,"
     "deb.debian.org,.debian.org,security.debian.org,ports.ubuntu.com,.ubuntu.com,"
-    "nodejs.org,.nodejs.org,registry.npmjs.org"
+    "nodejs.org,.nodejs.org,registry.npmjs.org,astral.sh,.astral.sh,releases.astral.sh"
 )
 
 # Runs once before Harbor's verifier script starts in a non-separate verifier
@@ -262,6 +262,10 @@ VERIFIER_PREP_CMD = (
     "pkill -KILL -x apt 2>/dev/null || true\n"
     "pkill -KILL -x dpkg 2>/dev/null || true\n"
     "DEBIAN_FRONTEND=noninteractive dpkg --configure -a >/dev/null 2>&1 || true\n"
+    # Force HTTP/1.1 for root curl calls in verifier scripts: HTTP/2 CONNECT
+    # streams through an external proxy intermittently abort early (curl 18),
+    # feeding a truncated installer script into `curl | sh`.
+    "(grep -q '^http1.1' /root/.curlrc 2>/dev/null || echo http1.1 >> /root/.curlrc) || true\n"
     "true\n"
 )
 
