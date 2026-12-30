@@ -61,6 +61,11 @@ func TestBuildPromptEncouragesGeneralVerificationAndEarlyDeliverables(t *testing
 		"varied self-generated inputs",
 		"hardcode values, sizes, or answers",
 		"diagnose why before retrying",
+		"complete every deliverable on disk",
+		"right away instead of leaving it in temporary",
+		"finalize rather than endlessly polishing",
+		"batch experiments and keep outputs compact",
+		"instead of many tiny print-and-think round trips",
 	}
 	for _, n := range needles {
 		if !strings.Contains(build, n) {
