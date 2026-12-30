@@ -34,7 +34,7 @@ The client probes `https://<externalHost|sshHost>:<externalPort|boundPort>` from
 ## Consequences
 
 - Adding a new Linux server takes an SSH address, username and password/key — no manual TLS pin or device token typing — and works behind NAT/firewalls once a reachable relay is provided, with no public Server port opened for relay pairing.
-- Linux servers installed this way remain normal `artemisd` processes with their own state, provider configuration and idle-gated auto-update; a host that cannot reach GitHub simply logs background update check failures until the next SSH install.
+- Linux servers installed this way remain normal `artemisd` processes with their own state, provider configuration and idle-gated auto-update; a host that cannot reach GitHub directly falls back to public GitHub prefix mirrors per [ADR-0041](0041-update-loop-timer-and-github-mirror-fallback.md) (and logs background update check failures only if all sources fail) until the next SSH install.
 - Installer-managed instances use an isolated global config home under state so multiple Artemis instances on one machine do not overwrite one shared `artemis.jsonc` relay stanza. Existing running instances kept via "Keep existing" retain their own config home.
 
 ## Verification

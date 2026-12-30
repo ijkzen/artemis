@@ -35,6 +35,11 @@ type Source struct {
 	AssetURL func(tag, file string) string
 	// HTTPClient overrides the transport; nil uses NewHTTPClient().
 	HTTPClient *http.Client
+	// Mirrors overrides DefaultGitHubMirrors for fallback fetches when the
+	// default GitHub URLs fail (nil uses DefaultGitHubMirrors or
+	// ARTEMIS_UPDATE_MIRRORS; an explicit empty slice disables mirrors).
+	// Mirrors are ignored when a custom BaseURL is set.
+	Mirrors []string
 	// PublicKey is the base64 Ed25519 public key; empty uses EmbeddedPublicKey().
 	PublicKey string
 	// UserAgent is sent on requests and sanitized to printable ASCII.
@@ -137,10 +142,32 @@ func (s *Source) AssetURLFor(m *Manifest, a *Artifact) string {
 }
 
 // Check fetches the signature and manifest from the latest release and
-// verifies the signature before parsing any field.
+// verifies the signature before parsing any field. With the default GitHub
+// source it tries github.com directly first, then public mirrors in order
+// until one yields a manifest that passes signature verification. A mirror
+// returning an HTML page, HTTP error, or forged manifest is treated like any
+// other failure and skipped for the next candidate.
 func (s *Source) Check(ctx context.Context) (*Manifest, error) {
+	bases := s.checkBaseURLs()
 	client := s.httpClient()
-	base := s.baseURL()
+	if len(bases) == 1 {
+		return s.checkFrom(ctx, client, bases[0])
+	}
+	errs := make([]string, 0, len(bases))
+	for _, base := range bases {
+		m, err := s.checkFrom(ctx, client, base)
+		if err == nil {
+			return m, nil
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		errs = append(errs, sourceTag(base)+": "+err.Error())
+	}
+	return nil, fmt.Errorf("fetch signed release manifest failed on all %d sources: %s", len(bases), strings.Join(errs, "; "))
+}
+
+func (s *Source) checkFrom(ctx context.Context, client *http.Client, base string) (*Manifest, error) {
 	sigBytes, err := s.getBounded(ctx, client, base+"/"+SignatureName, MaxSignatureSize)
 	if err != nil {
 		return nil, fmt.Errorf("fetch release signature: %w", err)
@@ -174,9 +201,28 @@ func (s *Source) getBounded(ctx context.Context, client *http.Client, rawURL str
 
 // Open fetches a manifest-named artifact URL as a stream with stall timeouts
 // and scheme/redirect checks. It satisfies the download side of MyGo's
-// UpdateSource as well as internal artifact downloads.
+// UpdateSource as well as internal artifact downloads. For official GitHub
+// URLs on the default source, unreachable or non-200 responses fall back to
+// public mirrors in order (MyGo's installer still verifies the archive size
+// and Ed25519 signature over the returned stream).
 func (s *Source) Open(ctx context.Context, rawURL string) (io.ReadCloser, error) {
-	return s.open(ctx, s.httpClient(), rawURL)
+	urls := s.assetCandidates(rawURL)
+	client := s.httpClient()
+	if len(urls) == 1 {
+		return s.open(ctx, client, urls[0])
+	}
+	errs := make([]string, 0, len(urls))
+	for _, u := range urls {
+		rc, err := s.open(ctx, client, u)
+		if err == nil {
+			return rc, nil
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		errs = append(errs, sourceTag(u)+": "+err.Error())
+	}
+	return nil, fmt.Errorf("open artifact failed on all %d sources: %s", len(urls), strings.Join(errs, "; "))
 }
 
 func (s *Source) open(ctx context.Context, client *http.Client, rawURL string) (io.ReadCloser, error) {
@@ -223,6 +269,9 @@ func (s *Source) open(ctx context.Context, client *http.Client, rawURL string) (
 // and the raw-digest Ed25519 signature, and atomically renames it into
 // dstDir/<artifact.File>. An already complete verified file in dstDir is
 // reused without re-downloading. Partial downloads are always removed.
+// When official GitHub fails (network error, non-200, stall, or failed
+// size/hash/signature check), public mirrors are tried in order; progress is
+// reported per attempt and may restart from 0 when moving to a mirror.
 func (s *Source) Download(ctx context.Context, m *Manifest, target, kind, dstDir string, progress func(received, total int64)) (string, error) {
 	a := m.ArtifactFor(target, kind)
 	if a == nil {
@@ -237,6 +286,26 @@ func (s *Source) Download(ctx context.Context, m *Manifest, target, kind, dstDir
 	}
 	_ = os.Remove(final)
 
+	urls := s.assetCandidates(s.assetURL(m.Tag, a.File))
+	if len(urls) == 1 {
+		return s.downloadFrom(ctx, urls[0], a, kind, dstDir, progress)
+	}
+	errs := make([]string, 0, len(urls))
+	for _, u := range urls {
+		path, err := s.downloadFrom(ctx, u, a, kind, dstDir, progress)
+		if err == nil {
+			return path, nil
+		}
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		errs = append(errs, sourceTag(u)+": "+err.Error())
+	}
+	return "", fmt.Errorf("download artifact %s failed on all %d sources: %s", a.File, len(urls), strings.Join(errs, "; "))
+}
+
+func (s *Source) downloadFrom(ctx context.Context, rawURL string, a *Artifact, kind, dstDir string, progress func(received, total int64)) (string, error) {
+	final := filepath.Join(dstDir, a.File)
 	tmp, err := os.CreateTemp(dstDir, ".update-part-*")
 	if err != nil {
 		return "", fmt.Errorf("create temp download file: %w", err)
@@ -250,7 +319,7 @@ func (s *Source) Download(ctx context.Context, m *Manifest, target, kind, dstDir
 		}
 	}()
 
-	rc, err := s.open(ctx, s.httpClient(), s.assetURL(m.Tag, a.File))
+	rc, err := s.open(ctx, s.httpClient(), rawURL)
 	if err != nil {
 		return "", err
 	}

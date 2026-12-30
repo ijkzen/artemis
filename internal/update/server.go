@@ -179,15 +179,15 @@ func (c *ServerController) Run(ctx context.Context) {
 		staged, err := c.CheckAndStageOnce(ctx)
 		if err != nil {
 			c.opts.Logger.Warn("server auto-update check failed", "error", err)
-			if !waitTimer(ctx, timer, c.opts.CheckInterval) {
-				return
-			}
+			// timer.C was just drained by the select above; only Reset here so
+			// the top-of-loop select is the sole receiver of timer.C. Receiving
+			// inside an intermediate helper and then looping back to
+			// <-timer.C leaves the drained one-shot timer unread forever.
+			timer.Reset(c.opts.CheckInterval)
 			continue
 		}
 		if staged == nil {
-			if !waitTimer(ctx, timer, c.opts.CheckInterval) {
-				return
-			}
+			timer.Reset(c.opts.CheckInterval)
 			continue
 		}
 
@@ -201,9 +201,7 @@ func (c *ServerController) Run(ctx context.Context) {
 			c.opts.Gate.UnpauseAdmission()
 			return
 		case idleDiscard:
-			if !waitTimer(ctx, timer, c.opts.CheckInterval) {
-				return
-			}
+			timer.Reset(c.opts.CheckInterval)
 		}
 	}
 }
@@ -246,16 +244,6 @@ func (c *ServerController) waitIdleAndStage(ctx context.Context, staged *StagedU
 			return idleStopped
 		case <-ticker.C:
 		}
-	}
-}
-
-func waitTimer(ctx context.Context, timer *time.Timer, d time.Duration) bool {
-	timer.Reset(d)
-	select {
-	case <-ctx.Done():
-		return false
-	case <-timer.C:
-		return true
 	}
 }
 

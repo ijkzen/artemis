@@ -1,6 +1,6 @@
 # Release manifest is canonical; MyGo's updater is only the installer
 
-**Status:** accepted (2026-12-04)
+**Status:** accepted (2026-12-04). Transport fallback to public GitHub prefix mirrors when direct GitHub fails, and the fix for `ServerController.Run`'s multi-interval timer deadlock, are specified by [ADR-0041](0041-update-loop-timer-and-github-mirror-fallback.md) (2026-12-30).
 
 The release needs one signed, cross-component manifest (ADR-0003): desktop, server, and relay artifacts, with version, channel, signing level, and hashes. MyGo already ships a desktop updater (`mygo.Updater`) and a per-target manifest (`update-<target>.json`), but that manifest is **unsigned** and binds only the archive's digest, not the version or channel. It cannot stop a replay/mix-and-match of an old signed archive under a forged newer version, and its installer has no previous-version retention or OS code-signature check. Publishing it as the trust root would contradict ADR-0003.
 
