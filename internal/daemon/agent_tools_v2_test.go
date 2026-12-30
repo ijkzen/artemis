@@ -172,10 +172,10 @@ func TestAgentEffectiveToolsEqualRuntimeRequestTools(t *testing.T) {
 		t.Fatalf("visible built-ins = %d (%v), want exactly build/plan/general/explore", len(byID), byID)
 	}
 
-	full15 := []string{"CronCreate", "CronDelete", "CronList", "CronUpdate", "edit", "glob", "grep", "patch", "question", "read", "shell", "skill", "subagent", "todo", "write"}
+	full15 := []string{"CronCreate", "CronDelete", "CronList", "CronUpdate", "bash", "edit", "glob", "grep", "patch", "question", "read", "skill", "task", "todo", "write"}
 	general13 := make([]string, 0, 13)
 	for _, name := range full15 {
-		if name != "question" && name != "subagent" {
+		if name != "question" && name != "task" {
 			general13 = append(general13, name)
 		}
 	}
@@ -235,8 +235,8 @@ func TestAgentEffectiveToolsEqualRuntimeRequestTools(t *testing.T) {
 				if access["edit"] != "partial" || access["write"] != "partial" || access["patch"] != "partial" {
 					t.Errorf("plan edit-family toolAccess = %v/%v/%v, want partial (plan-dir only)", access["edit"], access["write"], access["patch"])
 				}
-				if access["shell"] != "allow" {
-					t.Errorf("plan shell toolAccess = %v, want allow", access["shell"])
+				if access["bash"] != "allow" {
+					t.Errorf("plan shell toolAccess = %v, want allow", access["bash"])
 				}
 			case "explore":
 				if len(access) != 3 || access["read"] != "allow" || access["glob"] != "allow" || access["grep"] != "allow" {
@@ -281,13 +281,13 @@ func TestPlanAndExploreRuntimeRulesFollowV2(t *testing.T) {
 	steps[0] = fake.Step{ToolCalls: []provider.ToolCall{
 		{ID: "c_out", Name: "write", Input: mustInput(map[string]any{"path": outsideAbs, "content": "must not land"})},
 		{ID: "c_in", Name: "write", Input: mustInput(map[string]any{"path": insideAbs, "content": "plan body"})},
-		{ID: "c_sh", Name: "shell", Input: mustInput(map[string]any{"command": "echo v2-plan-shell-ok"})},
+		{ID: "c_sh", Name: "bash", Input: mustInput(map[string]any{"command": "echo v2-plan-shell-ok"})},
 	}}
 	steps[1] = fake.Step{Deltas: []string{"plan finished"}}
 	steps[2] = fake.Step{ToolCalls: []provider.ToolCall{
-		{ID: "e_sh", Name: "shell", Input: mustInput(map[string]any{"command": "touch " + exploreShellFile})},
+		{ID: "e_sh", Name: "bash", Input: mustInput(map[string]any{"command": "touch " + exploreShellFile})},
 		{ID: "e_wr", Name: "write", Input: mustInput(map[string]any{"path": exploreWriteFile, "content": "bad"})},
-		{ID: "e_sub", Name: "subagent", Input: mustInput(map[string]any{"agent": "general", "description": "nested", "prompt": "no"})},
+		{ID: "e_sub", Name: "task", Input: mustInput(map[string]any{"agent": "general", "description": "nested", "prompt": "no"})},
 	}}
 	steps[3] = fake.Step{Deltas: []string{"explore finished"}}
 
@@ -388,7 +388,7 @@ func TestPlanAndExploreRuntimeRulesFollowV2(t *testing.T) {
 			continue
 		}
 		slices.Sort(texts)
-		wantReject := []string{"Unknown tool: shell", "Unknown tool: subagent", "Unknown tool: write"}
+		wantReject := []string{"Unknown tool: bash", "Unknown tool: task", "Unknown tool: write"}
 		slices.Sort(wantReject)
 		if slices.Equal(texts, wantReject) {
 			foundExploreReject = true

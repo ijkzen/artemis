@@ -175,7 +175,7 @@ func TestAgentProfileFiltersAdvertisedTools(t *testing.T) {
 	model := fake.New(fake.Step{Deltas: []string{"done"}})
 	runtime := startRuntime(t, store, model, func(opts *agent.Options) {
 		opts.SystemPrompt = func(context.Context, agent.TurnRequest) (*agent.TurnContext, error) {
-			return &agent.TurnContext{DenyTools: []string{"read", "shell"}}, nil
+			return &agent.TurnContext{DenyTools: []string{"read", "bash"}}, nil
 		}
 	})
 	promptSession(t, store, runtime, session, "do it")
@@ -185,7 +185,7 @@ func TestAgentProfileFiltersAdvertisedTools(t *testing.T) {
 		t.Fatalf("requests = %d", len(requests))
 	}
 	for _, definition := range requests[0].Tools {
-		if definition.Name == "read" || definition.Name == "shell" {
+		if definition.Name == "read" || definition.Name == "bash" {
 			t.Errorf("tools = %+v, want the denied tools omitted", requests[0].Tools)
 		}
 	}

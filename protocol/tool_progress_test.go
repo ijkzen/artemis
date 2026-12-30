@@ -14,7 +14,7 @@ func TestToolProgressEventDataContract(t *testing.T) {
 	t.Parallel()
 
 	decoded, err := protocol.DecodeEventData(protocol.EventToolProgress, protocol.EventVersion1,
-		[]byte(`{"toolCallID":"call_1","tool":"shell","messageID":"msg_1","phase":"status","delta":"hi","metadata":{"shellID":"job_1"},"extra":true}`))
+		[]byte(`{"toolCallID":"call_1","tool":"bash","messageID":"msg_1","phase":"status","delta":"hi","metadata":{"shellID":"job_1"},"extra":true}`))
 	if err != nil {
 		t.Fatalf("DecodeEventData: %v", err)
 	}
@@ -22,19 +22,19 @@ func TestToolProgressEventDataContract(t *testing.T) {
 	if !ok {
 		t.Fatalf("decoded type = %T, want *protocol.ToolProgressData", decoded)
 	}
-	if data.ToolCallID != "call_1" || data.Tool != "shell" || data.MessageID != "msg_1" ||
+	if data.ToolCallID != "call_1" || data.Tool != "bash" || data.MessageID != "msg_1" ||
 		data.Phase != "status" || data.Delta != "hi" || string(data.Metadata) != `{"shellID":"job_1"}` {
 		t.Errorf("decoded payload = %+v", data)
 	}
 
 	// Metadata-only status progress marshals without delta; phase/delta omitempty.
 	raw, err := json.Marshal(protocol.ToolProgressData{
-		ToolCallID: "call_2", Tool: "subagent", Phase: "status", Metadata: json.RawMessage(`{"sessionID":"ses_c"}`),
+		ToolCallID: "call_2", Tool: "task", Phase: "status", Metadata: json.RawMessage(`{"sessionID":"ses_c"}`),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(raw) != `{"toolCallID":"call_2","tool":"subagent","phase":"status","metadata":{"sessionID":"ses_c"}}` {
+	if string(raw) != `{"toolCallID":"call_2","tool":"task","phase":"status","metadata":{"sessionID":"ses_c"}}` {
 		t.Errorf("marshaled minimal progress = %s", raw)
 	}
 

@@ -212,7 +212,7 @@ func TestStepBoundaryRefreshesSelectionToolsRulesAndSubagents(t *testing.T) {
 		case 2:
 			return stepCtxReply{events: stepCtxToolEvents(
 				provider.ToolCall{ID: "call_skill_b", Name: "skill", Input: `{"name":"beta"}`},
-				provider.ToolCall{ID: "call_shell", Name: "shell", Input: `{"command":"echo hi"}`},
+				provider.ToolCall{ID: "call_shell", Name: "bash", Input: `{"command":"echo hi"}`},
 			)}
 		default:
 			return stepCtxReply{events: stepCtxTextEvents("done")}
@@ -292,7 +292,7 @@ func TestStepBoundaryRefreshesSelectionToolsRulesAndSubagents(t *testing.T) {
 			return &agent.TurnContext{
 				System: "STEP TWO SYSTEM", Model: "p2/model-b#high", AgentID: "agent-two",
 				ContextWindow: 120_000, OutputLimit: 4_000,
-				Skills: skillsB, DenyTools: []string{"shell"}, AgentRules: rulesB,
+				Skills: skillsB, DenyTools: []string{"bash"}, AgentRules: rulesB,
 			}, nil
 		},
 		Logger: discardAgentLogger(),
@@ -338,14 +338,14 @@ func TestStepBoundaryRefreshesSelectionToolsRulesAndSubagents(t *testing.T) {
 		}
 	}
 
-	if !hasToolDefinition(reqs[0], "shell") || !hasToolDefinition(reqs[0], "mcp_one") || hasToolDefinition(reqs[0], "mcp_two") {
+	if !hasToolDefinition(reqs[0], "bash") || !hasToolDefinition(reqs[0], "mcp_one") || hasToolDefinition(reqs[0], "mcp_two") {
 		t.Errorf("step 1 tools = %v, want shell and mcp_one present and mcp_two absent", toolNamesOf(reqs[0]))
 	}
-	if hasToolDefinition(reqs[1], "shell") || hasToolDefinition(reqs[1], "mcp_one") || !hasToolDefinition(reqs[1], "mcp_two") {
+	if hasToolDefinition(reqs[1], "bash") || hasToolDefinition(reqs[1], "mcp_one") || !hasToolDefinition(reqs[1], "mcp_two") {
 		t.Errorf("step 2 tools = %v, want shell and mcp_one omitted and mcp_two advertised", toolNamesOf(reqs[1]))
 	}
-	subDef0, ok0 := toolDefinitionNamed(reqs[0], "subagent")
-	subDef1, ok1 := toolDefinitionNamed(reqs[1], "subagent")
+	subDef0, ok0 := toolDefinitionNamed(reqs[0], "task")
+	subDef1, ok1 := toolDefinitionNamed(reqs[1], "task")
 	if !ok0 || !ok1 {
 		t.Fatalf("subagent definition missing: step1=%v step2=%v", ok0, ok1)
 	}
@@ -360,7 +360,7 @@ func TestStepBoundaryRefreshesSelectionToolsRulesAndSubagents(t *testing.T) {
 	if err != nil || len(activeSkills) != 2 {
 		t.Fatalf("active skills = %+v, %v; want alpha and beta activated under step skills", activeSkills, err)
 	}
-	if failure := toolFailure(t, store, session.ID, "shell"); failure.Error.Type != "unknown_tool" {
+	if failure := toolFailure(t, store, session.ID, "bash"); failure.Error.Type != "unknown_tool" {
 		t.Errorf("step 2 shell failure = %+v, want unknown_tool from refreshed profile", failure.Error)
 	}
 	gateReqs := gate.seen()

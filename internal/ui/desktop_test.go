@@ -565,7 +565,7 @@ func TestShellPendingChip(t *testing.T) {
 	h := newDesktopHarnessFull(t, wireSessionSync(), fmt.Sprintf(
 		`{"requests":[{"id":"per_0192f3a0-7b1c-7d2e-8f3a-123456789abc","sessionID":"`+wireSession+`",`+
 			`"workspaceID":"`+wireWorkspace+`","toolCallID":"call_0192f3a0-7b1c-7d2e-8f3a-123456789abc",`+
-			`"tool":"shell","action":"shell","resources":[],"required":false,"reason":"rule","createdAt":5}]}`), "")
+			`"tool":"bash","action":"bash","resources":[],"required":false,"reason":"rule","createdAt":5}]}`), "")
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		h.tt.Frame()
@@ -605,7 +605,7 @@ func TestShellPendingChip(t *testing.T) {
 	h = newDesktopHarnessFull(t, wireSessionSync(), fmt.Sprintf(
 		`{"requests":[{"id":"per_0192f3a0-7b1c-7d2e-8f3a-123456789abc","sessionID":"`+wireSession+`",`+
 			`"workspaceID":"`+wireWorkspace+`","toolCallID":"call_0192f3a0-7b1c-7d2e-8f3a-123456789abc",`+
-			`"tool":"shell","action":"shell","resources":[],"required":false,"reason":"rule","createdAt":5}]}`), "")
+			`"tool":"bash","action":"bash","resources":[],"required":false,"reason":"rule","createdAt":5}]}`), "")
 	h.fake.publish(wireEnvelope("question.asked", wireSession, fmt.Sprintf(
 		`{"question":{"id":"qst_0192f3a0-7b1c-7d2e-8f3a-123456789abc","sessionID":"`+wireSession+`",`+
 			`"workspaceID":"`+wireWorkspace+`","callID":"call_0192f3a0-7b1c-7d2e-8f3a-123456789abc",`+
@@ -643,7 +643,7 @@ func TestSidebarPendingBadge(t *testing.T) {
 	h := newDesktopHarnessFull(t, wireSessionSync(), fmt.Sprintf(
 		`{"requests":[{"id":"per_0192f3a0-7b1c-7d2e-8f3a-123456789abc","sessionID":"`+wireSession+`",`+
 			`"workspaceID":"`+wireWorkspace+`","toolCallID":"call_0192f3a0-7b1c-7d2e-8f3a-123456789abc",`+
-			`"tool":"shell","action":"shell","resources":[],"required":false,"reason":"rule","createdAt":5}]}`),
+			`"tool":"bash","action":"bash","resources":[],"required":false,"reason":"rule","createdAt":5}]}`),
 		fmt.Sprintf(`{"items":[`+
 			`{"id":"%s","workspaceID":"%s","directory":"/repo","title":"Pending root","status":"idle","depth":0,"created":5,"updated":9},`+
 			`{"id":"ses_0192f3a1-7b1c-7d2e-8f3a-123456789007","workspaceID":"%s","directory":"/repo","title":"Pending side","status":"idle","depth":0,"created":6,"updated":8}]}`,
@@ -667,7 +667,7 @@ func TestSidebarPendingBadge(t *testing.T) {
 	h.fake.publish(wireEnvelope("permission.asked", "ses_0192f3a1-7b1c-7d2e-8f3a-123456789007",
 		`{"request":{"id":"per_0192f3a0-7b1c-7d2e-8f3a-123456789abd","sessionID":"ses_0192f3a1-7b1c-7d2e-8f3a-123456789007",`+
 			`"workspaceID":"`+wireWorkspace+`","toolCallID":"call_0192f3a0-7b1c-7d2e-8f3a-123456789abd",`+
-			`"tool":"shell","action":"shell","resources":[],"required":false,"reason":"rule","createdAt":11}}`))
+			`"tool":"bash","action":"bash","resources":[],"required":false,"reason":"rule","createdAt":11}}`))
 	deadline = time.Now().Add(5 * time.Second)
 	for {
 		h.tt.Frame()

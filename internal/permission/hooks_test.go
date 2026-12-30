@@ -120,7 +120,7 @@ func TestPermissionEvaluateCanAllowAnAsk(t *testing.T) {
 	}}}, registry)
 
 	request := permission.Request{
-		SessionID: "ses_1", WorkspaceID: "ws_1", ToolCallID: "call_1", Tool: "shell",
+		SessionID: "ses_1", WorkspaceID: "ws_1", ToolCallID: "call_1", Tool: "bash",
 		Checks: []permission.Check{
 			{Action: permission.ActionShell, Resource: "git status"},
 			{Action: permission.ActionShell, Resource: "go test ./..."},

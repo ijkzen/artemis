@@ -174,9 +174,9 @@ func TestGroupTranscriptWorkBreaksOnPendingApproval(t *testing.T) {
 			{ID: "u1", Role: "user", Text: "run", Status: "complete", Created: 1700000000000},
 			{ID: "a1", Role: "assistant", Status: "complete", Created: 1700000001000,
 				ToolCalls: []protocol.ToolCall{
-					{ToolCallID: "c1", Tool: "shell", Status: "success"},
-					{ToolCallID: "c2", Tool: "shell", Status: "running"},
-					{ToolCallID: "c3", Tool: "shell", Status: "success"},
+					{ToolCallID: "c1", Tool: "bash", Status: "success"},
+					{ToolCallID: "c2", Tool: "bash", Status: "running"},
+					{ToolCallID: "c3", Tool: "bash", Status: "success"},
 				}},
 		},
 		Permissions: []protocol.PermissionRequest{{ToolCallID: "c2"}},

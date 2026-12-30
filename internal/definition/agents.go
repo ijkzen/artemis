@@ -341,16 +341,13 @@ func parseEffect(text string) (permission.Effect, bool) {
 	}
 }
 
-// normalizeAction maps the OpenCode-era action names onto the Artemis set.
+// normalizeAction maps permission group aliases onto built-in action names.
+// bash and task are canonical names; legacy shell/subagent names are not aliased.
 func normalizeAction(action string) (string, bool) {
 	action = strings.ToLower(strings.TrimSpace(action))
 	switch action {
 	case "write", "patch":
 		return permission.ActionEdit, true
-	case "bash":
-		return permission.ActionShell, true
-	case "task":
-		return permission.ActionSubagent, true
 	case "":
 		return "", false
 	case permission.ActionAll, permission.ActionRead, permission.ActionEdit,

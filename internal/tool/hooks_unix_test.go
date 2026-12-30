@@ -41,7 +41,7 @@ func TestShellCreateBeforeRewritesInvocation(t *testing.T) {
 	})
 	runtime := tool.NewRuntime(tool.Options{Gate: gate, Hooks: registry})
 	result, failure := runtime.Execute(t.Context(), env, tool.Call{
-		ID: "call_shell", Name: "shell",
+		ID: "call_shell", Name: "bash",
 		Input: json.RawMessage(`{"command":"printf orig"}`),
 	})
 	if failure != nil {
@@ -74,7 +74,7 @@ func TestShellCreateBeforeExternalCwdIsAuthorized(t *testing.T) {
 	})
 	runtime := tool.NewRuntime(tool.Options{Gate: gate, Hooks: registry})
 	result, failure := runtime.Execute(t.Context(), env, tool.Call{
-		ID: "call_shell", Name: "shell",
+		ID: "call_shell", Name: "bash",
 		Input: json.RawMessage(`{"command":"pwd"}`),
 	})
 	if failure != nil {
@@ -131,7 +131,7 @@ func TestShellCreateBeforeAppliesToBackgroundJob(t *testing.T) {
 	})
 	runtime := tool.NewRuntime(tool.Options{Gate: gate, Hooks: registry})
 	result, failure := runtime.Execute(t.Context(), env, tool.Call{
-		ID: "call_shell", Name: "shell",
+		ID: "call_shell", Name: "bash",
 		Input: json.RawMessage(`{"command":"printf orig","background":true}`),
 	})
 	if failure != nil {

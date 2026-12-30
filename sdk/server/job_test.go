@@ -95,7 +95,7 @@ func TestBackgroundShellCompletesIntoTheInbox(t *testing.T) {
 	model := fake.New(
 		fake.Step{ToolCalls: []provider.ToolCall{{
 			ID:    "provider_call_1",
-			Name:  "shell",
+			Name:  "bash",
 			Input: `{"command":"printf 'job says hi\\n'","background":true}`,
 		}}},
 		fake.Step{Deltas: []string{"Started."}},
@@ -182,7 +182,7 @@ func TestCancelBackgroundShellJob(t *testing.T) {
 	model := fake.New(
 		fake.Step{ToolCalls: []provider.ToolCall{{
 			ID:    "provider_call_1",
-			Name:  "shell",
+			Name:  "bash",
 			Input: `{"command":"sleep 30","background":true}`,
 		}}},
 		fake.Step{Deltas: []string{"Started."}},
@@ -251,7 +251,7 @@ func TestInterruptCancelsBackgroundJob(t *testing.T) {
 	model := fake.New(
 		fake.Step{ToolCalls: []provider.ToolCall{{
 			ID:    "provider_call_1",
-			Name:  "shell",
+			Name:  "bash",
 			Input: `{"command":"sleep 30","background":true}`,
 		}}},
 		fake.Step{Deltas: []string{"Started."}},
@@ -288,7 +288,7 @@ func TestJobListIsMemoryOnlyWhileShellNoticeRecoversOnce(t *testing.T) {
 	model := fake.New(
 		fake.Step{ToolCalls: []provider.ToolCall{{
 			ID:    "provider_call_1",
-			Name:  "shell",
+			Name:  "bash",
 			Input: `{"command":"sleep 30","background":true}`,
 		}}},
 		fake.Step{Deltas: []string{"Started."}},
@@ -372,7 +372,7 @@ func TestBackgroundShellTimeoutSettlesCompletedAndNotifiesOnce(t *testing.T) {
 	model := fake.New(
 		fake.Step{ToolCalls: []provider.ToolCall{{
 			ID:    "provider_call_timeout",
-			Name:  "shell",
+			Name:  "bash",
 			Input: `{"command":"printf 'bg-partial\\n'; sleep 30","background":true,"timeout":150}`,
 		}}},
 		fake.Step{Deltas: []string{"Started."}},

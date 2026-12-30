@@ -364,9 +364,9 @@ func serverAuthoredToolCalls(events []Event) (map[string]struct{}, error) {
 		}
 		called := data.(*protocol.ToolCalledData)
 		switch called.Tool {
-		case "subagent":
+		case "task":
 			calls[called.ToolCallID] = struct{}{}
-		case "shell":
+		case "bash":
 			if shellCallIsBackground(called.Input) {
 				calls[called.ToolCallID] = struct{}{}
 			}

@@ -40,7 +40,7 @@ const (
 type Shell struct{}
 
 // Name implements Tool.
-func (*Shell) Name() string { return "shell" }
+func (*Shell) Name() string { return "bash" }
 
 // Description implements Tool.
 func (*Shell) Description() string {
@@ -88,19 +88,19 @@ type shellPayload struct {
 func parseShellInput(input json.RawMessage, maxTimeoutMs int64) (shellInput, *Error) {
 	var in shellInput
 	if len(input) == 0 {
-		return in, invalidInput("shell", "input must be a JSON object")
+		return in, invalidInput("bash", "input must be a JSON object")
 	}
 	var payload shellPayload
 	decoder := json.NewDecoder(bytes.NewReader(input))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&payload); err != nil {
-		return in, invalidInput("shell", "%v", err)
+		return in, invalidInput("bash", "%v", err)
 	}
 	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		return in, invalidInput("shell", "unexpected trailing data")
+		return in, invalidInput("bash", "unexpected trailing data")
 	}
 	if payload.Command == nil || *payload.Command == "" {
-		return in, invalidInput("shell", "command is required")
+		return in, invalidInput("bash", "command is required")
 	}
 	in.Command = *payload.Command
 	in.Timeout = payload.Timeout
@@ -115,15 +115,15 @@ func parseShellInput(input json.RawMessage, maxTimeoutMs int64) (shellInput, *Er
 			Message: "The shell command is larger than 64 KiB.",
 		}
 	case strings.ContainsRune(in.Command, 0):
-		return in, invalidInput("shell", "command contains a NUL byte")
+		return in, invalidInput("bash", "command contains a NUL byte")
 	case len(in.Workdir) > maxPathLen:
-		return in, invalidInput("shell", "workdir is longer than %d bytes", maxPathLen)
+		return in, invalidInput("bash", "workdir is longer than %d bytes", maxPathLen)
 	case strings.ContainsRune(in.Workdir, 0):
-		return in, invalidInput("shell", "workdir contains a NUL byte")
+		return in, invalidInput("bash", "workdir contains a NUL byte")
 	}
 	if in.Timeout != nil {
 		if *in.Timeout < 0 {
-			return in, invalidInput("shell", "timeout must not be negative")
+			return in, invalidInput("bash", "timeout must not be negative")
 		}
 		if *in.Timeout > maxTimeoutMs {
 			return in, &Error{

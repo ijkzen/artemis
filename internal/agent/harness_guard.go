@@ -126,7 +126,7 @@ func (g *turnHarnessGuard) observeStep(execution *activeExecution, outcomes []to
 			execution.editedUnverified = true
 			mutatedFile = true
 		}
-		if out.name == "shell" && out.ran {
+		if out.name == "bash" && out.ran {
 			execution.editedUnverified = false
 			if !isPureReadShellCommand(out.input) {
 				actedShell = true
@@ -243,7 +243,7 @@ func canProfileVerifyShell(execution *activeExecution) bool {
 	if agentID == "plan" || agentID == "explore" {
 		return false
 	}
-	return execution.profile.allows("shell") && canProfileMutateFiles(execution)
+	return execution.profile.allows("bash") && canProfileMutateFiles(execution)
 }
 
 // canonicalToolInput returns a deterministic JSON string with object keys

@@ -185,14 +185,12 @@ func normalizeKey(key string) (string, bool) {
 }
 
 // normalizeAction maps an OpenCode permission action to the Artemis action.
+// bash and task are canonical Artemis action names; legacy shell/subagent
+// action names are not aliased onto them.
 func normalizeAction(action string) string {
 	switch action {
-	case "bash":
-		return "shell"
 	case "write", "patch":
 		return "edit"
-	case "task":
-		return "subagent"
 	case "webfetch":
 		// OpenCode's web fetch has no v1 permission action; it is dropped by
 		// the permission normalizer.

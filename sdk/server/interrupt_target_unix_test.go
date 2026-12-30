@@ -22,7 +22,7 @@ func TestTargetedInterruptMismatchPreservesJobsAndMatchCancelsThem(t *testing.T)
 	model := fake.New(
 		fake.Step{ToolCalls: []provider.ToolCall{{
 			ID:    "provider_call_1",
-			Name:  "shell",
+			Name:  "bash",
 			Input: `{"command":"sleep 30","background":true}`,
 		}}},
 		fake.Step{Deltas: []string{"Started."}},

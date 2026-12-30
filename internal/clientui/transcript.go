@@ -769,7 +769,7 @@ func buildToolCard(call clientcore.ToolCall) *ToolCard {
 // toolFamily maps a tool name to its renderer.
 func toolFamily(name string) ToolFamily {
 	switch name {
-	case "shell":
+	case "bash":
 		return ToolShell
 	case "read":
 		return ToolRead
@@ -785,7 +785,7 @@ func toolFamily(name string) ToolFamily {
 		return ToolQuestion
 	case "skill":
 		return ToolSkill
-	case "subagent":
+	case "task":
 		return ToolSubagent
 	}
 	return ToolOther

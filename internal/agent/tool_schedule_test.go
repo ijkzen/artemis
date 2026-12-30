@@ -427,7 +427,7 @@ func TestToolSchedulingBuiltInEditShellBarrier(t *testing.T) {
 					Input: `{"path":"e.txt","oldString":"OLD-MARK","newString":"NEW-MARK"}`,
 				}
 				shCall := provider.ToolCall{
-					ID: "prov-shell", Name: "shell",
+					ID: "prov-shell", Name: "bash",
 					Input: `{"command":"cat e.txt"}`,
 				}
 				batch := []provider.ToolCall{editCall, shCall}

@@ -124,8 +124,8 @@ func contractSystemPrompt(store *state.Store, profiles map[string]definition.Age
 			permission.ActionEdit:     {"write", "edit", "patch"},
 			permission.ActionGlob:     {"glob"},
 			permission.ActionGrep:     {"grep"},
-			permission.ActionShell:    {"shell"},
-			permission.ActionSubagent: {"subagent"},
+			permission.ActionShell:    {"bash"},
+			permission.ActionSubagent: {"task"},
 			permission.ActionQuestion: {"question"},
 			permission.ActionTodo:     {"todo"},
 			permission.ActionSkill:    {"skill"},
@@ -192,7 +192,7 @@ func TestSubagentRunsSelectedGeneralAndExploreProfiles(t *testing.T) {
 						Input: `{"path":"explore-must-not-write.txt","content":"nope"}`,
 					},
 					provider.ToolCall{
-						ID: "shell_1", Name: "shell",
+						ID: "shell_1", Name: "bash",
 						Input: `{"command":"touch explore-shell-must-not-exist"}`,
 					},
 				), nil
@@ -205,9 +205,9 @@ func TestSubagentRunsSelectedGeneralAndExploreProfiles(t *testing.T) {
 				return contractTextEvents("parent answer"), nil
 			}
 			return contractToolEvents(
-				provider.ToolCall{ID: "sub_general", Name: "subagent",
+				provider.ToolCall{ID: "sub_general", Name: "task",
 					Input: `{"agent":"general","description":"general work","prompt":"general-only task"}`},
-				provider.ToolCall{ID: "sub_explore", Name: "subagent",
+				provider.ToolCall{ID: "sub_explore", Name: "task",
 					Input: `{"agent":"explore","description":"explore work","prompt":"explore-only task"}`},
 			), nil
 		}
@@ -260,12 +260,12 @@ func TestSubagentRunsSelectedGeneralAndExploreProfiles(t *testing.T) {
 			}
 		case strings.Contains(req.System, profiles["general"].Prompt):
 			generalChecked = true
-			for _, name := range []string{"shell", "write", "read"} {
+			for _, name := range []string{"bash", "write", "read"} {
 				if _, ok := tools[name]; !ok {
 					t.Errorf("general did not advertise %q: %v", name, tools)
 				}
 			}
-			if _, ok := tools["subagent"]; ok {
+			if _, ok := tools["task"]; ok {
 				t.Errorf("general advertised nested subagent: %v", tools)
 			}
 		}
@@ -274,7 +274,7 @@ func TestSubagentRunsSelectedGeneralAndExploreProfiles(t *testing.T) {
 		t.Errorf("exploreChecked=%v generalChecked=%v, want both child profiles to have made a model request", exploreChecked, generalChecked)
 	}
 	parentTools := contractToolNames(model.requests()[0])
-	description := parentTools["subagent"]
+	description := parentTools["task"]
 	if !strings.Contains(description, "Available subagents:") ||
 		!strings.Contains(description, "- explore:") || !strings.Contains(description, "- general:") {
 		t.Errorf("parent subagent description = %q, want available general and explore", description)
@@ -323,7 +323,7 @@ func TestSubagentRejectsPrimaryUnknownHiddenAndDeniedAgents(t *testing.T) {
 	}
 	for i, tc := range cases {
 		_, failure := tools.Execute(ctx, env, tool.Call{
-			ID: fmt.Sprintf("call_%d", i), Name: "subagent",
+			ID: fmt.Sprintf("call_%d", i), Name: "task",
 			Input: jsonRaw(map[string]any{"agent": tc.agent, "description": "task", "prompt": "do work"}),
 		})
 		if failure == nil || failure.Type != tc.code {
@@ -335,7 +335,7 @@ func TestSubagentRejectsPrimaryUnknownHiddenAndDeniedAgents(t *testing.T) {
 	}
 
 	result, failure := tools.Execute(ctx, env, tool.Call{
-		ID: "call_allowed", Name: "subagent",
+		ID: "call_allowed", Name: "task",
 		Input: jsonRaw(map[string]any{"agent": "general", "description": "allowed", "prompt": "run"}),
 	})
 	if failure != nil {
@@ -619,7 +619,7 @@ func TestSubagentToolDescriptionFiltersByPermissionAndMatchesHook(t *testing.T) 
 	registry := hook.NewRegistry()
 	hookDescriptions := make(chan string, 4)
 	registry.OnSessionContext(func(event *hook.SessionContext) {
-		if entry, ok := event.Tools["subagent"]; ok {
+		if entry, ok := event.Tools["task"]; ok {
 			hookDescriptions <- entry.Description
 		}
 	})
@@ -643,7 +643,7 @@ func TestSubagentToolDescriptionFiltersByPermissionAndMatchesHook(t *testing.T) 
 	if len(requests) != 1 {
 		t.Fatalf("requests = %d, want 1", len(requests))
 	}
-	got := contractToolNames(requests[0])["subagent"]
+	got := contractToolNames(requests[0])["task"]
 	if got == "" {
 		t.Fatal("subagent tool was not advertised")
 	}

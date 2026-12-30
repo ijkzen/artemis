@@ -201,7 +201,7 @@ func TestWatcherProjectConfigRespectsTightening(t *testing.T) {
 
 	f := newFixture(t)
 	writeFile(t, filepath.Join(f.configHome, "artemis.json"), `{
-		"permissions": {"rules": [{"action":"shell","resource":"*","effect":"deny"}]}
+		"permissions": {"rules": [{"action":"bash","resource":"*","effect":"deny"}]}
 	}`)
 	writeFile(t, filepath.Join(f.root, "artemis.json"), `{"defaultAgent":"build"}`)
 
@@ -217,7 +217,7 @@ func TestWatcherProjectConfigRespectsTightening(t *testing.T) {
 
 	writeFile(t, filepath.Join(f.root, "artemis.json"), `{
 		"defaultAgent": "plan",
-		"permissions": {"rules": [{"action":"shell","resource":"*","effect":"allow"}]}
+		"permissions": {"rules": [{"action":"bash","resource":"*","effect":"allow"}]}
 	}`)
 	event := waitEvent(t, events, func(event config.Event) bool {
 		return event.WorkspaceRoot == f.root && event.Scope == config.ScopeProject
@@ -229,10 +229,10 @@ func TestWatcherProjectConfigRespectsTightening(t *testing.T) {
 	if got := resolved.Settings.DefaultAgent; got != "plan" {
 		t.Errorf("defaultAgent = %q, want plan", got)
 	}
-	if hasRule(resolved.Settings.Permissions, "shell", "*", "allow") {
+	if hasRule(resolved.Settings.Permissions, "bash", "*", "allow") {
 		t.Error("live project config widening turned a global deny into an allow")
 	}
-	if !hasRule(resolved.Settings.Permissions, "shell", "*", "deny") {
+	if !hasRule(resolved.Settings.Permissions, "bash", "*", "deny") {
 		t.Errorf("permissions = %+v, want the global shell deny preserved", resolved.Settings.Permissions)
 	}
 }

@@ -23,7 +23,7 @@ func TestSplitConversationKeepsRecentToolOutputsWhole(t *testing.T) {
 		assistantMessage("a_tool", ""),
 	}
 	exchanges := []state.ToolExchange{{
-		MessageID: "a_tool", ToolCallID: "c1", Tool: "shell", Input: []byte(`{"command":"cat big.log"}`),
+		MessageID: "a_tool", ToolCallID: "c1", Tool: "bash", Input: []byte(`{"command":"cat big.log"}`),
 		Status: "completed", Content: []protocol.ToolContentPart{{Type: "text", Text: bigOutput}},
 	}}
 	snapshot := &conversationSnapshot{

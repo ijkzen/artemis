@@ -38,7 +38,7 @@ func TestAgentInGroupMatchesOpenCodeSelectors(t *testing.T) {
 func TestToolsBadgeSummaryUsesEffectiveTools(t *testing.T) {
 	t.Parallel()
 
-	full := []string{"read", "edit", "shell"}
+	full := []string{"read", "edit", "bash"}
 	cases := []struct {
 		name       string
 		summarySet bool
@@ -49,7 +49,7 @@ func TestToolsBadgeSummaryUsesEffectiveTools(t *testing.T) {
 		wantCount  int
 	}{
 		{name: "all inventory advertised", summarySet: true, allTools: true, effective: full, wantKind: clientui.ToolsBadgeAll, wantCount: 3},
-		{name: "deny-only removal is not all", summarySet: true, allTools: false, effective: []string{"read", "shell"}, configured: nil, wantKind: clientui.ToolsBadgeCount, wantCount: 2},
+		{name: "deny-only removal is not all", summarySet: true, allTools: false, effective: []string{"read", "bash"}, configured: nil, wantKind: clientui.ToolsBadgeCount, wantCount: 2},
 		{name: "explore narrow allowlist", summarySet: true, allTools: false, effective: []string{"glob", "grep", "read"}, wantKind: clientui.ToolsBadgeCount, wantCount: 3},
 		{name: "no tools advertised", summarySet: true, allTools: false, effective: []string{}, configured: []string{}, wantKind: clientui.ToolsBadgeNone},
 		{name: "allTools flag with empty list is not all", summarySet: true, allTools: true, effective: nil, wantKind: clientui.ToolsBadgeNone},

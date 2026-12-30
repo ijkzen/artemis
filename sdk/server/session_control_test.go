@@ -61,7 +61,7 @@ func TestSDKBackgroundSessionConvertsForegroundShellAndNotifiesOnce(t *testing.T
 	step2Entered := make(chan struct{})
 	model := fake.New(
 		fake.Step{ToolCalls: []provider.ToolCall{{
-			ID: "call_bg_fg", Name: "shell",
+			ID: "call_bg_fg", Name: "bash",
 			Input: mustJSON(t, map[string]any{"command": command, "timeout": 120000}),
 		}}},
 		fake.Step{Deltas: []string{"model continued while shell runs"}, Hold: func(context.Context) {
@@ -176,7 +176,7 @@ func TestSDKBackgroundSessionPreservesAlreadyBackgroundAndInterruptRules(t *test
 		release := filepath.Join(dir, "bg-release")
 		model := fake.New(
 			fake.Step{ToolCalls: []provider.ToolCall{{
-				ID: "call_bg_already", Name: "shell",
+				ID: "call_bg_already", Name: "bash",
 				Input: mustJSON(t, map[string]any{
 					"command":    "echo ALREADY_BG; while [ ! -f " + shellQuote(release) + " ]; do sleep 0.02; done; echo BG_DONE",
 					"background": true,
@@ -228,7 +228,7 @@ func TestSDKBackgroundSessionPreservesAlreadyBackgroundAndInterruptRules(t *test
 		dir := t.TempDir()
 		ready := filepath.Join(dir, "interrupt-ready")
 		model := fake.New(fake.Step{ToolCalls: []provider.ToolCall{{
-			ID: "call_interrupt_bg", Name: "shell",
+			ID: "call_interrupt_bg", Name: "bash",
 			Input: mustJSON(t, map[string]any{"command": "touch " + shellQuote(ready) + "; sleep 60", "timeout": 120000}),
 		}}})
 		_, client := runtimeServerWith(t, agent.Options{Provider: model}, shellAllowed())
@@ -275,7 +275,7 @@ func TestSDKMoveSessionDirectoryAtStepBoundaryAndLegacyWorktree(t *testing.T) {
 	release := filepath.Join(t.TempDir(), "move-release")
 	model := fake.New(
 		fake.Step{ToolCalls: []provider.ToolCall{{
-			ID: "call_move_gate", Name: "shell",
+			ID: "call_move_gate", Name: "bash",
 			Input: mustJSON(t, map[string]any{
 				"command": "touch " + shellQuote(ready) + "; while [ ! -f " + shellQuote(release) + " ]; do sleep 0.02; done; echo gate-done",
 				"timeout": 120000,
@@ -283,7 +283,7 @@ func TestSDKMoveSessionDirectoryAtStepBoundaryAndLegacyWorktree(t *testing.T) {
 		}}},
 		fake.Step{ToolCalls: []provider.ToolCall{
 			{ID: "call_move_read", Name: "read", Input: `{"path":"marker.txt"}`},
-			{ID: "call_move_pwd", Name: "shell", Input: `{"command":"pwd"}`},
+			{ID: "call_move_pwd", Name: "bash", Input: `{"command":"pwd"}`},
 		}},
 		fake.Step{Deltas: []string{"finished in new directory"}},
 	)

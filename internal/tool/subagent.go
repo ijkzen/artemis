@@ -96,7 +96,7 @@ type SubagentAgentResolver interface {
 type Subagent struct{}
 
 // Name implements Tool.
-func (*Subagent) Name() string { return "subagent" }
+func (*Subagent) Name() string { return "task" }
 
 // Description implements Tool.
 func (*Subagent) Description() string {
@@ -156,7 +156,7 @@ type subagentPayload struct {
 // limits before any side effect.
 func parseSubagentInput(input json.RawMessage) (subagentPayload, *Error) {
 	if len(input) == 0 {
-		return subagentPayload{}, invalidInput("subagent", "input must be a JSON object")
+		return subagentPayload{}, invalidInput("task", "input must be a JSON object")
 	}
 	if len(input) > maxSubagentPromptBytes+(4<<10) {
 		return subagentPayload{}, &Error{Type: "content_too_large", Message: "The subagent payload is larger than 68 KiB."}
@@ -165,28 +165,28 @@ func parseSubagentInput(input json.RawMessage) (subagentPayload, *Error) {
 	decoder := json.NewDecoder(bytes.NewReader(input))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&payload); err != nil {
-		return subagentPayload{}, invalidInput("subagent", "%v", err)
+		return subagentPayload{}, invalidInput("task", "%v", err)
 	}
 	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		return subagentPayload{}, invalidInput("subagent", "unexpected trailing data")
+		return subagentPayload{}, invalidInput("task", "unexpected trailing data")
 	}
 	switch {
 	case strings.TrimSpace(payload.Agent) == "":
-		return subagentPayload{}, invalidInput("subagent", "agent is required")
+		return subagentPayload{}, invalidInput("task", "agent is required")
 	case len(payload.Agent) > 128:
-		return subagentPayload{}, invalidInput("subagent", "agent is longer than 128 bytes")
+		return subagentPayload{}, invalidInput("task", "agent is longer than 128 bytes")
 	case strings.TrimSpace(payload.Description) == "":
-		return subagentPayload{}, invalidInput("subagent", "description is required")
+		return subagentPayload{}, invalidInput("task", "description is required")
 	case utf8.RuneCountInString(payload.Description) > maxSubagentDescriptionRunes:
-		return subagentPayload{}, invalidInput("subagent", "description is longer than %d characters", maxSubagentDescriptionRunes)
+		return subagentPayload{}, invalidInput("task", "description is longer than %d characters", maxSubagentDescriptionRunes)
 	case strings.TrimSpace(payload.Prompt) == "":
-		return subagentPayload{}, invalidInput("subagent", "prompt is required")
+		return subagentPayload{}, invalidInput("task", "prompt is required")
 	case len(payload.Prompt) > maxSubagentPromptBytes:
-		return subagentPayload{}, invalidInput("subagent", "prompt is larger than %d bytes", maxSubagentPromptBytes)
+		return subagentPayload{}, invalidInput("task", "prompt is larger than %d bytes", maxSubagentPromptBytes)
 	case len(payload.SessionID) > 128:
-		return subagentPayload{}, invalidInput("subagent", "sessionID is longer than 128 bytes")
+		return subagentPayload{}, invalidInput("task", "sessionID is longer than 128 bytes")
 	case len(payload.Model) > 512:
-		return subagentPayload{}, invalidInput("subagent", "model is longer than 512 bytes")
+		return subagentPayload{}, invalidInput("task", "model is longer than 512 bytes")
 	}
 	return payload, nil
 }

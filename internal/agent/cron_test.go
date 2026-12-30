@@ -208,7 +208,7 @@ func TestAutomationTurnSubagentInheritsMutationRestriction(t *testing.T) {
 	}
 	runID := protocol.AutomationRunID(task.ID, 1_730_000_000_000)
 	model := fake.New(
-		fake.Step{ToolCalls: []provider.ToolCall{{ID: "call_subagent", Name: "subagent",
+		fake.Step{ToolCalls: []provider.ToolCall{{ID: "call_subagent", Name: "task",
 			Input: `{"agent":"general","description":"check","prompt":"Do the check"}`}}},
 		fake.Step{ToolCalls: []provider.ToolCall{{ID: "call_child_create", Name: tool.CronCreateName,
 			Input: `{"cron":"0 9 * * *","prompt":"Recursive","title":"Recursive"}`}}},

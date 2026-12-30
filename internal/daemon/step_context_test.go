@@ -192,7 +192,7 @@ BETA AGENT PROMPT MARKER
 	}
 
 	if reqs[0].Model != "fakeprov/model-a#low" || !strings.Contains(reqs[0].System, "ROOT RULES REV ONE") ||
-		!hasTool(reqs[0], "shell") || !hasTool(reqs[0], "read") {
+		!hasTool(reqs[0], "bash") || !hasTool(reqs[0], "read") {
 		t.Errorf("step 1 = model %q tools %d, want rev1 model, rev1 instructions, default profile tools",
 			reqs[0].Model, len(reqs[0].Tools))
 	}
@@ -202,14 +202,14 @@ BETA AGENT PROMPT MARKER
 		!strings.Contains(reqs[1].System, "BETA AGENT PROMPT MARKER") ||
 		!strings.Contains(reqs[1].System, "ROOT RULES REV TWO") ||
 		strings.Contains(reqs[1].System, "ROOT RULES REV ONE") ||
-		hasTool(reqs[1], "shell") || !hasTool(reqs[1], "read") {
+		hasTool(reqs[1], "bash") || !hasTool(reqs[1], "read") {
 		t.Errorf("step 2 did not pick up session agent beta, variant, instruction edit, and profile tools: model=%q effort=%q tools=%v system=%q",
 			reqs[1].Model, reqs[1].Options.ReasoningEffort, reqs[1].Tools, reqs[1].System)
 	}
 	if reqs[2].Model != "fakeprov/model-a-v2#medium" ||
 		!strings.Contains(reqs[2].System, "ROOT RULES REV TWO") ||
 		strings.Contains(reqs[2].System, "BETA AGENT PROMPT MARKER") ||
-		!hasTool(reqs[2], "shell") {
+		!hasTool(reqs[2], "bash") {
 		t.Errorf("step 3 did not pick up reloaded config default model and restored default profile: model=%q", reqs[2].Model)
 	}
 }

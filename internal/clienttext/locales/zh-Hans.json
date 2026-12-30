@@ -527,7 +527,7 @@
   "settings.agents.groupPrimaryHint": "在会话中直接与你对话、执行任务的代理；新会话默认使用 Build，可通过 /plan 和 /build 命令切换。",
   "settings.agents.groupProject": "项目",
   "settings.agents.groupSubagent": "子代理",
-  "settings.agents.groupSubagentHint": "由主代理通过 subagent 工具派生执行任务的代理；内置子代理为 General 和 Explore。",
+  "settings.agents.groupSubagentHint": "由主代理通过 task 工具派生执行任务的代理；内置子代理为 General 和 Explore。",
   "settings.agents.groupUser": "用户",
   "settings.agents.itemsCount": "{count, plural, other {# 项}}",
   "settings.agents.modeAll": "全部会话",

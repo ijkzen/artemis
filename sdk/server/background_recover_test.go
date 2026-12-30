@@ -140,7 +140,7 @@ func TestDaemonRestartRecoversBackgroundNoticesOnce(t *testing.T) {
 		state.EventInput{Type: protocol.EventStepStarted, Version: protocol.EventVersion1, Data: mustJSONRecover(t, &protocol.StepStartedData{Step: 1, MessageID: toolMsgID})},
 		state.EventInput{Type: protocol.EventMessageStarted, Version: protocol.EventVersion1, Data: mustJSONRecover(t, &protocol.MessageStartedData{MessageID: toolMsgID, Step: 1})},
 		state.EventInput{Type: protocol.EventToolCalled, Version: protocol.EventVersion1, Data: mustJSONRecover(t, &protocol.ToolCalledData{
-			ToolCallID: "call_bg_canary", Tool: "shell", MessageID: toolMsgID,
+			ToolCallID: "call_bg_canary", Tool: "bash", MessageID: toolMsgID,
 			Input: []byte(`{"command":"touch ` + canary + `"}`),
 		})},
 	); err != nil {

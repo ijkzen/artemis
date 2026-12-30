@@ -220,7 +220,7 @@ func TestOnlyEnabledMCPServersAppearInGuidance(t *testing.T) {
 	f.write(t, filepath.Join(f.configHome, "artemis.json"), `{
 		"mcp": {
 			"docs": {"type": "http", "url": "https://example.com/mcp", "enabled": true},
-			"off": {"type": "http", "url": "https://example.com/off", "enabled": false}
+			"disabledmcp": {"type": "http", "url": "https://example.com/disabled", "enabled": false}
 		}
 	}`)
 	snapshot, err := f.manager().Resolve(context.Background(), contextsnapshot.ResolveRequest{SessionID: f.session.ID, WorkspaceID: f.workspace.ID})
@@ -230,7 +230,7 @@ func TestOnlyEnabledMCPServersAppearInGuidance(t *testing.T) {
 	if !strings.Contains(snapshot.Prefix.Text, "docs") {
 		t.Errorf("prefix = %q, want the enabled MCP server", snapshot.Prefix.Text)
 	}
-	if strings.Contains(snapshot.Prefix.Text, "off") {
+	if strings.Contains(snapshot.Prefix.Text, "disabledmcp") {
 		t.Errorf("prefix = %q, want the disabled MCP server omitted", snapshot.Prefix.Text)
 	}
 }
@@ -359,7 +359,7 @@ Review $ARGUMENTS
 	if got, want := pinned.Model, "local/command"; got != want {
 		t.Errorf("model = %q, want the command's %q", got, want)
 	}
-	for _, want := range []string{"REVIEW PROMPT", "- Agent: reviewer", "- Model: local/command"} {
+	for _, want := range []string{"REVIEW PROMPT", "The exact model ID is local/command", "Working directory:"} {
 		if !strings.Contains(pinned.Prefix.Text, want) {
 			t.Errorf("prefix = %q, want %q", pinned.Prefix.Text, want)
 		}

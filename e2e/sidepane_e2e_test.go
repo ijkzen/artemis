@@ -141,7 +141,7 @@ func TestSidepaneSubagentTabOpens(t *testing.T) {
 	f := startApp(t, startOptions{
 		stub: []stubTurn{
 			{Tools: []stubTool{{
-				Name: "subagent",
+				Name: "task",
 				Args: `{"agent":"general","description":"Research the readme","prompt":"Read the readme and summarize it."}`,
 			}}},
 			{Text: []string{"child reply"}},

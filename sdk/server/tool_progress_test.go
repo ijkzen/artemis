@@ -123,8 +123,8 @@ func TestToolProgressSSEIsTransientOrderedAndNeverReplayed(t *testing.T) {
 	model := fake.New(
 		fake.Step{
 			ToolCalls: []provider.ToolCall{
-				{ID: "prov-s1", Name: "shell", Input: `{"command":"printf first"}`},
-				{ID: "prov-s2", Name: "shell", Input: `{"command":"printf second"}`},
+				{ID: "prov-s1", Name: "bash", Input: `{"command":"printf first"}`},
+				{ID: "prov-s2", Name: "bash", Input: `{"command":"printf second"}`},
 			},
 			Finish: "tool_calls",
 		},
@@ -214,7 +214,7 @@ func TestToolProgressSSEIsTransientOrderedAndNeverReplayed(t *testing.T) {
 			t.Fatalf("DecodeEventData progress: %v", err)
 		}
 		p, ok := data.(*protocol.ToolProgressData)
-		if !ok || p.ToolCallID == "" || p.Tool != "shell" || p.MessageID == "" || p.Phase != "status" {
+		if !ok || p.ToolCallID == "" || p.Tool != "bash" || p.MessageID == "" || p.Phase != "status" {
 			t.Fatalf("unexpected ToolProgressData: %+v", data)
 		}
 		if len(p.Metadata) == 0 || !bytes.Contains(p.Metadata, []byte(`"shellID"`)) || !bytes.Contains(p.Metadata, []byte(`"status":"running"`)) {

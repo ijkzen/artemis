@@ -254,7 +254,7 @@ func TestTranscriptHistoryRowsRender(t *testing.T) {
 			DurationMS: 12,
 		}},
 		{ID: "m0:tool:call_b", Kind: clientui.TranscriptTool, Card: &clientui.ToolCard{
-			Family: clientui.ToolShell, Tool: "shell", Status: "failed",
+			Family: clientui.ToolShell, Tool: "bash", Status: "failed",
 			Command: "false", Error: "exited with code 1",
 		}},
 	}
@@ -334,7 +334,7 @@ func TestTranscriptGroupsConsecutiveWork(t *testing.T) {
 			Family: clientui.ToolRead, Tool: "read", Path: "b.go", Status: "success", Output: "Read file b.go, lines 1-1\n1: b",
 		}},
 		{ID: "m0:tool:c", Kind: clientui.TranscriptTool, Card: &clientui.ToolCard{
-			Family: clientui.ToolShell, Tool: "shell", Command: "go test", Status: "success", Output: "ok",
+			Family: clientui.ToolShell, Tool: "bash", Command: "go test", Status: "success", Output: "ok",
 		}},
 	}
 	tr.SetEntries([]clientui.TranscriptEntry{entry})
@@ -365,7 +365,7 @@ func TestTranscriptHistoryFoldsWhenTheTurnFinishes(t *testing.T) {
 	entry.Turn.Running = true
 	entry.Turn.Work = []clientui.TranscriptRow{
 		{ID: "m0:tool:a", Kind: clientui.TranscriptTool, Card: &clientui.ToolCard{
-			Family: clientui.ToolShell, Tool: "shell", Command: "sleep 1", Status: "success", Output: "done",
+			Family: clientui.ToolShell, Tool: "bash", Command: "sleep 1", Status: "success", Output: "done",
 		}},
 	}
 	tr.SetEntries([]clientui.TranscriptEntry{entry})
@@ -473,7 +473,7 @@ func TestTranscriptRunningVerbShimmers(t *testing.T) {
 	entry.Turn.Running = true
 	entry.Turn.Work = []clientui.TranscriptRow{
 		{ID: "m0:tool:a", Kind: clientui.TranscriptTool, Card: &clientui.ToolCard{
-			Family: clientui.ToolShell, Tool: "shell", Command: "go test ./...", Status: "running",
+			Family: clientui.ToolShell, Tool: "bash", Command: "go test ./...", Status: "running",
 		}},
 	}
 	tr.SetEntries([]clientui.TranscriptEntry{entry})
@@ -840,8 +840,8 @@ func TestTranscriptRunningGroupShowsActiveTool(t *testing.T) {
 		{ID: "read", Kind: clientui.TranscriptTool, Card: &clientui.ToolCard{
 			Family: clientui.ToolRead, Tool: "read", Path: "internal/clientkit/connection.go", Status: "success",
 		}},
-		{ID: "shell", Kind: clientui.TranscriptTool, Card: &clientui.ToolCard{
-			Family: clientui.ToolShell, Tool: "shell", Command: "go test ./internal/clientkit", Status: "running",
+		{ID: "bash", Kind: clientui.TranscriptTool, Card: &clientui.ToolCard{
+			Family: clientui.ToolShell, Tool: "bash", Command: "go test ./internal/clientkit", Status: "running",
 		}},
 	}
 	tr.SetEntries([]clientui.TranscriptEntry{entry})
@@ -915,8 +915,8 @@ func TestTranscriptWorkingRowStaysOnOneLine(t *testing.T) {
 			entry.Turn.Loading = true
 			entry.Turn.StartedAt = start.UnixMilli()
 			entry.Turn.Work = []clientui.TranscriptRow{
-				{ID: "shell", Kind: clientui.TranscriptTool, Card: &clientui.ToolCard{
-					Family: clientui.ToolShell, Tool: "shell", Command: "go test ./internal/clientkit/ -run TestReconnect", Status: "running",
+				{ID: "bash", Kind: clientui.TranscriptTool, Card: &clientui.ToolCard{
+					Family: clientui.ToolShell, Tool: "bash", Command: "go test ./internal/clientkit/ -run TestReconnect", Status: "running",
 				}},
 			}
 			tr.SetEntries([]clientui.TranscriptEntry{entry})
@@ -1048,7 +1048,7 @@ func TestTranscriptWorkingRowStaysWhenReasoningBecomesATool(t *testing.T) {
 	  "messages": [
 	    {"id":"u1","role":"user","text":"inspect","status":"complete","created":1000},
 	    {"id":"previous","role":"assistant","text":"","status":"complete","created":1200,
-	     "toolCalls":[{"toolCallID":"previous-call","tool":"shell","status":"success"}]},
+	     "toolCalls":[{"toolCallID":"previous-call","tool":"bash","status":"success"}]},
 	    {"id":"current","role":"assistant","text":"","status":"streaming","created":1500}
 	  ],
 	  "streaming": {"messageID":"current","text":"","reasoning":"checking the proxy"},
@@ -1058,10 +1058,10 @@ func TestTranscriptWorkingRowStaysWhenReasoningBecomesATool(t *testing.T) {
 	  "messages": [
 	    {"id":"u1","role":"user","text":"inspect","status":"complete","created":1000},
 	    {"id":"previous","role":"assistant","text":"","status":"complete","created":1200,
-	     "toolCalls":[{"toolCallID":"previous-call","tool":"shell","status":"success"}]},
+	     "toolCalls":[{"toolCallID":"previous-call","tool":"bash","status":"success"}]},
 	    {"id":"current","role":"assistant","text":"","status":"complete","created":1500,
 	     "reasoning":[{"text":"checking the proxy"}],
-	     "toolCalls":[{"toolCallID":"current-call","tool":"shell","status":"running"}]}
+	     "toolCalls":[{"toolCallID":"current-call","tool":"bash","status":"running"}]}
 	  ],
 	  "execution": {"id":"exec1","status":"running","started":946684800000}
 	}`)

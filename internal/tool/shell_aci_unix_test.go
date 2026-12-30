@@ -24,7 +24,7 @@ func runACIShell(t *testing.T, opts tool.Options, env *tool.Env, command string,
 		t.Fatal(err)
 	}
 	return rt.Execute(context.Background(), env, tool.Call{
-		ID: "call_aci_" + strings.ReplaceAll(t.Name(), "/", "_"), Name: "shell", Input: raw,
+		ID: "call_aci_" + strings.ReplaceAll(t.Name(), "/", "_"), Name: "bash", Input: raw,
 	})
 }
 

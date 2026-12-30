@@ -413,7 +413,7 @@ func wireSummaries() string {
 func wirePermission() string {
 	return `{"requests":[{"id":"per_0192f3a0-7b1c-7d2e-8f3a-123456789abc","sessionID":"` + wireSession + `",` +
 		`"workspaceID":"` + wireWorkspace + `","toolCallID":"call_0192f3a0-7b1c-7d2e-8f3a-123456789abc",` +
-		`"tool":"shell","action":"shell","resources":[],"required":false,"reason":"rule","createdAt":5}]}`
+		`"tool":"bash","action":"bash","resources":[],"required":false,"reason":"rule","createdAt":5}]}`
 }
 
 // mobileHarness is one shell over the wire fake, with its own files.

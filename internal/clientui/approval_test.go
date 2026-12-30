@@ -50,7 +50,7 @@ func TestApprovalOptionsAlwaysSurvivesAMissingPattern(t *testing.T) {
 	request := protocol.PermissionRequest{
 		ID: "per_1",
 		Resources: []protocol.PermissionResource{
-			{Action: "shell", Resource: "go test ./...", Effect: "ask"},
+			{Action: "bash", Resource: "go test ./...", Effect: "ask"},
 		},
 	}
 	options := clientui.ApprovalOptions(nil, request)
@@ -115,8 +115,8 @@ func TestApprovalOptionsPrefixChipsCapAtFive(t *testing.T) {
 	request := protocol.PermissionRequest{
 		ID: "per_1",
 		Resources: []protocol.PermissionResource{
-			{Action: "shell", Resource: "cmd one", Patterns: []string{"go test:*", "go vet:*"}},
-			{Action: "shell", Resource: "cmd two", Patterns: []string{"/exact/command", "make:*", "git:*", "go build:*", "go run:*", "go mod:*"}},
+			{Action: "bash", Resource: "cmd one", Patterns: []string{"go test:*", "go vet:*"}},
+			{Action: "bash", Resource: "cmd two", Patterns: []string{"/exact/command", "make:*", "git:*", "go build:*", "go run:*", "go mod:*"}},
 		},
 	}
 	options := clientui.ApprovalOptions(nil, request)

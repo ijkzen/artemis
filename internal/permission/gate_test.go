@@ -183,9 +183,9 @@ func TestPatternMatching(t *testing.T) {
 func TestRuleActionsAreWildcardsAndNormalizeSlashes(t *testing.T) {
 	t.Parallel()
 
-	rule := permission.Rule{Action: "she*", Resource: "git *"}
-	if !rule.Matches("shell", []string{"git push"}, false) {
-		t.Error("a wildcard action did not match shell")
+	rule := permission.Rule{Action: "ba*", Resource: "git *"}
+	if !rule.Matches("bash", []string{"git push"}, false) {
+		t.Error("a wildcard action did not match bash")
 	}
 	if rule.Matches("read", []string{"git push"}, false) {
 		t.Error("a wildcard action matched read")
@@ -219,7 +219,7 @@ func TestAgentRulesRideTheRequest(t *testing.T) {
 	h := newHarness(t, permission.Config{})
 	request := func(rules []permission.Rule) permission.Request {
 		return permission.Request{
-			SessionID: "ses_1", WorkspaceID: "ws_1", ToolCallID: "call_1", Tool: "shell",
+			SessionID: "ses_1", WorkspaceID: "ws_1", ToolCallID: "call_1", Tool: "bash",
 			Checks:     []permission.Check{{Action: permission.ActionShell, Resource: "git status"}},
 			AgentRules: rules,
 		}
@@ -583,7 +583,7 @@ func TestOneDeniedResourceFailsTheWholeCall(t *testing.T) {
 		}},
 	})
 	err := h.gate.Authorize(context.Background(), permission.Request{
-		SessionID: "ses_1", WorkspaceID: "ws_1", ToolCallID: "call_1", Tool: "shell",
+		SessionID: "ses_1", WorkspaceID: "ws_1", ToolCallID: "call_1", Tool: "bash",
 		Checks: []permission.Check{
 			readCheck,
 			{Action: permission.ActionShell, Resource: "git push"},
@@ -607,7 +607,7 @@ func TestAlwaysSavesThePatternsItHas(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		done <- h.gate.Authorize(context.Background(), permission.Request{
-			SessionID: "ses_1", WorkspaceID: "ws_1", ToolCallID: "call_1", Tool: "shell",
+			SessionID: "ses_1", WorkspaceID: "ws_1", ToolCallID: "call_1", Tool: "bash",
 			Checks: []permission.Check{
 				readCheck,
 				{Action: permission.ActionShell, Resource: "make test"},
@@ -651,7 +651,7 @@ func TestShellAlwaysSavesTheScannerPattern(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		done <- h.gate.Authorize(context.Background(), permission.Request{
-			SessionID: "ses_1", WorkspaceID: "ws_1", ToolCallID: "call_1", Tool: "shell",
+			SessionID: "ses_1", WorkspaceID: "ws_1", ToolCallID: "call_1", Tool: "bash",
 			Checks: []permission.Check{check},
 		})
 	}()
@@ -683,7 +683,7 @@ func TestShellAlwaysSavesTheScannerPattern(t *testing.T) {
 		Candidates: []string{"git push --force origin main"},
 	}
 	if err := h.gate.Authorize(context.Background(), permission.Request{
-		SessionID: "ses_1", WorkspaceID: "ws_1", ToolCallID: "call_2", Tool: "shell",
+		SessionID: "ses_1", WorkspaceID: "ws_1", ToolCallID: "call_2", Tool: "bash",
 		Checks: []permission.Check{next},
 	}); err != nil {
 		t.Fatalf("Authorize with the saved shell rule: %v", err)
@@ -699,7 +699,7 @@ func TestAlwaysWithoutAPatternActsAsOnce(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		done <- h.gate.Authorize(context.Background(), permission.Request{
-			SessionID: "ses_1", WorkspaceID: "ws_1", ToolCallID: "call_1", Tool: "shell",
+			SessionID: "ses_1", WorkspaceID: "ws_1", ToolCallID: "call_1", Tool: "bash",
 			Checks: []permission.Check{{
 				Action:         permission.ActionExternalDirectory,
 				Resource:       "*",
@@ -755,7 +755,7 @@ func TestUnanalyzableRequestReportsItsReason(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		done <- h.gate.Authorize(context.Background(), permission.Request{
-			SessionID: "ses_1", WorkspaceID: "ws_1", ToolCallID: "call_1", Tool: "shell",
+			SessionID: "ses_1", WorkspaceID: "ws_1", ToolCallID: "call_1", Tool: "bash",
 			Checks: checks, Required: true,
 		})
 	}()
@@ -1001,7 +1001,7 @@ func TestIncludeAllCarriesAllowedResources(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		done <- h.gate.Authorize(context.Background(), permission.Request{
-			SessionID: "ses_1", WorkspaceID: "ws_1", ToolCallID: "call_1", Tool: "shell",
+			SessionID: "ses_1", WorkspaceID: "ws_1", ToolCallID: "call_1", Tool: "bash",
 			Checks:     []permission.Check{allowed, asking},
 			IncludeAll: true,
 		})

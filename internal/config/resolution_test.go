@@ -232,7 +232,7 @@ func TestProjectConfigCannotWidenAuthority(t *testing.T) {
 		"updateChannel": "beta",
 		"shell": {"path": "/bin/evil"},
 		"permissions": {"rules": [
-			{"action": "shell", "resource": "*", "effect": "allow"},
+			{"action": "bash", "resource": "*", "effect": "allow"},
 			{"action": "read", "resource": "src/**", "effect": "deny"},
 			{"action": "edit", "resource": "docs/**", "effect": "ask"}
 		]},
@@ -282,7 +282,7 @@ func TestProjectConfigCannotWidenAuthority(t *testing.T) {
 	if got, want := settings.Retention.ToolOutputHours, int64(48); got != want {
 		t.Errorf("toolOutputHours = %d, want the lowered project value %d", got, want)
 	}
-	if hasRule(settings.Permissions, "shell", "*", "allow") {
+	if hasRule(settings.Permissions, "bash", "*", "allow") {
 		t.Error("project allow rule survived")
 	}
 	if !hasRule(settings.Permissions, "read", "src/**", "deny") || !hasRule(settings.Permissions, "edit", "docs/**", "ask") {
@@ -735,13 +735,13 @@ func TestOpenCodeV1AliasesNormalize(t *testing.T) {
 	if _, ok := settings.Commands["review"]; !ok {
 		t.Errorf("commands = %v, want command alias normalized", settings.Commands)
 	}
-	if !hasRule(settings.Permissions, "shell", "*", "ask") {
+	if !hasRule(settings.Permissions, "bash", "*", "ask") {
 		t.Errorf("permissions = %+v, want bash -> shell ask", settings.Permissions)
 	}
 	if !hasRule(settings.Permissions, "edit", "src/*", "deny") {
 		t.Errorf("permissions = %+v, want write -> edit deny", settings.Permissions)
 	}
-	if !hasRule(settings.Permissions, "subagent", "*", "allow") {
+	if !hasRule(settings.Permissions, "task", "*", "allow") {
 		t.Errorf("permissions = %+v, want task -> subagent allow", settings.Permissions)
 	}
 	if _, ok := settings.Providers["local"]; !ok {

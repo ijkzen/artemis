@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -70,8 +71,11 @@ func TestPrefixOrderMatchesTheSpecification(t *testing.T) {
 	})
 
 	wantOrder := []string{
-		"AGENT_PROMPT", "GLOBAL_RULES", "ROOT_RULES", "SESSION_RULES", "STYLE_RULES",
-		"REMOTE_RULES", "github", "pdf", "Working directory",
+		"AGENT_PROMPT", "You are powered by the model named model. The exact model ID is provider/model",
+		"<env>", "Working directory: " + session, "Workspace root folder: " + root,
+		"Is directory a git repo: no", "Platform: " + runtime.GOOS, "Today's date: Sun Dec 06 2026", "</env>",
+		"Instructions from: ", "GLOBAL_RULES", "ROOT_RULES", "SESSION_RULES", "STYLE_RULES",
+		"REMOTE_RULES", "github", "pdf",
 	}
 	position := 0
 	for _, marker := range wantOrder {
@@ -82,11 +86,19 @@ func TestPrefixOrderMatchesTheSpecification(t *testing.T) {
 		position += index + len(marker)
 	}
 	if kinds := partKinds(prefix); !equalStrings(kinds, []string{
-		"agent", "global_instructions", "workspace_instructions", "workspace_instructions",
+		"agent", "environment", "global_instructions", "workspace_instructions", "workspace_instructions",
 		"configured_instructions", "configured_instructions", "mcp_guidance",
-		"skills_catalog", "environment",
+		"skills_catalog",
 	}) {
 		t.Errorf("part kinds = %v", kinds)
+	}
+	for _, outerHeader := range []string{"# Agent instructions", "# Environment", "# Global instructions", "# Workspace instructions"} {
+		if strings.Contains(prefix.Text, outerHeader) {
+			t.Errorf("aligned prefix still contains outer markdown header %q", outerHeader)
+		}
+	}
+	if strings.Contains(prefix.Text, "\n\n") {
+		t.Errorf("aligned OpenCode-style parts should be joined by single newlines, got:\n%s", prefix.Text)
 	}
 }
 
@@ -238,27 +250,35 @@ func promptLine(text string) string {
 	return last
 }
 
-func TestEnvironmentBlockIsLastAndNamesTheSession(t *testing.T) {
+func TestEnvironmentBlockFollowsAgentPromptInOpenCodeFormat(t *testing.T) {
 	t.Parallel()
 
 	home, configHome, root, session := newTree(t)
 	prefix := instruction.Build(context.Background(), instruction.Options{
 		Home: home, ConfigHome: configHome, Root: root, SessionDir: session,
-		AgentID: "plan",
-		Model:   "local/model",
-		Now:     func() time.Time { return time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC) },
+		AgentPrompt: "AGENT_BODY",
+		AgentID:     "plan",
+		Model:       "local/model",
+		Now:         func() time.Time { return time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC) },
 	})
-	if len(prefix.Parts) == 0 {
-		t.Fatal("no parts")
+	if len(prefix.Parts) != 2 {
+		t.Fatalf("parts = %+v, want agent and environment", prefix.Parts)
 	}
-	last := prefix.Parts[len(prefix.Parts)-1]
-	if last.Kind != instruction.PartEnvironment {
-		t.Errorf("last part kind = %q, want environment", last.Kind)
+	if prefix.Parts[0].Kind != instruction.PartAgent || prefix.Parts[1].Kind != instruction.PartEnvironment {
+		t.Errorf("part order = %q, %q, want agent then environment", prefix.Parts[0].Kind, prefix.Parts[1].Kind)
 	}
-	for _, want := range []string{session, root, "plan", "local/model", "2026-12-06"} {
-		if !strings.Contains(last.Text, want) {
-			t.Errorf("environment block = %q, want %q", last.Text, want)
+	env := prefix.Parts[1].Text
+	for _, want := range []string{
+		"You are powered by the model named model. The exact model ID is local/model",
+		"<env>", "Working directory: " + session, "Workspace root folder: " + root,
+		"Platform: " + runtime.GOOS, "Today's date: Sun Dec 06 2026", "</env>",
+	} {
+		if !strings.Contains(env, want) {
+			t.Errorf("environment block = %q, want %q", env, want)
 		}
+	}
+	if !strings.HasPrefix(prefix.Text, "AGENT_BODY\n"+env) {
+		t.Errorf("prefix should be agent prompt then newline then environment, got:\n%s", prefix.Text)
 	}
 }
 

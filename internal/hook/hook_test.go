@@ -260,7 +260,7 @@ func TestHookSchemasMarshalOpenCodeFieldNames(t *testing.T) {
 		raw := marshalMap(t, hook.PermissionEvaluation{
 			SessionID: "ses_1",
 			Agent:     "build",
-			Action:    "shell",
+			Action:    "bash",
 			Resources: []string{"git status"},
 			Metadata:  map[string]any{"program": "git status"},
 			Source:    &hook.PermissionSource{Type: "tool", MessageID: "msg_1", ID: "call_1"},

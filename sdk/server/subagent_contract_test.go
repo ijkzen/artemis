@@ -127,7 +127,7 @@ func TestDaemonSubagentCatalogModelValidationAndProfileModel(t *testing.T) {
 		}
 		waitSessionIdle(t, client, session.ID)
 
-		success := toolSuccessOf(t, readLog(t, ctx, client, session.ID, 0), "subagent")
+		success := toolSuccessOf(t, readLog(t, ctx, client, session.ID, 0), "task")
 		childID := subagentChildID(t, success)
 		child, err := client.GetSession(ctx, childID)
 		if err != nil {
@@ -162,7 +162,7 @@ func TestDaemonSubagentCatalogModelValidationAndProfileModel(t *testing.T) {
 			t.Fatal(err)
 		}
 		waitSessionIdle(t, client, session.ID)
-		childID := subagentChildID(t, toolSuccessOf(t, readLog(t, ctx, client, session.ID, 0), "subagent"))
+		childID := subagentChildID(t, toolSuccessOf(t, readLog(t, ctx, client, session.ID, 0), "task"))
 		child, err := client.GetSession(ctx, childID)
 		if err != nil {
 			t.Fatal(err)
@@ -197,7 +197,7 @@ func TestDaemonSubagentCatalogModelValidationAndProfileModel(t *testing.T) {
 			}
 			waitSessionIdle(t, client, session.ID)
 
-			failure := toolFailedOf(t, readLog(t, ctx, client, session.ID, 0), "subagent")
+			failure := toolFailedOf(t, readLog(t, ctx, client, session.ID, 0), "task")
 			if failure.Error.Type != tc.code {
 				t.Errorf("failure = %+v, want %s", failure.Error, tc.code)
 			}
@@ -224,7 +224,7 @@ func subagentCallStepWithFields(fields map[string]any) fake.Step {
 	return fake.Step{
 		Deltas: []string{"Delegating."},
 		ToolCalls: []provider.ToolCall{{
-			ID: "provider_call_subagent", Name: "subagent", Input: string(raw),
+			ID: "provider_call_subagent", Name: "task", Input: string(raw),
 		}},
 	}
 }

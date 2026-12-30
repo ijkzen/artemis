@@ -391,10 +391,10 @@ description: Strict agent
 mode: all
 tools:
   write: false
-  subagent: false
+  task: false
 permission:
   edit: deny
-  shell: ask
+  bash: ask
 ---
 Do the work.
 `)
@@ -405,7 +405,7 @@ Do the work.
 		},
 	})
 	agent := set.Agents["strict"]
-	if !containsString(agent.DenyTools, "write") || !containsString(agent.DenyTools, "subagent") {
+	if !containsString(agent.DenyTools, "write") || !containsString(agent.DenyTools, "task") {
 		t.Errorf("deny tools = %v, want write and subagent", agent.DenyTools)
 	}
 	if !hasRule(agent.Rules, permission.ActionEdit, permission.Deny) ||
@@ -524,7 +524,7 @@ func TestProjectAgentAllowRulesAreDroppedWithADiagnostic(t *testing.T) {
 description: Loose agent
 permission:
   edit: allow
-  shell: deny
+  bash: deny
 ---
 Do the work.
 `)

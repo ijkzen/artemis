@@ -33,7 +33,7 @@ func subagentStep(id, description, prompt string, background bool) fake.Step {
 		Deltas: []string{"Delegating."},
 		ToolCalls: []provider.ToolCall{{
 			ID:    id,
-			Name:  "subagent",
+			Name:  "task",
 			Input: string(input),
 		}},
 	}
@@ -47,7 +47,7 @@ func shellStep(id, command string) fake.Step {
 	}
 	return fake.Step{
 		Deltas:    []string{"Running it."},
-		ToolCalls: []provider.ToolCall{{ID: id, Name: "shell", Input: string(input)}},
+		ToolCalls: []provider.ToolCall{{ID: id, Name: "bash", Input: string(input)}},
 	}
 }
 
@@ -213,7 +213,7 @@ func TestSubagentRunsAsAChildSessionInTheTree(t *testing.T) {
 	waitSessionIdle(t, client, session.ID)
 
 	events := readLog(t, ctx, client, session.ID, 0)
-	success := toolSuccessOf(t, events, "subagent")
+	success := toolSuccessOf(t, events, "task")
 	if got := contentText(success.Content); !strings.Contains(got, "The child answer.") ||
 		!strings.Contains(got, `state="completed"`) {
 		t.Errorf("parent tool result = %q, want the child's result", got)
@@ -316,7 +316,7 @@ func TestDeleteParentCascadesToARunningSubagent(t *testing.T) {
 	waitSessionIdle(t, client, session.ID)
 
 	events := readLog(t, ctx, client, session.ID, 0)
-	childID := subagentChildID(t, toolSuccessOf(t, events, "subagent"))
+	childID := subagentChildID(t, toolSuccessOf(t, events, "task"))
 	waitSessionStatus(t, client, childID, protocol.SessionStatusBusy)
 
 	if err := client.DeleteSession(ctx, session.ID); err != nil {
@@ -353,7 +353,7 @@ func TestSubagentDeniedByPermissionRule(t *testing.T) {
 	waitSessionIdle(t, client, session.ID)
 
 	events := readLog(t, ctx, client, session.ID, 0)
-	failure := toolFailedOf(t, events, "subagent")
+	failure := toolFailedOf(t, events, "task")
 	if failure.Error.Type != "permission_denied" {
 		t.Errorf("subagent failure = %+v, want permission_denied", failure.Error)
 	}
@@ -390,20 +390,20 @@ func TestChildToolCallCannotExceedTheParentPermissionDecision(t *testing.T) {
 	waitSessionIdle(t, client, session.ID)
 
 	parentEvents := readLog(t, ctx, client, session.ID, 0)
-	childID := subagentChildID(t, toolSuccessOf(t, parentEvents, "subagent"))
-	if got := contentText(toolSuccessOf(t, parentEvents, "subagent").Content); !strings.Contains(got, "The command was blocked.") {
+	childID := subagentChildID(t, toolSuccessOf(t, parentEvents, "task"))
+	if got := contentText(toolSuccessOf(t, parentEvents, "task").Content); !strings.Contains(got, "The command was blocked.") {
 		t.Errorf("parent result = %q, want the child's report", got)
 	}
 
 	childEvents := readLog(t, ctx, client, childID, 0)
-	failure := toolFailedOf(t, childEvents, "shell")
+	failure := toolFailedOf(t, childEvents, "bash")
 	if failure.Error.Type != "permission_denied" {
 		t.Errorf("child shell failure = %+v, want the denied shell rule to apply", failure.Error)
 	}
 	// Nothing ran: a denied shell call has no successful sibling fact.
 	for _, envelope := range ofType(childEvents, protocol.EventToolSuccess) {
 		success := decodeEvent(t, envelope).(*protocol.ToolSuccessData)
-		if success.Tool == "shell" {
+		if success.Tool == "bash" {
 			t.Error("the child's shell call succeeded despite the deny rule")
 		}
 	}
@@ -431,7 +431,7 @@ func TestSubagentResultIsBoundedOnTheWire(t *testing.T) {
 	waitSessionIdle(t, client, session.ID)
 
 	events := readLog(t, ctx, client, session.ID, 0)
-	got := contentText(toolSuccessOf(t, events, "subagent").Content)
+	got := contentText(toolSuccessOf(t, events, "task").Content)
 	if !strings.Contains(got, "[showing lines 1-2000 of 2500; full output saved to ") {
 		t.Errorf("parent result is not bounded: %q", got[len(got)-200:])
 	}

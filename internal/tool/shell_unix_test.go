@@ -56,7 +56,7 @@ func runShellTool(t *testing.T, gate *fakeGate, env *tool.Env, input json.RawMes
 	t.Helper()
 	rt := tool.NewRuntime(tool.Options{Gate: gate})
 	return rt.Execute(context.Background(), env, tool.Call{
-		ID: "call_shell", Name: "shell", Input: input,
+		ID: "call_shell", Name: "bash", Input: input,
 	})
 }
 
@@ -546,7 +546,7 @@ func TestShellCancellationKillsProcess(t *testing.T) {
 	rt := tool.NewRuntime(tool.Options{Gate: gate})
 	started := time.Now()
 	_, failure := rt.Execute(ctx, env, tool.Call{
-		ID: "call_shell", Name: "shell",
+		ID: "call_shell", Name: "bash",
 		Input: shellInputJSON(t, map[string]any{"command": "sleep 30"}),
 	})
 	if failure == nil || failure.Type != "aborted" {

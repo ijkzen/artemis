@@ -147,7 +147,7 @@ func TestSessionSyncCarriesFailedAndRunningCalls(t *testing.T) {
 	openID := protocol.NewID(protocol.PrefixToolCall)
 	env.append(t, &protocol.MessageStartedData{MessageID: messageID, Step: 1})
 	env.append(t, &protocol.ToolCalledData{
-		ToolCallID: failedID, Tool: "shell",
+		ToolCallID: failedID, Tool: "bash",
 		Input: json.RawMessage(`{"command":"false"}`), MessageID: messageID,
 	})
 	env.append(t, &protocol.ToolCalledData{
@@ -155,7 +155,7 @@ func TestSessionSyncCarriesFailedAndRunningCalls(t *testing.T) {
 		Input: json.RawMessage(`{"path":"tracked.txt"}`), MessageID: messageID,
 	})
 	env.append(t, &protocol.ToolFailedData{
-		ToolCallID: failedID, Tool: "shell",
+		ToolCallID: failedID, Tool: "bash",
 		Error:      protocol.ToolErrorData{Type: "exit", Message: "exited with code 1"},
 		DurationMs: 5,
 	})

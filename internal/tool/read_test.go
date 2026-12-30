@@ -513,7 +513,7 @@ func TestDefinitionsAreSortedAndDescribeEveryTool(t *testing.T) {
 	}
 	want := []string{
 		"CronCreate", "CronDelete", "CronList", "CronPauseSelf", "CronUpdate",
-		"edit", "glob", "grep", "patch", "question", "read", "shell", "skill", "subagent", "todo", "write",
+		"bash", "edit", "glob", "grep", "patch", "question", "read", "skill", "task", "todo", "write",
 	}
 	for i, name := range want {
 		if names[i] != name {

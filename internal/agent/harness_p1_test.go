@@ -119,7 +119,7 @@ func TestNoActionGuardNudgesAfterFourIdleStepsAndResetsOnShell(t *testing.T) {
 		steps = append(steps, toolCallStep("r_idle_a"+strings.Repeat("x", i), "read", `{"path":"a.txt","offset":1}`))
 	}
 	// Step 5 takes a real action (shell touch mutates workspace -> non-pure-read).
-	steps = append(steps, toolCallStep("sh_act", "shell", `{"command":"touch action-marker.txt"}`))
+	steps = append(steps, toolCallStep("sh_act", "bash", `{"command":"touch action-marker.txt"}`))
 	// Only 3 idle reads after action -> must NOT nudge yet.
 	for i := 1; i <= 3; i++ {
 		steps = append(steps, toolCallStep("r_after_a"+strings.Repeat("y", i), "read", `{"path":"a.txt"}`))
@@ -176,7 +176,7 @@ func TestVerifyEditGuardNudgesBeforeFinishOnlyWhenUnverified(t *testing.T) {
 		models := fake.New(
 			toolCallStep("w1", "write", `{"path":"hello.txt","content":"v1"}`),
 			sayStep("Done, everything is verified!"),
-			toolCallStep("s1", "shell", `{"command":"cat hello.txt"}`),
+			toolCallStep("s1", "bash", `{"command":"cat hello.txt"}`),
 			sayStep("Ran cat on hello.txt and confirmed content."),
 		)
 		runtime := startRuntime(t, store, models, func(opts *agent.Options) {
@@ -203,7 +203,7 @@ func TestVerifyEditGuardNudgesBeforeFinishOnlyWhenUnverified(t *testing.T) {
 		store, session := newCompactionSession(t)
 		models := fake.New(
 			toolCallStep("w1", "write", `{"path":"hello.txt","content":"v1"}`),
-			toolCallStep("s1", "shell", `{"command":"cat hello.txt"}`),
+			toolCallStep("s1", "bash", `{"command":"cat hello.txt"}`),
 			sayStep("Created and checked hello.txt."),
 		)
 		runtime := startRuntime(t, store, models, func(opts *agent.Options) {

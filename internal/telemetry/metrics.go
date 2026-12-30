@@ -159,7 +159,7 @@ func normalizeErrorCodeLabel(value string) string {
 
 func normalizeToolKind(value string) string {
 	switch value {
-	case "read", "write", "edit", "patch", "glob", "grep", "shell", "todo", "question", "skill", "subagent",
+	case "read", "write", "edit", "patch", "glob", "grep", "bash", "todo", "question", "skill", "task",
 		"CronCreate", "CronUpdate", "CronList", "CronDelete", "CronPauseSelf":
 		return value
 	}

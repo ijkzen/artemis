@@ -140,7 +140,7 @@ func TestTranscriptForcedOpenTurnsCannotCollapse(t *testing.T) {
 				ID: "t1", Failed: true, DurationMS: 3200, DurationKnown: true,
 				User: &clientui.TranscriptRow{ID: "u1", Kind: clientui.TranscriptUser, Text: "fix"},
 				Work: []clientui.TranscriptRow{{ID: "w1", Kind: clientui.TranscriptTool, Card: &clientui.ToolCard{
-					Family: clientui.ToolShell, Tool: "shell", Command: "make check", Status: "failed",
+					Family: clientui.ToolShell, Tool: "bash", Command: "make check", Status: "failed",
 				}}},
 				Text: &clientui.TranscriptRow{ID: "a1", Kind: clientui.TranscriptAssistant, Text: "failed partial reply"},
 			},
@@ -152,7 +152,7 @@ func TestTranscriptForcedOpenTurnsCannotCollapse(t *testing.T) {
 				ID: "t2", Interrupted: true, DurationMS: 5000, DurationKnown: true,
 				User: &clientui.TranscriptRow{ID: "u1", Kind: clientui.TranscriptUser, Text: "fix"},
 				Work: []clientui.TranscriptRow{{ID: "w1", Kind: clientui.TranscriptTool, Card: &clientui.ToolCard{
-					Family: clientui.ToolShell, Tool: "shell", Command: "make check", Status: "success",
+					Family: clientui.ToolShell, Tool: "bash", Command: "make check", Status: "success",
 				}}},
 				Text: &clientui.TranscriptRow{ID: "a1", Kind: clientui.TranscriptAssistant, Text: "partial reply"},
 			},
@@ -164,7 +164,7 @@ func TestTranscriptForcedOpenTurnsCannotCollapse(t *testing.T) {
 				ID: "t3", DurationMS: 4000, DurationKnown: true,
 				User: &clientui.TranscriptRow{ID: "u1", Kind: clientui.TranscriptUser, Text: "fix"},
 				Work: []clientui.TranscriptRow{{ID: "w1", Kind: clientui.TranscriptTool, Card: &clientui.ToolCard{
-					Family: clientui.ToolShell, Tool: "shell", Command: "make check", Status: "success",
+					Family: clientui.ToolShell, Tool: "bash", Command: "make check", Status: "success",
 				}}},
 			},
 			label: "Worked for 4s", wantLabel: "Ran",
@@ -428,10 +428,10 @@ func TestTranscriptRunningGroupWithoutActiveItemShowsLastCommand(t *testing.T) {
 	entry.Turn.Text = nil
 	entry.Turn.Work = []clientui.TranscriptRow{
 		{ID: "s1", Kind: clientui.TranscriptTool, Card: &clientui.ToolCard{
-			Family: clientui.ToolShell, Tool: "shell", Command: "echo first", Status: "success",
+			Family: clientui.ToolShell, Tool: "bash", Command: "echo first", Status: "success",
 		}},
 		{ID: "s2", Kind: clientui.TranscriptTool, Card: &clientui.ToolCard{
-			Family: clientui.ToolShell, Tool: "shell", Command: "cd pkg\ngo test ./...", Status: "success",
+			Family: clientui.ToolShell, Tool: "bash", Command: "cd pkg\ngo test ./...", Status: "success",
 		}},
 	}
 	tr.SetEntries([]clientui.TranscriptEntry{entry})
@@ -463,7 +463,7 @@ func TestTranscriptRunningGroupWithoutActiveItemShowsLastCommand(t *testing.T) {
 	// A new command starts: active command replaces last command in preview.
 	entry.Turn.Work = append(entry.Turn.Work, clientui.TranscriptRow{
 		ID: "s3", Kind: clientui.TranscriptTool, Card: &clientui.ToolCard{
-			Family: clientui.ToolShell, Tool: "shell", Command: "make verify", Status: "running",
+			Family: clientui.ToolShell, Tool: "bash", Command: "make verify", Status: "running",
 		},
 	})
 	tr.SetEntries([]clientui.TranscriptEntry{entry})
@@ -484,10 +484,10 @@ func TestTranscriptRunningGroupClosesToStatsWhenTextFollows(t *testing.T) {
 	entry.Turn.Text = nil
 	entry.Turn.Work = []clientui.TranscriptRow{
 		{ID: "s1", Kind: clientui.TranscriptTool, Card: &clientui.ToolCard{
-			Family: clientui.ToolShell, Tool: "shell", Command: "echo one", Status: "success",
+			Family: clientui.ToolShell, Tool: "bash", Command: "echo one", Status: "success",
 		}},
 		{ID: "s2", Kind: clientui.TranscriptTool, Card: &clientui.ToolCard{
-			Family: clientui.ToolShell, Tool: "shell", Command: "make deploy-step", Status: "success",
+			Family: clientui.ToolShell, Tool: "bash", Command: "make deploy-step", Status: "success",
 		}},
 		{ID: "txt", Kind: clientui.TranscriptAssistant, Text: "writing results now", Streaming: true},
 	}

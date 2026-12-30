@@ -527,7 +527,7 @@
   "settings.agents.groupPrimaryHint": "Agents you talk to directly in a session. New sessions start on Build; /plan and /build switch the agent.",
   "settings.agents.groupProject": "Project",
   "settings.agents.groupSubagent": "Subagents",
-  "settings.agents.groupSubagentHint": "Agents a primary agent spawns through the subagent tool. Built-in subagents: General and Explore.",
+  "settings.agents.groupSubagentHint": "Agents a primary agent spawns through the task tool. Built-in subagents: General and Explore.",
   "settings.agents.groupUser": "User",
   "settings.agents.itemsCount": "{count, plural, one {# item} other {# items}}",
   "settings.agents.modeAll": "All sessions",

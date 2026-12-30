@@ -62,7 +62,7 @@ func TestEmbeddedServerStartAutoResumesClaimedTurn(t *testing.T) {
 		state.EventInput{Type: protocol.EventStepStarted, Version: protocol.EventVersion1, Data: mustJSONRecover(t, &protocol.StepStartedData{Step: 1, MessageID: messageID})},
 		state.EventInput{Type: protocol.EventMessageStarted, Version: protocol.EventVersion1, Data: mustJSONRecover(t, &protocol.MessageStartedData{MessageID: messageID, Step: 1})},
 		state.EventInput{Type: protocol.EventToolCalled, Version: protocol.EventVersion1, Data: mustJSONRecover(t, &protocol.ToolCalledData{
-			ToolCallID: "call_unapproved", Tool: "shell", Input: inputJSON, MessageID: messageID,
+			ToolCallID: "call_unapproved", Tool: "bash", Input: inputJSON, MessageID: messageID,
 		})},
 	); err != nil {
 		t.Fatalf("seed claimed crash batch: %v", err)

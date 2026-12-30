@@ -45,14 +45,14 @@ func TestToolProfileFilterMatchesTurnDenyRules(t *testing.T) {
 	}
 
 	generalDeny, _ := denyFor("general")
-	if !slices.Equal(generalDeny, []string{"question", "subagent"}) {
+	if !slices.Equal(generalDeny, []string{"question", "task"}) {
 		t.Errorf("general denyTools = %v, want [question subagent]", generalDeny)
 	}
 
 	exploreDeny, _ := denyFor("explore")
 	wantExploreDeny := []string{
 		"CronCreate", "CronDelete", "CronList", "CronPauseSelf", "CronUpdate",
-		"edit", "patch", "question", "shell", "skill", "subagent", "todo", "write",
+		"edit", "patch", "question", "bash", "skill", "task", "todo", "write",
 	}
 	slices.Sort(wantExploreDeny)
 	if !slices.Equal(exploreDeny, wantExploreDeny) {

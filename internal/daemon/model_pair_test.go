@@ -34,7 +34,7 @@ const pairCatalogConfig = `{
       "models": {
         "alpha": {
           "name": "Alpha",
-          "limit": {"context": 8192, "output": 2048},
+          "limit": {"context": 131072, "output": 2048},
           "variants": [
             {"id": "low", "settings": {"reasoningEffort": "low"}},
             {"id": "high", "settings": {"reasoningEffort": "high"}}
@@ -42,7 +42,7 @@ const pairCatalogConfig = `{
         },
         "beta": {
           "name": "Beta",
-          "limit": {"context": 8192, "output": 2048},
+          "limit": {"context": 131072, "output": 2048},
           "variants": [
             {"id": "low", "settings": {"reasoningEffort": "low"}},
             {"id": "high", "settings": {"reasoningEffort": "high"}}
@@ -50,7 +50,7 @@ const pairCatalogConfig = `{
         },
         "lowonly": {
           "name": "LowOnly",
-          "limit": {"context": 8192, "output": 2048},
+          "limit": {"context": 131072, "output": 2048},
           "variants": [
             {"id": "low", "settings": {"reasoningEffort": "low"}}
           ]
@@ -208,7 +208,7 @@ func (e *pairEnv) runTurn(t *testing.T, sessionID protocol.ID, marker string) pr
 		if syncView.Execution.Set {
 			st := syncView.Execution.Value.Status
 			if st == protocol.ExecutionStatusFailed || st == protocol.ExecutionStatusInterrupted {
-				t.Fatalf("execution finished with %s for session %s", st, sessionID)
+				t.Fatalf("execution finished for session %s: %+v", sessionID, syncView.Execution.Value)
 			}
 			if st == protocol.ExecutionStatusSucceeded {
 				if reqs := e.primaryRequestsMatching(func(r provider.Request) bool {
@@ -461,7 +461,7 @@ func TestSubagentModelPairPriority(t *testing.T) {
 			panic(err)
 		}
 		return fake.Step{
-			ToolCalls: []provider.ToolCall{{ID: id, Name: "subagent", Input: string(data)}},
+			ToolCalls: []provider.ToolCall{{ID: id, Name: "task", Input: string(data)}},
 		}
 	}
 	env := startPairEnv(t,
@@ -472,7 +472,7 @@ func TestSubagentModelPairPriority(t *testing.T) {
 		subCall("call_c", "child-task-C", "local/lowonly"), // 4: round C tool call
 	)
 	env.models.Route = func(req provider.Request) int {
-		if strings.Contains(req.System, "- Agent: general") {
+		if strings.Contains(req.System, "You are a focused subagent.") {
 			return 1
 		}
 		if len(req.Tools) == 0 || len(req.Messages) == 0 {
@@ -582,6 +582,6 @@ func TestSubagentModelPairPriority(t *testing.T) {
 
 func childRequestsFor(env *pairEnv, task string) []provider.Request {
 	return env.primaryRequestsMatching(func(r provider.Request) bool {
-		return strings.Contains(r.System, "- Agent: general") && strings.Contains(lastMessageText(r), task)
+		return strings.Contains(r.System, "You are a focused subagent.") && strings.Contains(lastMessageText(r), task)
 	})
 }

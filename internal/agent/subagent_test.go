@@ -58,7 +58,7 @@ func subagentCallStep(id, description, prompt string, background bool) fake.Step
 		Deltas: []string{"Delegating."},
 		ToolCalls: []provider.ToolCall{{
 			ID:    id,
-			Name:  "subagent",
+			Name:  "task",
 			Input: string(input),
 		}},
 	}
@@ -219,7 +219,7 @@ func TestForegroundSubagentRunsAsAChildSession(t *testing.T) {
 		t.Errorf("child = directory %q title %q, want the parent's directory and the description", child.Directory, child.Title)
 	}
 
-	success := toolSuccess(t, store, session.ID, "subagent")
+	success := toolSuccess(t, store, session.ID, "task")
 	text := successText(success)
 	if !strings.Contains(text, `state="completed"`) || !strings.Contains(text, "The answer is 42.") {
 		t.Errorf("parent tool result = %q, want the child's result", text)
@@ -271,11 +271,11 @@ func TestChildSubagentFailsWithDepthExceeded(t *testing.T) {
 		t.Fatalf("parent execution = %+v, want succeeded", execution)
 	}
 	children := waitDescendants(t, store, session.ID, 1)
-	failure := toolFailure(t, store, children[0], "subagent")
+	failure := toolFailure(t, store, children[0], "task")
 	if failure.Error.Type != "depth_exceeded" {
 		t.Errorf("child subagent failure = %+v, want depth_exceeded", failure.Error)
 	}
-	success := toolSuccess(t, store, session.ID, "subagent")
+	success := toolSuccess(t, store, session.ID, "task")
 	if got := successText(success); !strings.Contains(got, "No nesting here.") {
 		t.Errorf("parent result = %q, want the child's final text", got)
 	}
@@ -470,7 +470,7 @@ func TestInterruptedForegroundSubagentAbortsTheParentCall(t *testing.T) {
 	if child.Status != protocol.ExecutionStatusInterrupted {
 		t.Fatalf("child execution = %+v, want interrupted", child)
 	}
-	if failure := toolFailure(t, store, session.ID, "subagent"); failure.Error.Type != "aborted" {
+	if failure := toolFailure(t, store, session.ID, "task"); failure.Error.Type != "aborted" {
 		t.Errorf("parent subagent failure = %+v, want aborted", failure.Error)
 	}
 }
@@ -489,7 +489,7 @@ func subagentCallStepWithModel(id, description, prompt, model string) fake.Step 
 	}
 	return fake.Step{
 		Deltas:    []string{"Delegating."},
-		ToolCalls: []provider.ToolCall{{ID: id, Name: "subagent", Input: string(input)}},
+		ToolCalls: []provider.ToolCall{{ID: id, Name: "task", Input: string(input)}},
 	}
 }
 

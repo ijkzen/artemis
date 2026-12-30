@@ -266,7 +266,7 @@ func TestShellPublishesShellIDAndRunningProgress(t *testing.T) {
 		env.Progress = func(u tool.ProgressUpdate) { updates = append(updates, u) }
 		rt := tool.NewRuntime(tool.Options{Gate: schemaGate{}, Tools: []tool.Tool{&tool.Shell{}}})
 		_, failure := rt.Execute(context.Background(), env, tool.Call{
-			ID: "call_fg", Name: "shell", Input: json.RawMessage(`{"command":"echo hi"}`),
+			ID: "call_fg", Name: "bash", Input: json.RawMessage(`{"command":"echo hi"}`),
 		})
 		if failure != nil {
 			t.Fatalf("shell failed: %+v", failure)
@@ -289,7 +289,7 @@ func TestShellPublishesShellIDAndRunningProgress(t *testing.T) {
 		env.Progress = func(u tool.ProgressUpdate) { updates = append(updates, u) }
 		rt := tool.NewRuntime(tool.Options{Gate: schemaGate{}, Tools: []tool.Tool{&tool.Shell{}}})
 		_, failure := rt.Execute(context.Background(), env, tool.Call{
-			ID: "call_ho", Name: "shell", Input: json.RawMessage(`{"command":"echo hi"}`),
+			ID: "call_ho", Name: "bash", Input: json.RawMessage(`{"command":"echo hi"}`),
 		})
 		if failure != nil {
 			t.Fatalf("handoff failed: %+v", failure)
@@ -311,7 +311,7 @@ func TestShellPublishesShellIDAndRunningProgress(t *testing.T) {
 		env.Progress = func(u tool.ProgressUpdate) { updates = append(updates, u) }
 		rt := tool.NewRuntime(tool.Options{Gate: schemaGate{}, Tools: []tool.Tool{&tool.Shell{}}})
 		_, failure := rt.Execute(context.Background(), env, tool.Call{
-			ID: "call_bg", Name: "shell", Input: json.RawMessage(`{"command":"echo hi","background":true}`),
+			ID: "call_bg", Name: "bash", Input: json.RawMessage(`{"command":"echo hi","background":true}`),
 		})
 		if failure != nil {
 			t.Fatalf("background failed: %+v", failure)
@@ -361,7 +361,7 @@ func TestSubagentProgressAndStructuredOutput(t *testing.T) {
 
 		rt := tool.NewRuntime(tool.Options{Gate: schemaGate{}, Tools: []tool.Tool{&tool.Subagent{}}})
 		result, failure := rt.Execute(context.Background(), env, tool.Call{
-			ID: "call_sub", Name: "subagent",
+			ID: "call_sub", Name: "task",
 			Input: json.RawMessage(`{"agent":"explore","description":"task","prompt":"do work"}`),
 		})
 		if failure != nil {

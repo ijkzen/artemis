@@ -25,7 +25,7 @@ func wireToolOverflow() string {
 	long := wideOutputLine()
 	calls := ``
 	for i := range 5 {
-		calls += fmt.Sprintf(`{"toolCallID":"call_ov_shell_%d","tool":"shell","input":{"command":"grep -rn \"pattern%d\" docs/ .scratch"},"status":"success",
+		calls += fmt.Sprintf(`{"toolCallID":"call_ov_shell_%d","tool":"bash","input":{"command":"grep -rn \"pattern%d\" docs/ .scratch"},"status":"success",
 	        "content":[{"type":"text","text":"%s"}],"durationMs":2400},`, i, i, long)
 	}
 	earlier := ``

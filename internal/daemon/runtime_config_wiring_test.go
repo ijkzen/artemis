@@ -59,14 +59,14 @@ func TestDaemonWiresShellAndToolOutputSettingsIntoRuntime(t *testing.T) {
 		switch calls {
 		case 1:
 			// Ask shell with timeout exceeding configured max (5000 > 4567): must be rejected.
-			writeChunk(map[string]any{"id": "c", "object": "chat.completion.chunk", "created": 1, "model": "m", "choices": []any{map[string]any{"index": 0, "delta": map[string]any{"tool_calls": []any{map[string]any{"index": 0, "id": "t1", "type": "function", "function": map[string]any{"name": "shell", "arguments": `{"command":"touch should-not-run","timeout":5000}`}}}}, "finish_reason": nil}}})
+			writeChunk(map[string]any{"id": "c", "object": "chat.completion.chunk", "created": 1, "model": "m", "choices": []any{map[string]any{"index": 0, "delta": map[string]any{"tool_calls": []any{map[string]any{"index": 0, "id": "t1", "type": "function", "function": map[string]any{"name": "bash", "arguments": `{"command":"touch should-not-run","timeout":5000}`}}}}, "finish_reason": nil}}})
 			writeChunk(map[string]any{"id": "c", "object": "chat.completion.chunk", "created": 1, "model": "m", "choices": []any{map[string]any{"index": 0, "delta": map[string]any{}, "finish_reason": "tool_calls"}}})
 		case 2:
-			writeChunk(map[string]any{"id": "c", "object": "chat.completion.chunk", "created": 1, "model": "m", "choices": []any{map[string]any{"index": 0, "delta": map[string]any{"tool_calls": []any{map[string]any{"index": 0, "id": "call_seq_2", "type": "function", "function": map[string]any{"name": "shell", "arguments": `{"command":"seq 1 40"}`}}}}, "finish_reason": nil}}})
+			writeChunk(map[string]any{"id": "c", "object": "chat.completion.chunk", "created": 1, "model": "m", "choices": []any{map[string]any{"index": 0, "delta": map[string]any{"tool_calls": []any{map[string]any{"index": 0, "id": "call_seq_2", "type": "function", "function": map[string]any{"name": "bash", "arguments": `{"command":"seq 1 40"}`}}}}, "finish_reason": nil}}})
 			writeChunk(map[string]any{"id": "c", "object": "chat.completion.chunk", "created": 1, "model": "m", "choices": []any{map[string]any{"index": 0, "delta": map[string]any{}, "finish_reason": "tool_calls"}}})
 		case 3:
 			// Default timeout check indirectly via normal command passing through wrapper shell.path.
-			writeChunk(map[string]any{"id": "c", "object": "chat.completion.chunk", "created": 1, "model": "m", "choices": []any{map[string]any{"index": 0, "delta": map[string]any{"tool_calls": []any{map[string]any{"index": 0, "id": "t3", "type": "function", "function": map[string]any{"name": "shell", "arguments": `{"command":"echo wrapped-ok"}`}}}}, "finish_reason": nil}}})
+			writeChunk(map[string]any{"id": "c", "object": "chat.completion.chunk", "created": 1, "model": "m", "choices": []any{map[string]any{"index": 0, "delta": map[string]any{"tool_calls": []any{map[string]any{"index": 0, "id": "t3", "type": "function", "function": map[string]any{"name": "bash", "arguments": `{"command":"echo wrapped-ok"}`}}}}, "finish_reason": nil}}})
 			writeChunk(map[string]any{"id": "c", "object": "chat.completion.chunk", "created": 1, "model": "m", "choices": []any{map[string]any{"index": 0, "delta": map[string]any{}, "finish_reason": "tool_calls"}}})
 		default:
 			writeChunk(map[string]any{"id": "c", "object": "chat.completion.chunk", "created": 1, "model": "m", "choices": []any{map[string]any{"index": 0, "delta": map[string]any{"content": "finished all three"}, "finish_reason": nil}}})

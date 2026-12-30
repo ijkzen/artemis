@@ -61,7 +61,7 @@ func approvalKindOf(request clientcore.PermissionRequest) approvalKind {
 		return approvalMCP
 	}
 	switch request.Action {
-	case "shell":
+	case "bash":
 		return approvalExecute
 	case "external_directory":
 		return approvalExternal
@@ -90,7 +90,7 @@ func approvalIcon(c *ui.Context, kind approvalKind, request clientcore.Permissio
 		return icons.Wrench
 	}
 	switch request.Action {
-	case "subagent":
+	case "task":
 		return icons.Bot
 	case "skill":
 		return icons.Sparkles
@@ -152,7 +152,7 @@ func ApprovalOptions(proj *clientcore.SessionProjection, request clientcore.Perm
 func approvalAlwaysScopeKey(request clientcore.PermissionRequest) string {
 	for _, resource := range request.Resources {
 		switch resource.Action {
-		case "shell":
+		case "bash":
 			return "approval.option.alwaysCommand"
 		case "read", "write", "edit":
 			return "approval.option.alwaysFile"
@@ -167,7 +167,7 @@ func approvalAlwaysScopeKey(request clientcore.PermissionRequest) string {
 func approvalCommandPrefixes(request clientcore.PermissionRequest) []string {
 	var scopes []string
 	for _, resource := range request.Resources {
-		if resource.Action != "shell" {
+		if resource.Action != "bash" {
 			continue
 		}
 		for _, pattern := range resource.Patterns {
@@ -629,7 +629,7 @@ func approvalPreview(c *ui.Context, request clientcore.PermissionRequest, o Appr
 // summary line.
 func approvalFirstSpan(request clientcore.PermissionRequest) string {
 	for _, resource := range request.Resources {
-		if resource.Action == "shell" && resource.Resource != "" {
+		if resource.Action == "bash" && resource.Resource != "" {
 			return resource.Resource
 		}
 	}
@@ -678,7 +678,7 @@ func approvalCommandCard(c *ui.Context, request clientcore.PermissionRequest, o 
 	t := c.Theme()
 	var commands []string
 	for _, resource := range request.Resources {
-		if resource.Action == "shell" && resource.Resource != "" {
+		if resource.Action == "bash" && resource.Resource != "" {
 			commands = append(commands, resource.Resource)
 		}
 	}

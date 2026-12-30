@@ -656,7 +656,7 @@ func TestPlanAgentAllowsShellWithoutAsk(t *testing.T) {
 	if pending, err := client.PendingPermissions(ctx, session.ID); err != nil || len(pending) != 0 {
 		t.Errorf("pending permissions after plan shell = %+v, %v; want none", pending, err)
 	}
-	success := toolSuccessOf(t, logged, "shell")
+	success := toolSuccessOf(t, logged, "bash")
 	if content := contentText(success.Content); !strings.Contains(content, "plan-shell-allowed") {
 		t.Errorf("plan shell output = %q, want echoed plan-shell-allowed", content)
 	}

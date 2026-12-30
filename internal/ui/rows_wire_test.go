@@ -876,7 +876,7 @@ func wireCardSync() string {
 	       {"toolCallID":"call_0192f3a0-7b1c-7d2e-8f3a-123456789abc","tool":"read","title":"Read tracked.txt",
 	        "input":{"path":"tracked.txt"},"status":"success",
 	        "content":[{"type":"text","text":"original"}],"durationMs":12},
-	       {"toolCallID":"call_0192f3a1-7b1c-7d2e-8f3a-123456789abc","tool":"shell",
+	       {"toolCallID":"call_0192f3a1-7b1c-7d2e-8f3a-123456789abc","tool":"bash",
 	        "input":{"command":"false"},"status":"failed",
 	        "error":{"type":"exit","message":"exited with code 1"},"durationMs":5}
 	     ]}

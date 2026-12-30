@@ -1132,11 +1132,11 @@ func TestForkDropsToolResultMetadataThatNamesTheSourceTree(t *testing.T) {
 			MessageID: assistantID, Step: 1,
 		}),
 		eventInput(t, protocol.EventToolCalled, &protocol.ToolCalledData{
-			ToolCallID: callID, Tool: "subagent", Input: []byte(`{"description":"inspect the repo"}`),
+			ToolCallID: callID, Tool: "task", Input: []byte(`{"description":"inspect the repo"}`),
 			MessageID: assistantID,
 		}),
 		eventInput(t, protocol.EventToolSuccess, &protocol.ToolSuccessData{
-			ToolCallID: callID, Tool: "subagent", DurationMs: 3,
+			ToolCallID: callID, Tool: "task", DurationMs: 3,
 			Content:  []protocol.ToolContentPart{{Type: "text", Text: "done"}},
 			Metadata: metadata,
 		}),
@@ -1224,19 +1224,19 @@ func TestForkScrubsServerBlocksFromCopiedText(t *testing.T) {
 			MessageID: assistantID, Step: 1,
 		}),
 		eventInput(t, protocol.EventToolCalled, &protocol.ToolCalledData{
-			ToolCallID: subagentCall, Tool: "subagent", Input: []byte(`{"description":"find call sites"}`),
+			ToolCallID: subagentCall, Tool: "task", Input: []byte(`{"description":"find call sites"}`),
 			MessageID: assistantID,
 		}),
 		eventInput(t, protocol.EventToolSuccess, &protocol.ToolSuccessData{
-			ToolCallID: subagentCall, Tool: "subagent", DurationMs: 3,
+			ToolCallID: subagentCall, Tool: "task", DurationMs: 3,
 			Content: []protocol.ToolContentPart{{Type: "text", Text: resultText}},
 		}),
 		eventInput(t, protocol.EventToolCalled, &protocol.ToolCalledData{
-			ToolCallID: shellCall, Tool: "shell", Input: []byte(`{"command":"echo hi","background":true}`),
+			ToolCallID: shellCall, Tool: "bash", Input: []byte(`{"command":"echo hi","background":true}`),
 			MessageID: assistantID,
 		}),
 		eventInput(t, protocol.EventToolSuccess, &protocol.ToolSuccessData{
-			ToolCallID: shellCall, Tool: "shell", DurationMs: 3,
+			ToolCallID: shellCall, Tool: "bash", DurationMs: 3,
 			Content: []protocol.ToolContentPart{
 				{Type: "text", Text: startText},
 				{Type: "text", Text: noteBlock},
@@ -1274,11 +1274,11 @@ func TestForkScrubsServerBlocksFromCopiedText(t *testing.T) {
 				t.Errorf("fork %s result still names the source's job %s: %q", typed.Tool, jobID, joined)
 			}
 			switch typed.Tool {
-			case "subagent":
+			case "task":
 				if !strings.Contains(joined, "Found three call sites.") {
 					t.Errorf("fork subagent result lost the copied body: %q", joined)
 				}
-			case "shell":
+			case "bash":
 				if !strings.Contains(joined, "Command moved to the background") ||
 					!strings.Contains(joined, "streaming to:") || !strings.Contains(joined, "\nhi\n") {
 					t.Errorf("fork shell result lost the copied content: %q", joined)
@@ -1334,11 +1334,11 @@ func TestForkKeepsShellCommandOutputVerbatim(t *testing.T) {
 			MessageID: assistantID, Step: 1,
 		}),
 		eventInput(t, protocol.EventToolCalled, &protocol.ToolCalledData{
-			ToolCallID: callID, Tool: "shell", Input: []byte(`{"command":"cat docs/fixture.md"}`),
+			ToolCallID: callID, Tool: "bash", Input: []byte(`{"command":"cat docs/fixture.md"}`),
 			MessageID: assistantID,
 		}),
 		eventInput(t, protocol.EventToolSuccess, &protocol.ToolSuccessData{
-			ToolCallID: callID, Tool: "shell", DurationMs: 3,
+			ToolCallID: callID, Tool: "bash", DurationMs: 3,
 			Content: []protocol.ToolContentPart{{Type: "text", Text: stdout}},
 		}),
 		eventInput(t, protocol.EventMessageCompleted, &protocol.MessageCompletedData{
@@ -1362,7 +1362,7 @@ func TestForkKeepsShellCommandOutputVerbatim(t *testing.T) {
 			t.Fatalf("decode %s: %v", event.Type, err)
 		}
 		success := data.(*protocol.ToolSuccessData)
-		if success.Tool != "shell" {
+		if success.Tool != "bash" {
 			continue
 		}
 		sawShell = true
@@ -1639,7 +1639,7 @@ func forkShellBackgroundText(t *testing.T) (string, string) {
 		Jobs:        forkJobs{jobID: jobID, outputPath: filepath.Join(root, jobID+".log")},
 	}, tool.Call{
 		ID:    protocol.NewID(protocol.PrefixToolCall),
-		Name:  "shell",
+		Name:  "bash",
 		Input: []byte(`{"command":"echo hi","background":true}`),
 	})
 	if failure != nil {

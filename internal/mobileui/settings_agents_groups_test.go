@@ -13,10 +13,10 @@ import (
 // explicit modes, effectiveTools/allTools/toolAccess summaries, `all` config
 // agent appearing in both groups, and an explicit empty allowlist archived row.
 func mobileAgentsGroupsWireJSON() string {
-	full := []string{"CronCreate", "CronDelete", "CronList", "CronUpdate", "edit", "glob", "grep", "patch", "question", "read", "shell", "skill", "subagent", "todo", "write"}
+	full := []string{"CronCreate", "CronDelete", "CronList", "CronUpdate", "bash", "edit", "glob", "grep", "patch", "question", "read", "skill", "task", "todo", "write"}
 	generalTools := make([]string, 0, len(full)-2)
 	for _, name := range full {
-		if name != "question" && name != "subagent" {
+		if name != "question" && name != "task" {
 			generalTools = append(generalTools, name)
 		}
 	}

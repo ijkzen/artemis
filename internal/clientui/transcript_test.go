@@ -244,7 +244,7 @@ func TestBuildTranscriptKeepsTextBetweenToolCalls(t *testing.T) {
 		{ID: "u1", Role: "user", Text: "investigate", Status: "complete", Created: 1000},
 		{ID: "a1", Role: "assistant", Text: "first I look", Status: "complete", Created: 1500,
 			ToolCalls: []protocol.ToolCall{{
-				ToolCallID: "call_a", Tool: "shell", Status: "success",
+				ToolCallID: "call_a", Tool: "bash", Status: "success",
 				Input: protocol.NewOptToolCallInput(protocol.ToolCallInput{"command": jx.Raw(`"ls"`)}),
 			}}},
 		{ID: "a2", Role: "assistant", Text: "then I check", Status: "complete", Created: 2000,
@@ -291,7 +291,7 @@ func TestToolCardFields(t *testing.T) {
 	proj := clientcore.SessionProjection{Messages: []protocol.Message{{
 		ID: "a1", Role: "assistant", Text: "done", Status: "complete",
 		ToolCalls: []protocol.ToolCall{
-			makeCall("shell", protocol.ToolCallInput{"command": jx.Raw(`"go test ./..."`)}, "ok"),
+			makeCall("bash", protocol.ToolCallInput{"command": jx.Raw(`"go test ./..."`)}, "ok"),
 			makeCall("read", protocol.ToolCallInput{"path": jx.Raw(`"main.go"`)},
 				"Read file main.go, lines 3-9\n3: package main"),
 			makeCall("edit", protocol.ToolCallInput{
@@ -477,7 +477,7 @@ func TestBuildTranscriptKeepsAPreambleInItsPlace(t *testing.T) {
 	proj.Messages[2].Status = "complete"
 	proj.Messages[2].Text = "now the tests"
 	proj.Messages[2].ToolCalls = []protocol.ToolCall{{
-		ToolCallID: "call_shell", Tool: "shell", Status: "running",
+		ToolCallID: "call_shell", Tool: "bash", Status: "running",
 		Input: protocol.NewOptToolCallInput(protocol.ToolCallInput{"command": jx.Raw(`"go test"`)}),
 	}}
 	proj.Execution = &protocol.ExecutionState{ID: "exec1", Status: protocol.ExecutionStatusRunning, Started: 1000}

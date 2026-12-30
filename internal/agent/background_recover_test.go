@@ -649,7 +649,7 @@ func TestBackgroundRecoveryOrderBeforeRootAndNoPermissionAutoApprove(t *testing.
 		eventInput(t, protocol.EventStepStarted, &protocol.StepStartedData{Step: 1, MessageID: msgID}),
 		eventInput(t, protocol.EventMessageStarted, &protocol.MessageStartedData{MessageID: msgID, Step: 1}),
 		eventInput(t, protocol.EventToolCalled, &protocol.ToolCalledData{
-			ToolCallID: "call_unapproved_bg", Tool: "shell",
+			ToolCallID: "call_unapproved_bg", Tool: "bash",
 			Input: json.RawMessage(shellInput), MessageID: msgID,
 		}),
 	)

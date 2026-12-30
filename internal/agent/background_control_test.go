@@ -119,7 +119,7 @@ func TestForegroundSubagentHandoffKeepsChildRunningAndNotifiesOnce(t *testing.T)
 		}
 		if toolResults == 0 {
 			return contractToolEvents(provider.ToolCall{
-				ID: "call_fg_sub", Name: "subagent",
+				ID: "call_fg_sub", Name: "task",
 				Input: `{"agent":"general","description":"fg subagent task","prompt":"work until released"}`,
 			}), nil
 		}
@@ -325,7 +325,7 @@ func TestActiveMoveWaitsForStepBoundaryAndAppliesNewCwdEverywhere(t *testing.T) 
 			}
 			return contractToolEvents(
 				provider.ToolCall{ID: "c_read", Name: "read", Input: `{"path":"marker.txt"}`},
-				provider.ToolCall{ID: "c_pwd", Name: "shell", Input: `{"command":"pwd"}`},
+				provider.ToolCall{ID: "c_pwd", Name: "bash", Input: `{"command":"pwd"}`},
 			), nil
 		default:
 			var texts []string

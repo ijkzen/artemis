@@ -84,7 +84,7 @@ func TestReplyAlwaysWithoutAPatternResolves(t *testing.T) {
 	}}}
 	handler, gate, workspace, session := permissionFixture(t, cfg)
 	request := ask(t, gate, workspace, session, permission.Request{
-		Tool: "shell",
+		Tool: "bash",
 		Checks: []permission.Check{{
 			Action: permission.ActionShell, Resource: "make test",
 		}},

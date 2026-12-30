@@ -14,8 +14,8 @@ import (
 func TestBuiltInSafetyMetadataTableAndReadOnlyRecoveryIsolation(t *testing.T) {
 	t.Parallel()
 	wantParallel := map[string]bool{
-		"read": true, "glob": true, "grep": true, "CronList": true, "subagent": true,
-		"write": false, "edit": false, "patch": false, "shell": false, "todo": false,
+		"read": true, "glob": true, "grep": true, "CronList": true, "task": true,
+		"write": false, "edit": false, "patch": false, "bash": false, "todo": false,
 		"skill": false, "question": false,
 		"CronCreate": false, "CronUpdate": false, "CronDelete": false, "CronPauseSelf": false,
 	}

@@ -1,15 +1,17 @@
 // Package instruction builds the static system prefix a turn pins and finds
 // nested instructions to inject lazily after read.
 //
-// The prefix has a fixed order: the agent prompt, global instructions,
+// The prefix follows OpenCode's system layout order, joined by single newlines
+// without outer markdown section headers: the agent prompt, the OpenCode-style
+// environment block (model line plus <env> fields), global instructions,
 // workspace instructions at the workspace root and the session directory
 // (AGENTS.md preferred over CLAUDE.md at each root; a session outside the
-// workspace root contributes only its own directory), configured globs and
-// HTTPS URLs in source order, MCP guidance, the permitted skill catalog, and
-// the environment block last. Intermediate nested instruction files are not
-// preloaded: a successful read discovers AGENTS.md lazily up to the session
-// root. The total is capped at 32 KiB and each file at 8 KiB, truncating at a
-// line boundary.
+// workspace root contributes only its own directory), and configured globs and
+// HTTPS URLs in source order rendered as "Instructions from: <source>" blocks,
+// then MCP guidance and the permitted skill catalog. Intermediate nested
+// instruction files are not preloaded: a successful read discovers AGENTS.md
+// lazily up to the session root. The total is capped at 32 KiB and each file at
+// 8 KiB, truncating at a line boundary.
 //
 // Skill bodies and command expansions never enter this prefix: they are
 // injected at the conversation tail so the prefix stays cacheable.
@@ -134,44 +136,76 @@ func Build(ctx context.Context, opts Options) *Prefix {
 	prefix := &Prefix{}
 	seen := map[[32]byte]bool{}
 
+	joinParts := func(parts []Part) string {
+		chunks := make([]string, 0, len(parts))
+		for _, part := range parts {
+			if rendered := render(part); rendered != "" {
+				chunks = append(chunks, rendered)
+			}
+		}
+		return strings.Join(chunks, "\n")
+	}
+
 	environment := environmentPart(opts)
-	environmentText := render(environment)
-	budget := MaxTotalBytes - len(environmentText)
-	if budget < 0 {
-		budget = 0
+	envRendered := render(environment)
+	allowedNonEnv := MaxTotalBytes - len(envRendered)
+	if allowedNonEnv < 0 {
+		allowedNonEnv = 0
+	}
+
+	finalParts := []Part{}
+	nonEnvLen := func() int {
+		parts := make([]Part, 0, len(finalParts))
+		for _, p := range finalParts {
+			if p.Kind != PartEnvironment {
+				parts = append(parts, p)
+			}
+		}
+		return len(joinParts(parts))
 	}
 
 	add := func(kind PartKind, source string, untrusted bool, body string, perFile bool) {
-		body = strings.TrimRight(body, "\r\n")
-		if strings.TrimSpace(body) == "" {
+		rawBody := strings.TrimRight(body, "\r\n")
+		if strings.TrimSpace(rawBody) == "" {
 			return
 		}
-		sum := sha256.Sum256([]byte(body))
+		sum := sha256.Sum256([]byte(rawBody))
 		if seen[sum] {
 			return
 		}
-		seen[sum] = true
 		part := Part{Kind: kind, Source: source, Untrusted: untrusted}
+		inner := rawBody
 		if perFile {
-			body, part.Truncated = truncateAtLine(body, MaxFileBytes)
+			inner, part.Truncated = truncateAtLine(inner, MaxFileBytes)
 		}
-		part.Text = wrap(untrusted, body, tagNonce)
-		used := len(prefix.Text)
-		rendered := render(part)
-		if used+len(rendered) > budget {
-			header := headerFor(part)
-			remaining := budget - used - len(header) - 2 // blank separator
-			part.Text, part.Truncated = fitText(untrusted, body, remaining, tagNonce)
-			if strings.TrimSpace(part.Text) == "" {
+		part.Text = wrap(untrusted, inner, tagNonce)
+
+		othersLen := nonEnvLen()
+		sep := 0
+		if othersLen > 0 {
+			sep = 1 // one newline between rendered non-environment chunks
+		}
+		if othersLen+sep+len(render(part)) > allowedNonEnv {
+			overhead := len(render(part)) - len(part.Text)
+			rem := allowedNonEnv - othersLen - sep - overhead
+			if rem <= 0 {
 				return
 			}
-			rendered = render(part)
+			var fitCut bool
+			part.Text, fitCut = fitText(untrusted, inner, rem, tagNonce)
+			part.Truncated = part.Truncated || fitCut
+			if strings.TrimSpace(part.Text) == "" || othersLen+sep+len(render(part)) > allowedNonEnv {
+				return
+			}
 		}
-		prefix.Text += rendered
-		prefix.Parts = append(prefix.Parts, part)
+		seen[sum] = true
+		finalParts = append(finalParts, part)
 	}
 
 	add(PartAgent, "", false, opts.AgentPrompt, false)
+	// Environment sits right after the agent prompt, matching OpenCode's
+	// [agent prompt, env, instructions..., mcp, skills] order.
+	finalParts = append(finalParts, environment)
 
 	if opts.ConfigHome != "" {
 		if path, ok := instructionFile(opts.ConfigHome); ok {
@@ -199,18 +233,8 @@ func Build(ctx context.Context, opts Options) *Prefix {
 		add(PartSkills, "", false, skillCatalog(opts.Skills), false)
 	}
 
-	// The environment is reserved before the other sections; append it now so
-	// it is always last.
-	environmentText = render(environment)
-	if len(prefix.Text)+len(environmentText) > MaxTotalBytes {
-		remaining := MaxTotalBytes - len(prefix.Text) - len(headerFor(environment)) - 2
-		environment.Text, environment.Truncated = fitText(false, environment.Text, remaining, tagNonce)
-		environmentText = render(environment)
-	}
-	if strings.TrimSpace(environment.Text) != "" {
-		prefix.Text += environmentText
-		prefix.Parts = append(prefix.Parts, environment)
-	}
+	prefix.Parts = finalParts
+	prefix.Text = joinParts(finalParts)
 	return prefix
 }
 
@@ -372,28 +396,39 @@ func workspaceLevels(root, sessionDir string) []string {
 	return []string{root, sessionDir}
 }
 
-// environmentPart renders the closing environment block.
+// environmentPart renders OpenCode's environment block (model line plus <env> fields).
 func environmentPart(opts Options) Part {
 	working := opts.SessionDir
 	if working == "" {
 		working = opts.Root
 	}
-	agentID := opts.AgentID
-	if agentID == "" {
-		agentID = "build"
+	rawModel := strings.TrimSpace(strings.SplitN(opts.Model, "#", 2)[0])
+	if rawModel == "" {
+		rawModel = "default"
 	}
-	model := opts.Model
-	if model == "" {
-		model = "default"
+	modelName := rawModel
+	exactModel := rawModel
+	if provider, id, ok := strings.Cut(rawModel, "/"); ok && provider != "" && id != "" {
+		modelName = id
+		exactModel = provider + "/" + id
+	}
+	gitRepo := "no"
+	if opts.Root != "" {
+		if _, err := os.Stat(filepath.Join(opts.Root, ".git")); err == nil {
+			gitRepo = "yes"
+		}
 	}
 	var body strings.Builder
-	fmt.Fprintf(&body, "- Working directory: %s\n", working)
-	fmt.Fprintf(&body, "- Workspace root: %s\n", opts.Root)
-	fmt.Fprintf(&body, "- Agent: %s\n", singleLine(agentID, 64))
-	fmt.Fprintf(&body, "- Model: %s\n", singleLine(model, 128))
-	fmt.Fprintf(&body, "- Platform: %s/%s\n", runtime.GOOS, runtime.GOARCH)
-	fmt.Fprintf(&body, "- Date: %s\n", opts.Now().Format("2006-01-02"))
-	return Part{Kind: PartEnvironment, Text: strings.TrimRight(body.String(), "\n")}
+	fmt.Fprintf(&body, "You are powered by the model named %s. The exact model ID is %s\n", singleLine(modelName, 128), singleLine(exactModel, 128))
+	body.WriteString("Here is some useful information about the environment you are running in:\n")
+	body.WriteString("<env>\n")
+	fmt.Fprintf(&body, "  Working directory: %s\n", working)
+	fmt.Fprintf(&body, "  Workspace root folder: %s\n", opts.Root)
+	fmt.Fprintf(&body, "  Is directory a git repo: %s\n", gitRepo)
+	fmt.Fprintf(&body, "  Platform: %s\n", runtime.GOOS)
+	fmt.Fprintf(&body, "  Today's date: %s\n", opts.Now().Format("Mon Jan 02 2006"))
+	body.WriteString("</env>")
+	return Part{Kind: PartEnvironment, Text: body.String()}
 }
 
 // singleLine flattens a value that came from configuration so it cannot add a
@@ -433,34 +468,18 @@ func skillCatalog(skills []SkillCatalog) string {
 	return body.String()
 }
 
-// headerFor returns the section header without the trailing newline.
-func headerFor(part Part) string {
-	switch part.Kind {
-	case PartAgent:
-		return "# Agent instructions"
-	case PartGlobal:
-		return "# Global instructions (" + part.Source + ")"
-	case PartWorkspace:
-		return "# Workspace instructions (" + part.Source + ")"
-	case PartConfigured:
-		return "# Configured instructions (" + part.Source + ")"
-	case PartMCP:
-		return "# MCP guidance"
-	case PartSkills:
-		return "# Available skills"
-	case PartEnvironment:
-		return "# Environment"
-	default:
-		return "# Instructions"
-	}
-}
-
-// render formats one part.
+// render formats one part without adding outer markdown section headers.
+// Instruction file parts carry OpenCode's "Instructions from: <source>" line.
 func render(part Part) string {
 	if strings.TrimSpace(part.Text) == "" {
 		return ""
 	}
-	return headerFor(part) + "\n" + part.Text + "\n\n"
+	switch part.Kind {
+	case PartGlobal, PartWorkspace, PartConfigured:
+		return "Instructions from: " + part.Source + "\n" + part.Text
+	default:
+		return part.Text
+	}
 }
 
 // wrap marks untrusted content with a session-stable nonce. The nonce appears

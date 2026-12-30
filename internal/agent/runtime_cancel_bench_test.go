@@ -228,7 +228,7 @@ func prepareCancelBench(tb testing.TB, mode string, rec *telemetry.Recorder) *ca
 				case "permission-wait":
 					name = "ask_cancel"
 				case "shell-process":
-					name = "shell"
+					name = "bash"
 					input = `{"command":"sleep 30"}`
 				}
 				return &provider.ToolCalls{Calls: []provider.ToolCall{{ID: "provider_call_1", Name: name, Input: input}}}, nil

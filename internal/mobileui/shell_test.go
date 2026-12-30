@@ -318,7 +318,7 @@ func TestBadgeCountsUnfocusedIntents(t *testing.T) {
 	h.fake.publish(wireTransientEnvelope("permission.asked", wireSession2,
 		`{"request":{"id":"per_0192f3a1-7b1c-7d2e-8f3a-123456789abc","sessionID":"`+wireSession2+`",`+
 			`"workspaceID":"`+wireWorkspace+`","toolCallID":"call_0192f3a1-7b1c-7d2e-8f3a-123456789abc",`+
-			`"tool":"shell","action":"shell","resources":[],"required":false,"reason":"rule","createdAt":11}}`))
+			`"tool":"bash","action":"bash","resources":[],"required":false,"reason":"rule","createdAt":11}}`))
 
 	deadline := time.Now().Add(10 * time.Second)
 	for {
@@ -553,7 +553,7 @@ func TestStartSuppressesFocusedAttention(t *testing.T) {
 	h.fake.publish(wireEnvelope("permission.asked", wireSession,
 		`{"request":{"id":"per_0192f3a0-7b1c-7d2e-8f3a-123456789abc","sessionID":"`+wireSession+`",`+
 			`"workspaceID":"`+wireWorkspace+`","toolCallID":"call_0192f3a0-7b1c-7d2e-8f3a-123456789abc",`+
-			`"tool":"shell","action":"shell","resources":[],"required":false,"reason":"rule","createdAt":11}}`))
+			`"tool":"bash","action":"bash","resources":[],"required":false,"reason":"rule","createdAt":11}}`))
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		proj, ok := h.server.Session(wireSession)

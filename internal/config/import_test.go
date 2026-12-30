@@ -82,7 +82,7 @@ func TestOpenCodeImportDryRunReportsAndWritesNothing(t *testing.T) {
 		"agent title agents.title",
 		"command docs commands.docs",
 		"provider lmstudio providers.lmstudio",
-		"permission shell * permissions.rules",
+		"permission bash * permissions.rules",
 		"setting model model",
 	}
 	for _, entry := range want {
@@ -449,7 +449,7 @@ func TestOpenCodeImportGlobalIsIdempotent(t *testing.T) {
 		t.Fatalf("written permission rules = %v", permissions)
 	}
 	rule, _ := rules[0].(map[string]any)
-	if rule["action"] != "shell" || rule["effect"] != "ask" {
+	if rule["action"] != "bash" || rule["effect"] != "ask" {
 		t.Errorf("written rule = %v, want the bash→shell alias with ask", rule)
 	}
 

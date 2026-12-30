@@ -30,7 +30,7 @@ func TestShellInputValidation(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			_, failure := executeTool(t, rt, env, "shell", tc.input)
+			_, failure := executeTool(t, rt, env, "bash", tc.input)
 			if failure == nil {
 				t.Fatalf("%s succeeded", tc.name)
 			}
@@ -52,7 +52,7 @@ func TestShellIsAdvertised(t *testing.T) {
 	}
 	found := false
 	for _, name := range names {
-		if name == "shell" {
+		if name == "bash" {
 			found = true
 		}
 	}
@@ -60,7 +60,7 @@ func TestShellIsAdvertised(t *testing.T) {
 		t.Fatalf("definitions = %q, want shell", names)
 	}
 	for _, definition := range rt.Definitions() {
-		if definition.Name != "shell" {
+		if definition.Name != "bash" {
 			continue
 		}
 		var schema map[string]any

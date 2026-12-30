@@ -40,14 +40,14 @@ const (
 	ActionAll               = "*"
 	ActionRead              = "read"
 	ActionEdit              = "edit"
-	ActionShell             = "shell"
+	ActionShell             = "bash"
 	ActionExternalDirectory = "external_directory"
 	// ActionGlob and ActionGrep check the search pattern (saved rule "*");
 	// both tools also check ActionRead on the search root and
 	// ActionExternalDirectory when the root is external.
 	ActionGlob     = "glob"
 	ActionGrep     = "grep"
-	ActionSubagent = "subagent"
+	ActionSubagent = "task"
 	ActionSkill    = "skill"
 	ActionQuestion = "question"
 	ActionTodo     = "todo"

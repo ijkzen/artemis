@@ -22,7 +22,7 @@ func agentSpec() definition.AgentFileSpec {
 		Model:       "local/main",
 		Mode:        definition.ModeSubagent,
 		Tools:       []string{"read", "grep"},
-		DenyTools:   []string{"shell"},
+		DenyTools:   []string{"bash"},
 		Rules: []permission.Rule{
 			{Action: permission.ActionEdit, Resource: "*", Effect: permission.Deny, Layer: permission.LayerAgent},
 			{Action: permission.ActionShell, Resource: "git status", Effect: permission.Ask, Layer: permission.LayerAgent},
@@ -91,7 +91,7 @@ func TestRenderAgentMarkdownParsesBackToTheSameProfile(t *testing.T) {
 	if strings.Join(agent.Tools, ",") != "grep,read" {
 		t.Errorf("tools = %v, want the spec's allowlist sorted", agent.Tools)
 	}
-	if strings.Join(agent.DenyTools, ",") != "shell" {
+	if strings.Join(agent.DenyTools, ",") != "bash" {
 		t.Errorf("denyTools = %v, want [shell]", agent.DenyTools)
 	}
 	if got, want := rulesOf(agent.Rules), rulesOf(spec.Rules); !rulesEqual(got, want) {
@@ -152,7 +152,7 @@ func TestRenderAgentMarkdownToolsFormsRoundTrip(t *testing.T) {
 	if agent.Tools != nil {
 		t.Errorf("deny-only parsed to allowlist %v, want nil", agent.Tools)
 	}
-	if strings.Join(agent.DenyTools, ",") != "shell" {
+	if strings.Join(agent.DenyTools, ",") != "bash" {
 		t.Errorf("deny-only parsed to %v, want [shell]", agent.DenyTools)
 	}
 }

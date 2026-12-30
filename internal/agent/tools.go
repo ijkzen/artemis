@@ -117,7 +117,7 @@ func (r *Runtime) toolDefinitionsFor(ctx context.Context, profile toolProfile, w
 	agentRules []permission.Rule, automationTurn bool, automationID string) []provider.ToolDefinition {
 	definitions := filterToolDefinitions(r.toolDefinitionsIn(workspaceID), profile, automationTurn, automationID)
 	for i := range definitions {
-		if definitions[i].Name == "subagent" {
+		if definitions[i].Name == "task" {
 			definitions[i].Description = r.subagentToolDescription(ctx, definitions[i].Description, workspaceID, agentID, agentRules)
 		}
 	}

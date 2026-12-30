@@ -35,11 +35,11 @@ func TestCoreReducesToolProgressOntoRunningCallsOnly(t *testing.T) {
 	fake.publishLog(protocol.ID(testSession), durableEvent(protocol.EventMessageStarted,
 		protocol.MessageStartedData{MessageID: testMessage, Step: 1}, protocol.ID(testSession), 1, protocol.EventVersion1))
 	fake.publishLog(protocol.ID(testSession), durableEvent(protocol.EventToolCalled,
-		protocol.ToolCalledData{ToolCallID: "call_shell", Tool: "shell",
+		protocol.ToolCalledData{ToolCallID: "call_shell", Tool: "bash",
 			Input: json.RawMessage(`{"command":"echo hi"}`), MessageID: testMessage},
 		protocol.ID(testSession), 2, protocol.EventVersion1))
 	fake.publishLog(protocol.ID(testSession), durableEvent(protocol.EventToolCalled,
-		protocol.ToolCalledData{ToolCallID: "call_sub", Tool: "subagent",
+		protocol.ToolCalledData{ToolCallID: "call_sub", Tool: "task",
 			Input: json.RawMessage(`{"prompt":"go"}`), MessageID: testMessage},
 		protocol.ID(testSession), 3, protocol.EventVersion1))
 
@@ -50,18 +50,18 @@ func TestCoreReducesToolProgressOntoRunningCallsOnly(t *testing.T) {
 
 	// Delivered on both feed and log with the same envelope ID: applies once.
 	p1 := controlEvent(protocol.EventToolProgress, protocol.ToolProgressData{
-		ToolCallID: "call_shell", Tool: "shell", MessageID: testMessage,
+		ToolCallID: "call_shell", Tool: "bash", MessageID: testMessage,
 		Phase: "output", Delta: "hello ", Metadata: json.RawMessage(`{"shellID":"job_1"}`),
 	}, protocol.ID(testSession))
 	fake.publishBoth(protocol.ID(testSession), p1)
 	p2 := controlEvent(protocol.EventToolProgress, protocol.ToolProgressData{
-		ToolCallID: "call_shell", Tool: "shell", Phase: "output", Delta: "world",
+		ToolCallID: "call_shell", Tool: "bash", Phase: "output", Delta: "world",
 	}, protocol.ID(testSession))
 	fake.publishBoth(protocol.ID(testSession), p2)
 
 	// Subagent metadata-only status progress: sessionID/running, no delta.
 	subProgress := controlEvent(protocol.EventToolProgress, protocol.ToolProgressData{
-		ToolCallID: "call_sub", Tool: "subagent", Phase: "status",
+		ToolCallID: "call_sub", Tool: "task", Phase: "status",
 		Metadata: json.RawMessage(`{"sessionID":"ses_child_1","status":"running"}`),
 	}, protocol.ID(testSession))
 	fake.publishBoth(protocol.ID(testSession), subProgress)
@@ -95,7 +95,7 @@ func TestCoreReducesToolProgressOntoRunningCallsOnly(t *testing.T) {
 
 	// Terminal success replaces preview content and terminal metadata wins.
 	fake.publishLog(protocol.ID(testSession), durableEvent(protocol.EventToolSuccess,
-		protocol.ToolSuccessData{ToolCallID: "call_shell", Tool: "shell",
+		protocol.ToolSuccessData{ToolCallID: "call_shell", Tool: "bash",
 			Content:    []protocol.ToolContentPart{{Type: "text", Text: "final output"}},
 			Metadata:   json.RawMessage(`{"exitCode":0}`),
 			DurationMs: 5,
