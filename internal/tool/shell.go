@@ -874,7 +874,10 @@ func (r shellResult) metadata() json.RawMessage {
 // shellTimeoutNotice is the model-facing retry hint appended to a timed-out
 // shell result (OpenCode V2 shell.ts:198-230, alignment #18).
 func shellTimeoutNotice(timeoutMs int64) string {
-	return fmt.Sprintf("Command exceeded timeout of %d ms. Retry with a larger timeout if the command is expected to take longer.", timeoutMs)
+	return fmt.Sprintf(
+		"Command exceeded timeout of %d ms. Retry with a larger timeout if the command is expected to take longer. Before retrying, check why it timed out: if it hung on interactive input, searched or wrote excessively, or ran unbounded work, narrow it or make it non-interactive first instead of only increasing the timeout.",
+		timeoutMs,
+	)
 }
 
 // formatShellOutput renders one completed foreground shell run's model-facing

@@ -166,6 +166,10 @@ func TestShellTimeoutKillsProcessGroup(t *testing.T) {
 	if !strings.Contains(text, wantHint) {
 		t.Fatalf("message = %q, want timeout hint %q", text, wantHint)
 	}
+	// Timeout feedback also steers the model away from blind large-timeout retries.
+	if !strings.Contains(text, "Before retrying, check why it timed out") || !strings.Contains(text, "non-interactive") {
+		t.Fatalf("timeout hint lacks diagnose-before-retry guidance: %q", text)
+	}
 	metadata := shellMetadataOf(t, result.Metadata)
 	if metadata["timedOut"] != true {
 		t.Fatalf("timedOut = %v, want true", metadata["timedOut"])

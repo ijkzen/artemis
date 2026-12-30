@@ -45,3 +45,29 @@ func TestBuildAndGeneralPromptsEncodeVerificationAndToolContract(t *testing.T) {
 		}
 	}
 }
+
+// Invariant: the build prompt counters smoke-test-only verification, leaving
+// unfinished deliverables on timeout, overfitting to sample data, and blind
+// large-timeout retries, without hardcoding task-specific recipes.
+func TestBuildPromptEncouragesGeneralVerificationAndEarlyDeliverables(t *testing.T) {
+	t.Parallel()
+
+	agents := definition.LoadAgents(definition.Options{Home: t.TempDir()}).Agents
+	build := strings.ToLower(agents["build"].Prompt)
+	needles := []string{
+		"working deliverable in place early",
+		"final path missing",
+		"smoke test",
+		"varied self-generated inputs",
+		"hardcode values, sizes, or answers",
+		"diagnose why before retrying",
+	}
+	for _, n := range needles {
+		if !strings.Contains(build, n) {
+			t.Errorf("build prompt missing generalization/verification clause %q", n)
+		}
+	}
+	if strings.Contains(build, "rerun or broaden them only for a new change") {
+		t.Errorf("build prompt still discourages broadening verification after a passing smoke check")
+	}
+}
