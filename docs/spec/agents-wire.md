@@ -13,8 +13,7 @@ profiles, then the definition files, then the inline configuration agents.
 Each entry carries its `scope` (`global` / `project`), `source` (`builtin` /
 `file` / `config`), `path` for file profiles, and `enabled`.
 
-- Hidden maintenance profiles (`compaction`, `title`, `summary`) are never
-  listed.
+- Hidden maintenance profiles (`compaction`, `title`) are never listed.
 - A profile the global configuration's `disabled` list removes is still
   listed with `enabled: false`: the page shows it and offers to re-enable.
   The listing re-reads such files directly, because the disabled list removes
@@ -116,58 +115,69 @@ pair**, never two independent channels:
   list into fallback display and fetches this resolution off the UI thread
   keyed by workspace/session/agent, config revision, and model-catalog
   generation.
-- **No composer agent picker; Build default; `/plan` and `/build` commands**:
-  neither shell's composer shows an agent dropdown or a current-agent
-  indicator — the action row's left side holds only the attach button. A new
-  session (and an unpicked draft) defaults to `build` (`session.AgentID` is
-  `build` at creation); explicit agent picks happen through the client-local
-  `/plan` and `/build` slash commands in the `/` panel's Commands section,
-  which switch the draft's pending agent or PATCH the open session's `agent`.
-  Following OpenCode's `switchAgent` contract, `/plan` sticks to the session
-  across turns until `/build` (or a new session, which starts on Build);
-  sending the command itself never posts a prompt. The slash panel has no
-  Agents section (`SlashKindAgent` removed; only Commands and Skills remain),
-  so subagent profiles are never offered as main-agent picks there either.
+- **No composer agent picker; Build default**: neither shell's composer shows
+  an agent dropdown or a current-agent indicator — the action row's left side
+  holds only the attach button. A new session (and every draft) runs `build`
+  (`session.AgentID` is `build` at creation and `sendDraft` never PATCHes an
+  agent override); the configured `defaultAgent` setting is ignored by
+  `contextsnapshot`. The slash panel has no Agents section (`SlashKindAgent`
+  removed; only Commands and Skills remain), so subagent profiles are never
+  offered as main-agent picks there either. If a stored `session.agent` names a
+  profile that no longer exists (for example a historical `"plan"` session after
+  plan mode was removed), `selectAgent` falls back to `build` with a
+  `config_definition_invalid` warning diagnostic rather than failing the turn.
 
-## Built-in tool and permission sets (OpenCode V2 alignment)
+## Built-in tool and permission sets and prompts
 
-Built-in profiles mirror OpenCode V2's `agent.ts` / `plan.ts` permission rules
-(mapped onto Artemis's tool inventory and permission actions; Artemis has no
-`webfetch`/`websearch` tool, so `explore`'s allowlist names them for
-compatibility but only `read`, `grep`, `glob` are advertised today):
+Artemis has no built-in `plan` profile, no plan mode, and no `summary` or
+`generate` profile (`plan` and `summary` are not reserved names, so users may
+still define custom profiles with those IDs). Non-hidden built-ins are `build`,
+`general`, and `explore`; hidden maintenance built-ins are `compaction` and
+`title`. Because `Tools` is an explicit allowlist when non-nil, `Tools` and
+permission rules must both allow a tool for it to be advertised and executable.
 
-- `build` (`primary`): no deny rules; `question *` allowed; every tool is
-  advertised (except `CronPauseSelf` outside automation turns).
-- `plan` (`primary`): pushes, in order, `question *` allow, `edit *` deny,
-  `edit <planDir>/*` allow, and `external_directory <planDir>/*` allow, where
-  `planDir` is `PlanDirectory(Home)` = `<Home>/.artemis/plan` (mirroring V2's
-  `<home>/.opencode/plan` under Artemis's own folder; Home's symlinks are
-  resolved via `filepath.EvalSymlinks` when Home exists so patterns match
-  pathjail's canonical paths, e.g. macOS `/var` → `/private/var`). Because the last action
-  rule for `edit` is a resource-narrow allow rather than a `*` deny, `edit`,
-  `write`, and `patch` remain advertised (`WhollyDenied(edit)` is false); calls
-  outside `<planDir>` are denied by the gate and calls inside it are allowed.
-  `shell` and `subagent` are allowed by the base `* *` allow rule (subagent
-  nesting depth is still bounded by `MaxSubagentDepth`, default 1, matching V2's
-  default `subagent_depth: 1`). Plan's `Prompt` carries V2's plan-mode
-  instruction text with `<planDir>` substituted (Artemis delivers profile
-  instructions through the per-turn system prefix rather than transcript
-  `<system-reminder>` messages, so switching agents needs no enter/leave
-  synthetic messages). A rule-denied `edit`/`write`/`patch` call under Plan
-  reports `Cannot use <tool> to modify files outside the Plan directory: <planDir>`
-  to the model, matching V2's `BlockedError` message rewrite.
-- `general` (`subagent`): profile rules `question *` deny and `subagent *` deny
-  (V2 parity), so both tools are omitted from advertised tools and denied at
-  execution; other tools follow the base policy.
-- `explore` (`subagent`): `Tools` allowlist `read, grep, glob, webfetch, websearch`
-  and profile rules in V2's exact order: `* *` deny, then `grep`/`glob`/
-  `webfetch`/`websearch`/`read` `*` allow, then `read` env rules (`*.env` and
-  `*.env.*` ask, `*.env.example` allow — re-added at the agent layer so they
-  override the agent-layer blanket `read` allow, since agent layer follows base
-  layer), then `subagent *` deny, then `external_directory *` ask. Consequently
-  only `read`, `grep`, `glob` are advertised in Artemis today; `shell`,
-  `skill`, `todo`, `question`, `subagent`, and Cron tools are neither advertised
-  nor executable.
+System prompts follow OpenCode v1.19.4 V1 (`packages/opencode/src/agent/agent.ts`
+and its prompt files) with OpenCode-only passages omitted where noted:
+
+- `build` and `general` share one `defaultSystemPrompt` constant — OpenCode's
+  `session/prompt/default.txt` with only `opencode` renamed to `Artemis` and
+  OpenCode-only blocks omitted (help/feedback docs block, WebFetch docs-lookup
+  rule, `ls tool` watch-files example, and `<system-reminder>` note line).
+  `general` has no custom subagent paragraph; OpenCode v1.19.4's `general` and
+  `plan` likewise fall back to the model's default prompt.
+- `explore` uses `agent/prompt/explore.txt` verbatim (including `- Use Bash for
+  file operations like copying, moving, or listing directory contents`).
+- Hidden `compaction` uses `agent/prompt/compaction.txt` verbatim. Compaction
+  requests send **only** this resolved profile prompt as `System` (never the
+  running session's `build` prefix and without `<env>`, instruction files, MCP,
+  or skills). Summary instructions stay in `buildSummaryPrompt` appended as the
+  trailing user message, and the summarized history messages are unchanged.
+- Hidden `title` uses `agent/prompt/title.txt` verbatim. Title requests send
+  **only** this resolved profile prompt as `System` (no `<env>`/instructions/MCP/
+  skills); the user message stays the first user prompt text and title
+  normalization/truncation is unchanged.
+- Normal turns of `build`, `general`, and `explore` assemble the outer prefix in
+  OpenCode's order — `agent.Prompt`, `<env>` environment block, global/workspace/
+  configured `Instructions from: ...` blocks, MCP guidance, permitted skills —
+  joined by single `\n` without outer markdown headers.
+
+Built-in tool and permission rules (permission actions use canonical `bash` and
+`task` names):
+
+- `build` (`primary`): `question *` allowed; every tool is advertised (except
+  `CronPauseSelf` outside automation turns).
+- `general` (`subagent`): profile rules `question *` deny and `task *` deny, so
+  both tools are omitted from advertised tools and denied at execution; other
+  tools follow the base policy.
+- `explore` (`subagent`): `Tools` allowlist `read, grep, glob, bash` and profile
+  rules in order: `* *` deny, `grep`/`glob`/`bash` `*` allow, `read` `*` allow,
+  `read` env rules (`*.env` and `*.env.*` ask, `*.env.example` allow — re-asserted
+  at the agent layer after `read * allow`), `task *` deny, then
+  `external_directory *` ask. Consequently `read`, `grep`, `glob`, and `bash` are
+  advertised and executable; `edit`, `write`, `patch`, `skill`, `todo`,
+  `question`, `task`, and Cron tools are neither advertised nor executable.
+  Artemis has no `list`/`webfetch`/`websearch` tools, so those names do not appear
+  as dead allowlist or permission-rule entries.
 
 ## Settings page grouping and effective tool display
 
@@ -237,7 +247,7 @@ files, then enabled inline `agents` config; entries removed by `disabled` are
 absent). Its full contract is in [core-tools §1.6](core-tools.md#16-subagent-delegation):
 
 - Only profiles with `mode` `subagent` or `all` and `hidden: false` may run as a
-  subagent. `mode: primary` (`build`, `plan`, custom primary) and hidden profiles
+  subagent. `mode: primary` (`build`, custom primary) and hidden profiles
   are rejected before permission authorization; unknown or disabled IDs are
   `unknown_agent`.
 - The permission check is action `subagent` with resource **the selected profile

@@ -142,10 +142,10 @@ func TestShellDraftUploadsAttachmentsAfterCreate(t *testing.T) {
 	}
 }
 
-// TestShellDraftAppliesModelAndAgentBeforeThePrompt protects the ordering: a
-// draft's picker choices are PATCHed onto the created session before its
-// first prompt is admitted.
-func TestShellDraftAppliesModelAndAgentBeforeThePrompt(t *testing.T) {
+// TestShellDraftAppliesModelBeforePromptWithoutAgentPatch protects draft send
+// ordering: an explicit draft model pick is PATCHed before the first prompt,
+// while no agent override is ever PATCHed (session runs server default build).
+func TestShellDraftAppliesModelBeforePromptWithoutAgentPatch(t *testing.T) {
 	h := newDesktopHarness(t)
 	scriptDraftCreate(t, h, "plan the release")
 	h.fake.setModels(`{"models":[
@@ -175,18 +175,7 @@ func TestShellDraftAppliesModelAndAgentBeforeThePrompt(t *testing.T) {
 		t.Fatalf("choose the model: %v", err)
 	}
 	h.tt.Frame()
-	// Dismiss the still-open model popover and switch the draft to Plan via
-	// the /plan slash command (the agent dropdown no longer exists).
 	h.tt.Key(0, ui.KeyEscape)
-	h.tt.Frame()
-	if err := h.tt.Click("Message the agent…"); err != nil {
-		t.Fatalf("focus composer for /plan: %v", err)
-	}
-	h.tt.Type("/plan")
-	h.tt.Frame()
-	if err := h.tt.Click("/plan"); err != nil {
-		t.Fatalf("choose the /plan command: %v", err)
-	}
 	h.tt.Frame()
 
 	if err := h.tt.Click("Message the agent…"); err != nil {
@@ -197,14 +186,16 @@ func TestShellDraftAppliesModelAndAgentBeforeThePrompt(t *testing.T) {
 	awaitPanel(t, h, func(_ *ui.Tester) bool { return h.fake.postHits("/prompt") == 1 }, "the first prompt")
 
 	bodies := h.fake.postBodies("/" + draftTestSession)
-	if len(bodies) != 2 {
-		t.Fatalf("session updates = %d, want the model and agent picks: %v", len(bodies), bodies)
+	if len(bodies) != 1 {
+		t.Fatalf("session updates = %d (%v), want exactly the one model update and no agent update", len(bodies), bodies)
 	}
 	if !strings.Contains(bodies[0], `"model":"openai/gpt-other"`) {
 		t.Errorf("the model pick did not reach the session first: %s", bodies[0])
 	}
-	if !strings.Contains(bodies[1], `"agent":"plan"`) {
-		t.Errorf("the agent pick did not reach the session: %s", bodies[1])
+	for _, body := range bodies {
+		if strings.Contains(body, `"agent":`) {
+			t.Errorf("draft send PATCHed an agent override: %s", body)
+		}
 	}
 	create := h.fake.requestOrder("POST /api/v1/sessions")
 	update := h.fake.requestOrder("PATCH /api/v1/sessions/" + draftTestSession)

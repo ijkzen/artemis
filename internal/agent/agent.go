@@ -185,9 +185,6 @@ type Options struct {
 	// MaxSubagentDepth bounds child-session nesting. Zero uses
 	// DefaultMaxSubagentDepth.
 	MaxSubagentDepth int64
-	// PlanDir is the plan directory the built-in plan profile may write plan
-	// files into. Empty uses definition.PlanDirectory("").
-	PlanDir string
 	// MaxSubagentFanOut bounds active child sessions per parent. Zero uses
 	// DefaultMaxSubagentFanOut.
 	MaxSubagentFanOut int
@@ -239,6 +236,10 @@ type Options struct {
 	// one step reuse that step's resolved context. Nil sends no prefix, which
 	// is the pre-definition build's behavior.
 	SystemPrompt func(ctx context.Context, turn TurnRequest) (*TurnContext, error)
+	// CompactionSystemPrompt resolves the compaction agent profile's own system
+	// prompt for a workspace (without environment, instruction, MCP, or skill
+	// sections). Nil falls back to the built-in compaction profile prompt.
+	CompactionSystemPrompt func(ctx context.Context, workspaceID string) (string, error)
 	// SubagentProfiles loads the workspace's resolved agent profiles for
 	// subagent selection and tool descriptions. Nil loads built-ins only.
 	SubagentProfiles func(ctx context.Context, workspaceID string) (map[string]definition.Agent, error)
@@ -394,9 +395,6 @@ func (o Options) withDefaults() Options {
 	}
 	if o.MaxSubagentDepth <= 0 {
 		o.MaxSubagentDepth = DefaultMaxSubagentDepth
-	}
-	if o.PlanDir == "" {
-		o.PlanDir = definition.PlanDirectory("")
 	}
 	if o.MaxSubagentFanOut <= 0 {
 		o.MaxSubagentFanOut = DefaultMaxSubagentFanOut

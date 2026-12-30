@@ -181,7 +181,7 @@ func TestDaemonSubagentCatalogModelValidationAndProfileModel(t *testing.T) {
 		{"unknown provider model", map[string]any{"agent": "general", "model": "other/model"}, "model_unavailable"},
 		{"agent invalid variant", map[string]any{"agent": "badmodel"}, "model_variant_unavailable"},
 		{"unknown agent", map[string]any{"agent": "unknown-agent"}, "unknown_agent"},
-		{"primary agent", map[string]any{"agent": "plan"}, "invalid_agent"},
+		{"primary agent", map[string]any{"agent": "build"}, "invalid_agent"},
 	}
 	for _, tc := range badCases {
 		t.Run(tc.name, func(t *testing.T) {

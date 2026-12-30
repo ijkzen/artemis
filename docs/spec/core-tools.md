@@ -245,7 +245,7 @@ contract, keeping Artemis's `<subagent>` result envelope and #2/#3 event orderin
   the tool's embedded JSON Schema, not an HTTP schema in `api/openapi.yaml`.
 - **Profile selection**: `agent` must resolve to a loaded, enabled workspace profile whose mode
   is `subagent` or `all` and whose `hidden` flag is false. Missing profiles fail with
-  `unknown_agent`; primary (`build`, `plan`, or custom primary) and hidden profiles fail with
+  `unknown_agent`; primary (`build`, or custom primary) and hidden profiles fail with
   `invalid_agent` (`Agent <id> cannot run as a subagent`) before the permission gate. Profiles
   removed by `disabled` do not load and are unknown.
 - **Permission**: `Subagent.PrepareContext` validates the profile before the gate and emits
@@ -1194,7 +1194,7 @@ not imply or introduce Code Mode.
   `edit` check per canonical target path (`Candidates` relative + canonical, `FoldCase` from jail),
   with `Metadata` `{filepath (comma-joined target resources), diff (joined patches), files: [FileDiff]}`.
   Like V2 (`options.permission: "edit"`, action `"edit"`), `patch` consults the `edit` action, so
-  `plan`/`explore` profiles' `edit` deny hides it (`contextsnapshot.toolActions`) and denies its calls.
+  the `explore` profile's blanket `* *` deny hides it (`contextsnapshot.toolActions`) and denies its calls.
 - **Phase 2 — `Run`**: acquires `env.Locks.LockAll` on all source and destination canonical paths in
   sorted order (deduplicated; never held during permission asks), then **re-reads and re-derives all
   hunks from current disk under those locks before any write**. An external change during the

@@ -1806,13 +1806,10 @@ func (d *Desktop) modelsSource() []ModelOption {
 }
 
 // liveAgent is the profile whose default model pair previews in the
-// composer: the open session's agent, or the draft's explicit pick — else
-// Build. The agent itself is never shown in the composer.
+// composer: the open session's agent, or Build for a draft. The agent itself
+// is never shown in the composer.
 func (d *Desktop) liveAgent() string {
 	if d.draftWorkspace != "" {
-		if draft := d.currentDraft(); draft != nil {
-			return clientui.ResolveAgentSelection(draft.agent)
-		}
 		return clientui.ResolveAgentSelection("")
 	}
 	_, proj, ok := d.activeSession()
@@ -2196,29 +2193,6 @@ func (d *Desktop) applyModel(reference string) {
 		if err != nil {
 			d.onMain(func() { d.composer.model = "" })
 		}
-	}()
-}
-
-// applyAgent applies one agent profile to the open session. The session's
-// agent event the server appends is the truth the picker shows; a running
-// execution picks the new profile up at its next step. In a draft the pick is
-// held for the session the first prompt creates, persisted beside the draft's
-// text and model pick.
-func (d *Desktop) applyAgent(agent string) {
-	if d.draftWorkspace != "" {
-		if draft := d.currentDraft(); draft != nil {
-			draft.agent = agent
-			d.applyComposerDraftEntry(d.draftWorkspace, d.composer.prompt(), draft.model, agent)
-		}
-		return
-	}
-	server, session, ok := d.activeSession()
-	if !ok {
-		return
-	}
-	go func() {
-		_, _ = server.Connection().UpdateSession(context.Background(),
-			session.Session.ID, clientcore.UpdateSessionAgent(agent))
 	}()
 }
 

@@ -71,10 +71,10 @@ func TestBuildPromptMatchesAlignedOpenCodeContract(t *testing.T) {
 		}
 	}
 
-	general := strings.ToLower(agents["general"].Prompt)
-	for _, n := range []string{"parent's conversation", "file paths", "checks you actually ran"} {
-		if !strings.Contains(general, n) {
-			t.Errorf("general prompt missing delegation contract phrase %q", n)
-		}
+	if agents["general"].Prompt != agents["build"].Prompt {
+		t.Errorf("general prompt must equal build aligned default prompt verbatim")
+	}
+	if strings.Contains(strings.ToLower(agents["general"].Prompt), "focused subagent") {
+		t.Errorf("general prompt still carries the legacy custom subagent paragraph")
 	}
 }

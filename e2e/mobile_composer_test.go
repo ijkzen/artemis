@@ -78,16 +78,13 @@ func TestMobileModelPickerSelectsModelAndEffort(t *testing.T) {
 }
 
 // TestMobileSlashPlanAndBuildSwitchProfileWithoutAgentChip proves the mobile
-// composer has no agent chip and that /plan and /build local commands switch
-// the session profile on the server, with Plan sticking across plain turns
-// until /build (OpenCode's sticky agent semantics).
+// composer has no agent chip and no /plan or /build local slash rows, and a
+// plain prompt stays on Build.
 func TestMobileSlashPlanAndBuildSwitchProfileWithoutAgentChip(t *testing.T) {
 	t.Parallel()
 
 	mf := startMobile(t, mobileOptions{
 		stub: []stubTurn{
-			{Text: []string{"alpha plan done"}},
-			{Text: []string{"second plan done"}},
 			{Text: []string{"build turn done"}},
 		},
 		workspaceFiles: map[string]string{"README.md": "# agent\n"},
@@ -97,51 +94,34 @@ func TestMobileSlashPlanAndBuildSwitchProfileWithoutAgentChip(t *testing.T) {
 	mf.waitTree(5*time.Second, "no agent chip in mobile composer", func(s *treeSnapshot) bool {
 		return s.byKey("agent-picker") == nil && s.byLabelPrefix("Agent: ") == nil
 	})
-	sessionAgent := func() string {
-		var list struct {
-			Items []struct {
-				Agent string `json:"agentID"`
-			} `json:"items"`
-		}
-		if err := mf.primary.api.do("GET", "/api/v1/sessions", nil, &list); err != nil || len(list.Items) != 1 {
-			t.Fatalf("sessions list = %+v err=%v, want one session", list, err)
-		}
-		return list.Items[0].Agent
-	}
-	runSlash := func(cmd, key string) {
-		t.Helper()
-		mf.typeComposer(cmd)
-		row := mf.waitTree(10*time.Second, "slash row "+key, func(s *treeSnapshot) bool {
-			return s.byKey(key) != nil
-		}).byKey(key)
-		mf.pressNode(row)
-	}
 
-	runSlash("/plan", "slash-row-command-plan")
-	mf.sendPrompt("Plan this change")
-	mf.waitTree(30*time.Second, "the plan turn to finish", func(s *treeSnapshot) bool {
-		return composerIdle(s) && s.hasText("alpha plan done")
+	mf.typeComposer("/")
+	snap := mf.waitTree(10*time.Second, "slash command rows", func(s *treeSnapshot) bool {
+		return s.byKey("slash-row-command-init") != nil || s.byKey("slash-row-command-reload") != nil
 	})
-	if got := sessionAgent(); got != "plan" {
-		t.Fatalf("after /plan session agent = %q, want plan", got)
+	if snap.byKey("slash-row-command-plan") != nil || snap.byKey("slash-row-command-build") != nil {
+		t.Fatalf("slash panel still shows /plan or /build local command rows")
 	}
-
-	// A plain follow-up with no agent command still runs on Plan: sticky.
-	mf.sendPrompt("Keep planning")
-	mf.waitTree(30*time.Second, "the second plan turn to finish", func(s *treeSnapshot) bool {
-		return composerIdle(s) && s.hasText("second plan done")
+	mf.setEditorValue("")
+	mf.pressEscape()
+	mf.waitTree(5*time.Second, "composer cleared after slash check", func(s *treeSnapshot) bool {
+		return composerValue(s) == ""
 	})
-	if got := sessionAgent(); got != "plan" {
-		t.Errorf("after a plain follow-up session agent = %q, want still plan", got)
-	}
 
-	runSlash("/build", "slash-row-command-build")
 	mf.sendPrompt("Build this change")
 	mf.waitTree(30*time.Second, "the build turn to finish", func(s *treeSnapshot) bool {
 		return composerIdle(s) && s.hasText("build turn done")
 	})
-	if got := sessionAgent(); got != "build" {
-		t.Errorf("after /build session agent = %q, want build", got)
+	var list struct {
+		Items []struct {
+			Agent string `json:"agentID"`
+		} `json:"items"`
+	}
+	if err := mf.primary.api.do("GET", "/api/v1/sessions", nil, &list); err != nil || len(list.Items) != 1 {
+		t.Fatalf("sessions list = %+v err=%v, want one session", list, err)
+	}
+	if list.Items[0].Agent != "build" {
+		t.Errorf("session agent = %q, want build", list.Items[0].Agent)
 	}
 }
 

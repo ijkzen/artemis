@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ijkzen/artemis/internal/definition"
 	"github.com/ijkzen/artemis/internal/provider"
 	"github.com/ijkzen/artemis/internal/state"
 	"github.com/ijkzen/artemis/protocol"
@@ -319,6 +320,17 @@ func (r *Runtime) signalCompactionWaiters(id string) {
 	}
 }
 
+// compactionSystemPrompt resolves the compaction profile's standalone system
+// prompt, never the running session agent's system prefix.
+func (r *Runtime) compactionSystemPrompt(ctx context.Context, workspaceID string) string {
+	if r.opts.CompactionSystemPrompt != nil {
+		if system, err := r.opts.CompactionSystemPrompt(ctx, workspaceID); err == nil && strings.TrimSpace(system) != "" {
+			return system
+		}
+	}
+	return definition.Load(ctx, definition.Options{}).Agents[CompactionAgentID].Prompt
+}
+
 type compactionTarget struct {
 	workspaceID string
 	model       string
@@ -336,12 +348,10 @@ func (r *Runtime) compactionTargetFor(ctx context.Context, sessionID, workspaceI
 		target.model = execution.model
 		target.window = execution.contextWindow
 		target.outputLimit = execution.outputLimit
-		target.system = execution.system
 		target.agent = execution.agentID
 	}
 	if execution == nil && r.opts.SystemPrompt != nil {
 		if resolved, err := r.opts.SystemPrompt(ctx, TurnRequest{SessionID: sessionID, WorkspaceID: workspaceID}); err == nil && resolved != nil {
-			target.system = resolved.System
 			target.model = resolved.Model
 			target.window = resolved.ContextWindow
 			target.outputLimit = resolved.OutputLimit
@@ -350,6 +360,7 @@ func (r *Runtime) compactionTargetFor(ctx context.Context, sessionID, workspaceI
 			}
 		}
 	}
+	target.system = r.compactionSystemPrompt(ctx, workspaceID)
 	if target.model == "" && r.opts.ModelForSession != nil {
 		target.model = r.opts.ModelForSession(ctx, sessionID)
 	}

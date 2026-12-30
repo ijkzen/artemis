@@ -56,8 +56,6 @@ func agentsWireList() string {
 	}
 	items := []map[string]any{
 		builtin("build", "Build", "primary", "The default agent. Executes tools based on configured permissions.", nil, full, true, nil),
-		builtin("plan", "Plan", "primary", "Read-only agent for exploring the codebase and planning work before implementation.",
-			nil, full, true, map[string]bool{"edit": true, "write": true, "patch": true}),
 		builtin("general", "General", "subagent", "General-purpose subagent.", nil, generalTools, false, nil),
 		builtin("explore", "Explore", "subagent", "Fast explore subagent.",
 			[]string{"read", "grep", "glob", "webfetch", "websearch"}, []string{"glob", "grep", "read"}, false, nil),
@@ -188,7 +186,7 @@ func TestAgentsSettingsSeparatesPrimaryAndSubagents(t *testing.T) {
 	texts := tt.Texts()
 	for _, want := range []string{
 		"Primary agents", "Subagents",
-		"Agents you talk to directly in a session. New sessions start on Build; /plan and /build switch the agent.",
+		"Agents you talk to directly in a session. New sessions start on Build.",
 		"Agents a primary agent spawns through the task tool. Built-in subagents: General and Explore.",
 	} {
 		if !textsContain(texts, want) {
@@ -206,7 +204,7 @@ func TestAgentsSettingsSeparatesPrimaryAndSubagents(t *testing.T) {
 		}
 	}
 
-	// Mode membership: build/plan only primary, explore/general only subagent,
+	// Mode membership: build only primary, explore/general only subagent,
 	// and `all` (solo, inline config) in BOTH with distinct accessible names.
 	// Presence in the accessibility tree is checked without a Bounds filter:
 	// the defaults card sits above the groups, and the lower rows sit below
@@ -255,8 +253,8 @@ func TestAgentsSettingsSeparatesPrimaryAndSubagents(t *testing.T) {
 			t.Errorf("disclosure %q starts expanded, want collapsed", info.Name)
 		}
 	}
-	if len(disclosureNames) != 9 {
-		t.Errorf("disclosures = %d, want 9 (9 row instances), names %v", len(disclosureNames), disclosureNames)
+	if len(disclosureNames) != 8 {
+		t.Errorf("disclosures = %d, want 8 (8 row instances), names %v", len(disclosureNames), disclosureNames)
 	}
 	if hasExactText(tt, "grep") {
 		t.Errorf("collapsed rows must not build their tool list yet")
@@ -282,10 +280,10 @@ func TestAgentsToolsDisclosureAnimatesOpenAndClose(t *testing.T) {
 
 	const buildToggle = "Tools for Build (Primary agents): All tools"
 	y0 := -1.0
-	if rect, ok := tt.Find("Plan"); ok {
+	if rect, ok := tt.Find("Subagents"); ok {
 		y0 = float64(rect.Y)
 	} else {
-		t.Fatalf("Plan row anchor not found")
+		t.Fatalf("Subagents group header anchor not found")
 	}
 	clickDisclosure := func(label string) {
 		t.Helper()
@@ -304,13 +302,13 @@ func TestAgentsToolsDisclosureAnimatesOpenAndClose(t *testing.T) {
 	if !ok || !midOpenInfo.Expanded {
 		t.Fatalf("mid-open disclosure should report Expanded=true: ok=%v info=%+v", ok, midOpenInfo)
 	}
-	rectMid, ok := tt.Find("Plan")
+	rectMid, ok := tt.Find("Subagents")
 	if !ok {
-		t.Fatal("Plan anchor missing mid-open")
+		t.Fatal("Subagents anchor missing mid-open")
 	}
 	yMidOpen := float64(rectMid.Y)
 	if yMidOpen <= y0+1 {
-		t.Fatalf("mid-open Plan Y = %v, want grown past %v during animation", yMidOpen, y0)
+		t.Fatalf("mid-open Subagents Y = %v, want grown past %v during animation", yMidOpen, y0)
 	}
 	if !hasExactText(tt, "grep") {
 		t.Fatalf("opening panel should already mount tool list lines mid-animation")
@@ -318,10 +316,10 @@ func TestAgentsToolsDisclosureAnimatesOpenAndClose(t *testing.T) {
 
 	tt.Advance(300 * time.Millisecond)
 	tt.Frame()
-	rectOpen, _ := tt.Find("Plan")
+	rectOpen, _ := tt.Find("Subagents")
 	yOpen := float64(rectOpen.Y)
 	if yOpen <= yMidOpen+1 {
-		t.Fatalf("open Plan Y = %v, want further grown past mid-animation %v", yOpen, yMidOpen)
+		t.Fatalf("open Subagents Y = %v, want further grown past mid-animation %v", yOpen, yMidOpen)
 	}
 	if !hasExactText(tt, "· ask") {
 		t.Fatalf("Build's ask-by-default Cron tools should carry the inline · ask chip suffix")
@@ -370,10 +368,10 @@ func TestAgentsToolsDisclosureAnimatesOpenAndClose(t *testing.T) {
 	if !ok || midCloseInfo.Expanded {
 		t.Fatalf("mid-close disclosure should report Expanded=false: ok=%v info=%+v", ok, midCloseInfo)
 	}
-	rectCloseMid, _ := tt.Find("Plan")
+	rectCloseMid, _ := tt.Find("Subagents")
 	yCloseMid := float64(rectCloseMid.Y)
 	if yCloseMid >= yOpen-1 || yCloseMid <= y0+1 {
-		t.Fatalf("mid-close Plan Y = %v, want shrinking between open %v and closed %v", yCloseMid, yOpen, y0)
+		t.Fatalf("mid-close Subagents Y = %v, want shrinking between open %v and closed %v", yCloseMid, yOpen, y0)
 	}
 	if !hasExactText(tt, "grep") {
 		t.Fatalf("mid-close panel content must stay mounted until height reaches 0")
@@ -381,10 +379,10 @@ func TestAgentsToolsDisclosureAnimatesOpenAndClose(t *testing.T) {
 
 	tt.Advance(300 * time.Millisecond)
 	tt.Frame()
-	rectEnd, _ := tt.Find("Plan")
+	rectEnd, _ := tt.Find("Subagents")
 	diff := float64(rectEnd.Y) - y0
 	if diff < -1 || diff > 1 {
-		t.Fatalf("settled closed Plan Y = %v, want back at initial %v", rectEnd.Y, y0)
+		t.Fatalf("settled closed Subagents Y = %v, want back at initial %v", rectEnd.Y, y0)
 	}
 	if hasExactText(tt, "grep") {
 		t.Fatalf("fully closed panel must unbuild its tool list")

@@ -188,15 +188,14 @@ func TestSlashReloadRefreshesExternalCommandFiles(t *testing.T) {
 	})
 }
 
-// TestAgentProfileSelectionReachesModelRequest protects agent switching on
-// the wire without an agent dropdown: /plan switches the session to the
-// read-only Plan profile (and sticks), and /build switches it back.
+// TestAgentProfileSelectionReachesModelRequest verifies the aligned build
+// and title prompts reach model requests: build carries Artemis default.txt
+// plus <env>, and the title side-call carries only title.txt without <env>.
 func TestAgentProfileSelectionReachesModelRequest(t *testing.T) {
 	t.Parallel()
 
 	f := startApp(t, startOptions{
 		stub: []stubTurn{
-			{Text: []string{"plan reply"}},
 			{Text: []string{"build reply"}},
 		},
 		workspaceFiles:    map[string]string{"README.md": "# e2e workspace\n"},
@@ -205,64 +204,41 @@ func TestAgentProfileSelectionReachesModelRequest(t *testing.T) {
 	f.pressNode(f.waitProjectRow("workspace", 10*time.Second))
 	f.waitComposer()
 	f.focusComposer()
-	f.typeRaw("/plan")
-	f.waitTree(5*time.Second, "the /plan local command row", func(s *treeSnapshot) bool {
-		return s.byKey("slash-row-command-plan") != nil
-	})
-	f.press("slash-row-command-plan")
-	f.waitTree(5*time.Second, "no agent chip after /plan", func(s *treeSnapshot) bool {
-		return s.byKey("agent-picker") == nil && s.byLabelPrefix("Agent: ") == nil
-	})
-
-	f.typeComposer("plan the change")
-	f.press("primary-send")
-	f.waitTree(20*time.Second, "the plan turn to complete", func(s *treeSnapshot) bool {
-		return composerIdle(s) && s.hasText("plan reply")
-	})
-	sawPlan := false
-	for _, req := range f.stub.recorded() {
-		if strings.Contains(req.System, "Write a short session title") {
-			continue
-		}
-		if strings.Contains(strings.Join(req.userTexts(), "\n"), "plan the change") {
-			if !strings.Contains(req.System, "You are in Plan mode") {
-				t.Fatalf("the model system prompt did not carry the Plan profile's prompt: %q", req.System[:min(len(req.System), 200)])
-			}
-			sawPlan = true
-		}
-	}
-	if !sawPlan {
-		t.Fatal("no model request carried the /plan-switched prompt")
-	}
-
-	// Switch back with /build: the next turn no longer runs Plan's prompt.
-	f.focusComposer()
-	f.typeRaw("/build")
-	f.waitTree(5*time.Second, "the /build local command row", func(s *treeSnapshot) bool {
-		return s.byKey("slash-row-command-build") != nil
-	})
-	f.press("slash-row-command-build")
 	f.typeComposer("build the change")
 	f.press("primary-send")
 	f.waitTree(20*time.Second, "the build turn to complete", func(s *treeSnapshot) bool {
 		return composerIdle(s) && s.hasText("build reply")
 	})
-	sawBuild := false
-	for _, req := range f.stub.recorded() {
-		if strings.Contains(req.System, "Write a short session title") {
-			continue
-		}
-		if strings.Contains(strings.Join(req.userTexts(), "\n"), "build the change") {
-			if strings.Contains(req.System, "You are in Plan mode") {
-				t.Fatalf("after /build the model request still used the Plan system prompt")
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		sawBuild := false
+		sawTitle := false
+		for _, req := range f.stub.recorded() {
+			if strings.Contains(req.System, "You are a title generator.") {
+				if strings.Contains(req.System, "<env>") || strings.Contains(req.System, "You are Artemis, an interactive CLI tool") {
+					t.Fatalf("title request system still carries outer sections: %q", req.System[:min(len(req.System), 200)])
+				}
+				sawTitle = true
 			}
-			sawBuild = true
+			if strings.Contains(strings.Join(req.userTexts(), "\n"), "build the change") {
+				if !strings.Contains(req.System, "You are Artemis, an interactive CLI tool") ||
+					!strings.Contains(req.System, "# Tone and style") ||
+					!strings.Contains(req.System, "<env>") ||
+					strings.Contains(req.System, "You are in Plan mode") {
+					t.Fatalf("main model system prompt is not aligned build prompt: %q", req.System[:min(len(req.System), 200)])
+				}
+				sawBuild = true
+			}
 		}
+		if sawBuild && sawTitle {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("missing recorded requests: build=%v title=%v", sawBuild, sawTitle)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
-	if sawBuild {
-		return
-	}
-	t.Error("no model request carried the /build-switched prompt")
 }
 
 // TestSettingsDefaultModelReachesModelRequest protects the Settings to

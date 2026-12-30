@@ -239,15 +239,11 @@ func (m *Mobile) modelsSource() []ModelOption {
 }
 
 // liveAgent is the profile whose default model pair previews in the
-// composer: the open session's agent, or the draft's explicit pick — else
-// Build. The agent itself is never shown in the composer.
+// composer: the open session's agent, or Build for a draft. The agent itself
+// is never shown in the composer.
 func (m *Mobile) liveAgent() string {
-	if top, active := m.draftActive(); active {
-		own := ""
-		if draft := m.drafts[string(top.workspace)]; draft != nil {
-			own = draft.agent
-		}
-		return clientui.ResolveAgentSelection(own)
+	if _, active := m.draftActive(); active {
+		return clientui.ResolveAgentSelection("")
 	}
 	_, proj, ok := m.activeSession()
 	if !ok {
@@ -599,33 +595,6 @@ func (m *Mobile) applyModel(reference string) {
 			session.Session.ID, clientcore.UpdateSessionModel(reference)); err != nil {
 			m.onMain(func() { m.composer.model = "" })
 		}
-	}()
-}
-
-// applyAgent applies one agent profile to the open session. In a draft the
-// pick is held for the session the first prompt creates.
-func (m *Mobile) applyAgent(agent string) {
-	if top, active := m.draftActive(); active {
-		if m.drafts == nil {
-			m.drafts = map[string]*mobileDraft{}
-		}
-		draft := m.drafts[string(top.workspace)]
-		if draft == nil {
-			draft = &mobileDraft{}
-			m.drafts[string(top.workspace)] = draft
-		}
-		draft.agent = agent
-		m.applyComposerDraftEntry(string(top.workspace), m.composer.prompt(),
-			m.composer.DraftDocument(), draft.model, agent)
-		return
-	}
-	server, session, ok := m.activeSession()
-	if !ok {
-		return
-	}
-	go func() {
-		_, _ = server.Connection().UpdateSession(context.Background(),
-			session.Session.ID, clientcore.UpdateSessionAgent(agent))
 	}()
 }
 

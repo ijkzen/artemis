@@ -106,20 +106,17 @@ func (m *Mobile) restoreDraft(workspace string) {
 }
 
 // sendDraft turns the open draft into a session and sends its first prompt:
-// create, apply the draft's model and agent picks, upload its attachments,
+// create, apply the draft's model pick, upload its attachments,
 // then send. A failure deletes the session it created and restores the
 // draft and its composer.
 func (m *Mobile) sendDraft(server *clientcore.ServerCore, workspace, text string, delivery clientcore.InboxDelivery, files []AttachedFile) {
 	draft := m.drafts[workspace]
-	agent := ""
 	// The restore path puts back what the user picked, not what the
-	// resolver chose for them.
-	rawModel, rawAgent := "", ""
+	// resolver chose for them. Drafts never override the session agent:
+	// new sessions run the server-side Build default.
+	rawModel := ""
 	if draft != nil {
-		// Only an explicit /plan or /build pick overrides the new session's
-		// server-side Build default; an untouched draft writes no agent.
-		rawModel, rawAgent = draft.model, draft.agent
-		agent = draft.agent
+		rawModel = draft.model
 	}
 	excerpt := clientui.SessionExcerpt(text)
 	if excerpt == "" && len(files) > 0 {
@@ -133,7 +130,7 @@ func (m *Mobile) sendDraft(server *clientcore.ServerCore, workspace, text string
 		if err != nil {
 			m.onMain(func() {
 				m.composer.sending = false
-				m.restoreFailedDraft(workspace, text, files, rawModel, rawAgent)
+				m.restoreFailedDraft(workspace, text, files, rawModel, "")
 				m.composerError(msgNow("sidebar.createSessionFailed", map[string]any{"error": err.Error()}))
 			})
 			return
@@ -158,7 +155,7 @@ func (m *Mobile) sendDraft(server *clientcore.ServerCore, workspace, text string
 					m.activeSessionID = ""
 				}
 				m.mu.Unlock()
-				m.restoreFailedDraft(workspace, text, files, rawModel, rawAgent)
+				m.restoreFailedDraft(workspace, text, files, rawModel, "")
 				m.composerError(msgNow("composer.startFailed", map[string]any{"error": err.Error()}))
 			})
 		}
@@ -166,12 +163,6 @@ func (m *Mobile) sendDraft(server *clientcore.ServerCore, workspace, text string
 		// project pair (or leaves session.model empty for the agent default).
 		if rawModel != "" {
 			if _, err := server.Connection().UpdateSession(ctx, id, clientcore.UpdateSessionModel(rawModel)); err != nil {
-				fail(err)
-				return
-			}
-		}
-		if agent != "" {
-			if _, err := server.Connection().UpdateSession(ctx, id, clientcore.UpdateSessionAgent(agent)); err != nil {
 				fail(err)
 				return
 			}

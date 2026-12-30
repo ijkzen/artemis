@@ -406,9 +406,9 @@ func (co *mobileComposer) slashActive() bool {
 }
 
 // slashEntries is the panel's rows, grouped as the reference's: the
-// workspace's commands (including the local /plan and /build agent
-// commands), then its skills, each section's best matches first. Agent
-// switching lives in commands only — there is no agent section.
+// workspace's commands (including local /compact and /reload actions),
+// then its skills, each section's best matches first. There is no agent
+// section.
 func (co *mobileComposer) slashEntries() []clientui.SlashEntry {
 	if !co.slashActive() {
 		return nil

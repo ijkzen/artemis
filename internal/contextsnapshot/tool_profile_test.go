@@ -11,10 +11,9 @@ import (
 )
 
 // TestToolProfileFilterMatchesTurnDenyRules checks the settings-facing
-// ToolProfileFilter against the exact deny lists turns derive: build and plan
-// deny nothing from advertising (plan's edit allow in planDir keeps edit tools
-// visible), general drops question and subagent, and explore drops every
-// built-in tool except read, glob, and grep.
+// ToolProfileFilter against the exact deny lists turns derive: build denies
+// nothing from advertising, general drops question and task, and explore drops
+// every built-in tool except read, glob, grep, and bash.
 func TestToolProfileFilterMatchesTurnDenyRules(t *testing.T) {
 	t.Parallel()
 
@@ -34,33 +33,30 @@ func TestToolProfileFilterMatchesTurnDenyRules(t *testing.T) {
 	if len(buildDeny) != 0 {
 		t.Errorf("build denyTools = %v, want empty", buildDeny)
 	}
-
-	planDeny, planEval := denyFor("plan")
-	if len(planDeny) != 0 {
-		t.Errorf("plan denyTools = %v, want empty (edit stays advertised)", planDeny)
-	}
-	if planEval.WhollyDenied(permission.ActionEdit) || planEval.AccessSummary(permission.ActionEdit) != "partial" {
-		t.Errorf("plan edit filter summary wrong: WhollyDenied=%v summary=%q",
-			planEval.WhollyDenied(permission.ActionEdit), planEval.AccessSummary(permission.ActionEdit))
+	if _, ok := set.Agents["plan"]; ok {
+		t.Fatal("built-in plan profile still present in LoadAgents")
 	}
 
 	generalDeny, _ := denyFor("general")
 	if !slices.Equal(generalDeny, []string{"question", "task"}) {
-		t.Errorf("general denyTools = %v, want [question subagent]", generalDeny)
+		t.Errorf("general denyTools = %v, want [question task]", generalDeny)
 	}
 
-	exploreDeny, _ := denyFor("explore")
+	exploreDeny, exploreEval := denyFor("explore")
 	wantExploreDeny := []string{
 		"CronCreate", "CronDelete", "CronList", "CronPauseSelf", "CronUpdate",
-		"edit", "patch", "question", "bash", "skill", "task", "todo", "write",
+		"edit", "patch", "question", "skill", "task", "todo", "write",
 	}
 	slices.Sort(wantExploreDeny)
 	if !slices.Equal(exploreDeny, wantExploreDeny) {
 		t.Errorf("explore denyTools = %v, want %v", exploreDeny, wantExploreDeny)
 	}
-	for _, kept := range []string{"read", "glob", "grep"} {
+	for _, kept := range []string{"read", "glob", "grep", "bash"} {
 		if slices.Contains(exploreDeny, kept) {
-			t.Errorf("explore denyTools must not contain search tool %q", kept)
+			t.Errorf("explore denyTools must not contain %q", kept)
 		}
+	}
+	if exploreEval.WhollyDenied(permission.ActionShell) || exploreEval.Evaluate(permission.ActionShell, []string{"ls"}, false).Effect != permission.Allow {
+		t.Errorf("explore bash must be allowed by evaluator")
 	}
 }

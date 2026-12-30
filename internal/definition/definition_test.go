@@ -54,12 +54,13 @@ func TestBuiltinsProvideEveryProfile(t *testing.T) {
 		mode   string
 	}{
 		"build":      {mode: definition.ModePrimary},
-		"plan":       {mode: definition.ModePrimary},
 		"general":    {mode: definition.ModeSubagent},
 		"explore":    {mode: definition.ModeSubagent},
 		"compaction": {hidden: true},
 		"title":      {hidden: true},
-		"summary":    {hidden: true},
+	}
+	if len(set.Agents) != len(want) {
+		t.Errorf("built-in count = %d (%v), want exactly %d", len(set.Agents), set.Agents, len(want))
 	}
 	for id, expected := range want {
 		agent, ok := set.Agents[id]
@@ -81,17 +82,11 @@ func TestBuiltinsProvideEveryProfile(t *testing.T) {
 		t.Errorf("compaction agent tools = %v deny = %v, want no tools", agent.Tools, agent.DenyTools)
 	}
 	if agent := set.Agents["explore"]; agent.Tools == nil || !hasRule(agent.Rules, permission.ActionAll, permission.Deny) {
-		t.Errorf("explore profile = tools %v rules %+v, want V2 search allowlist after blanket deny", agent.Tools, agent.Rules)
+		t.Errorf("explore profile = tools %v rules %+v, want allowlist after blanket deny", agent.Tools, agent.Rules)
 	}
 	if agent := set.Agents["general"]; !hasRule(agent.Rules, permission.ActionQuestion, permission.Deny) ||
 		!hasRule(agent.Rules, permission.ActionSubagent, permission.Deny) {
-		t.Errorf("general rules = %+v, want question and subagent denied", agent.Rules)
-	}
-	// OpenCode V2 plan.ts allows shell by base wildcard and restricts only
-	// edit to the plan directory via a narrower allow after `edit * deny`.
-	if agent := set.Agents["plan"]; hasRule(agent.Rules, permission.ActionShell, permission.Ask) ||
-		!hasRule(agent.Rules, permission.ActionEdit, permission.Allow) {
-		t.Errorf("plan rules = %+v, want plan-dir edit allow and no shell ask", agent.Rules)
+		t.Errorf("general rules = %+v, want question and task denied", agent.Rules)
 	}
 }
 
@@ -550,11 +545,11 @@ func TestProjectAgentThatOnlyAllowsKeepsTheBuiltinRules(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
-	path := filepath.Join(dir, "agents", "plan.md")
+	path := filepath.Join(dir, "agents", "general.md")
 	writeFile(t, path, `---
-description: Loosened plan
+description: Loosened general
 permission:
-  edit: allow
+  question: allow
 ---
 Inspect the workspace.
 `)
@@ -562,26 +557,26 @@ Inspect the workspace.
 		Root: dir,
 		Home: dir,
 		Definitions: []config.Definition{
-			definitionFor(t, path, config.DefinitionAgent, "plan", config.ScopeProject),
+			definitionFor(t, path, config.DefinitionAgent, "general", config.ScopeProject),
 		},
 	})
-	plan := set.Agents["plan"]
-	// The project file's blanket `edit: allow` on "*" must be dropped, while
-	// the built-in plan layer's narrow plan-directory allow and "*" deny stay.
-	hasStarEditAllow := false
-	for _, rule := range plan.Rules {
-		if rule.Action == permission.ActionEdit && rule.Resource == "*" && rule.Effect == permission.Allow {
-			hasStarEditAllow = true
+	general := set.Agents["general"]
+	// The project file's blanket `question: allow` must be dropped (leaving nil
+	// rules after dropProjectAllows so mergeAgent keeps the built-in's rules).
+	hasQuestionAllow := false
+	for _, rule := range general.Rules {
+		if rule.Action == permission.ActionQuestion && rule.Effect == permission.Allow {
+			hasQuestionAllow = true
 		}
 	}
-	if hasStarEditAllow {
-		t.Errorf("rules = %+v, want the project star allow dropped", plan.Rules)
+	if hasQuestionAllow {
+		t.Errorf("rules = %+v, want the project question allow dropped", general.Rules)
 	}
-	if !hasRule(plan.Rules, permission.ActionEdit, permission.Deny) {
-		t.Errorf("rules = %+v, want the built-in plan layer kept after the drop", plan.Rules)
+	if !hasRule(general.Rules, permission.ActionQuestion, permission.Deny) {
+		t.Errorf("rules = %+v, want the built-in general question deny kept", general.Rules)
 	}
-	if !hasDiagnostic(set.Diagnostics, config.CodeScopeViolation, "agents.plan") {
-		t.Errorf("diagnostics = %+v, want %s for agents.plan", set.Diagnostics, config.CodeScopeViolation)
+	if !hasDiagnostic(set.Diagnostics, config.CodeScopeViolation, "agents.general") {
+		t.Errorf("diagnostics = %+v, want %s for agents.general", set.Diagnostics, config.CodeScopeViolation)
 	}
 }
 

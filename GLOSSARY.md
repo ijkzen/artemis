@@ -2,7 +2,7 @@
 
 The canonical vocabulary for Artemis. Definitions describe concepts, not implementation.
 
-- **Agent**: A configured behavior profile — model, instructions, tools, and permissions — that drives a session. Built-in profiles are `build`, `plan`, `general`, and `explore`; hidden `compaction`, `title`, and `summary` agents support the runtime.
+- **Agent**: A configured behavior profile — model, instructions, tools, and permissions — that drives a session. Built-in profiles are `build`, `general`, and `explore`; hidden `compaction` and `title` agents support the runtime.
 - **Hook**: An in-process extension point in the server runtime whose typed, mutable event payload mirrors an OpenCode V2 plugin hook event. Callbacks run in registration order, may be scoped to one provider, and are disposed as a unit; hooks are internal trusted Go code until an external plugin boundary defines its own trust model.
 - **Hook event**: The mutable payload a hook callback receives and edits, copying OpenCode's JSON field names, optionality, and tagged unions across the session, permission, shell, tool, and AI SDK domains. Some hook events remain schema-only where Artemis has no execution point yet.
 - **Workspace**: An explicitly registered root directory that owns its configuration, sessions, worktrees, PTYs, and permission rules. A workspace has a stable identity independent of its canonical root path; one root has at most one workspace. Deleting a workspace stops its managed work and removes its sessions and their history but never removes the registered root directory, worktree directories, or user files.

@@ -173,15 +173,27 @@ func startContractRuntime(t *testing.T, store *state.Store, model provider.Provi
 	})
 }
 
-// TestSubagentRunsSelectedGeneralAndExploreProfiles protects V2 profile
-// selection: the child runs its own prompt and tool filter rather than the
-// parent build profile's, and receives no parent transcript.
+// TestSubagentRunsSelectedGeneralAndExploreProfiles protects profile
+// selection: each child runs its own profile prompt and tool filter (general
+// shares build's default prompt and denies task; explore uses explore.txt and
+// allows bash while denying write), and children receive no parent transcript.
 func TestSubagentRunsSelectedGeneralAndExploreProfiles(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
 	store, _, session := openStore(t)
 	profiles := contractBuiltinProfiles(t)
+	if profiles["general"].Prompt != profiles["build"].Prompt {
+		t.Fatal("general profile prompt must equal build aligned default prompt")
+	}
+	hasUserText := func(messages []provider.Message, want string) bool {
+		for _, m := range messages {
+			if m.Role == provider.RoleUser && strings.Contains(m.Text, want) {
+				return true
+			}
+		}
+		return false
+	}
 	model := &contractProvider{fn: func(_ context.Context, req provider.Request) ([]provider.Event, error) {
 		switch {
 		case strings.Contains(req.System, profiles["explore"].Prompt):
@@ -193,12 +205,12 @@ func TestSubagentRunsSelectedGeneralAndExploreProfiles(t *testing.T) {
 					},
 					provider.ToolCall{
 						ID: "shell_1", Name: "bash",
-						Input: `{"command":"touch explore-shell-must-not-exist"}`,
+						Input: `{"command":"echo explore-bash-ok"}`,
 					},
 				), nil
 			}
 			return contractTextEvents("explore answer"), nil
-		case strings.Contains(req.System, profiles["general"].Prompt):
+		case hasUserText(req.Messages, "general-only task"):
 			return contractTextEvents("general answer"), nil
 		default:
 			if contractRoleCount(req.Messages, provider.RoleTool) >= 2 {
@@ -236,10 +248,8 @@ func TestSubagentRunsSelectedGeneralAndExploreProfiles(t *testing.T) {
 	if _, ok := byAgent["explore"]; !ok {
 		t.Fatalf("children by agent = %+v, want explore", byAgent)
 	}
-	for _, name := range []string{"explore-must-not-write.txt", "explore-shell-must-not-exist"} {
-		if _, err := os.Stat(filepath.Join(session.Directory, name)); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("explore child modified workspace (%s): %v", name, err)
-		}
+	if _, err := os.Stat(filepath.Join(session.Directory, "explore-must-not-write.txt")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("explore child write tool modified workspace: %v", err)
 	}
 
 	exploreChecked, generalChecked := false, false
@@ -248,18 +258,35 @@ func TestSubagentRunsSelectedGeneralAndExploreProfiles(t *testing.T) {
 		switch {
 		case strings.Contains(req.System, profiles["explore"].Prompt):
 			exploreChecked = true
-			for _, name := range []string{"write", "edit", "patch"} {
+			for _, name := range []string{"write", "edit", "patch", "task"} {
 				if _, ok := tools[name]; ok {
-					t.Errorf("explore advertised denied mutation tool %q", name)
+					t.Errorf("explore advertised denied tool %q", name)
 				}
 			}
-			for _, name := range []string{"read", "glob", "grep"} {
+			for _, name := range []string{"read", "glob", "grep", "bash"} {
 				if _, ok := tools[name]; !ok {
-					t.Errorf("explore did not advertise search/read tool %q", name)
+					t.Errorf("explore did not advertise allowed tool %q", name)
 				}
 			}
-		case strings.Contains(req.System, profiles["general"].Prompt):
+			if contractRoleCount(req.Messages, provider.RoleTool) > 0 {
+				var toolOut string
+				for _, m := range req.Messages {
+					if m.Role == provider.RoleTool {
+						toolOut += m.Text + "\n"
+					}
+				}
+				if !strings.Contains(toolOut, "explore-bash-ok") {
+					t.Errorf("explore bash call did not execute and return output: %q", toolOut)
+				}
+				if !strings.Contains(toolOut, "Unknown tool: write") {
+					t.Errorf("explore write call was not rejected as unknown tool: %q", toolOut)
+				}
+			}
+		case hasUserText(req.Messages, "general-only task"):
 			generalChecked = true
+			if req.System != profiles["build"].Prompt {
+				t.Errorf("general child system prompt = %q, want exact shared build default prompt", req.System[:min(len(req.System), 120)])
+			}
 			for _, name := range []string{"bash", "write", "read"} {
 				if _, ok := tools[name]; !ok {
 					t.Errorf("general did not advertise %q: %v", name, tools)
@@ -267,6 +294,11 @@ func TestSubagentRunsSelectedGeneralAndExploreProfiles(t *testing.T) {
 			}
 			if _, ok := tools["task"]; ok {
 				t.Errorf("general advertised nested subagent: %v", tools)
+			}
+			for _, m := range req.Messages {
+				if m.Role == provider.RoleUser && strings.Contains(m.Text, "parent-only prompt") {
+					t.Errorf("general child saw parent transcript: %q", m.Text)
+				}
 			}
 		}
 	}
@@ -317,7 +349,6 @@ func TestSubagentRejectsPrimaryUnknownHiddenAndDeniedAgents(t *testing.T) {
 	}{
 		{"explore", "permission_denied"},
 		{"build", "invalid_agent"},
-		{"plan", "invalid_agent"},
 		{"does-not-exist", "unknown_agent"},
 		{"hidden-worker", "invalid_agent"},
 	}

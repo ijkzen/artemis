@@ -690,7 +690,6 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 	agentOpts = applyHarnessAgentSettings(agentOpts, globalSettings.Harness)
 	agentOpts.Logger = logger
 	agentOpts.Tools = tools
-	agentOpts.PlanDir = definition.PlanDirectory(opts.Home)
 	agentOpts.ForegroundJobs = jobsManager
 	agentOpts.Hooks = hooks
 	if agentOpts.Provider == nil {
@@ -786,6 +785,13 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 			AgentRules:    snapshot.Agent.Rules,
 		}, nil
 	}
+	agentOpts.CompactionSystemPrompt = func(ctx context.Context, workspaceID string) (string, error) {
+		set, err := turnContexts.Definitions(ctx, workspaceID)
+		if err != nil {
+			return "", err
+		}
+		return set.Agents[agent.CompactionAgentID].Prompt, nil
+	}
 	agentOpts.SubagentProfiles = func(ctx context.Context, workspaceID string) (map[string]definition.Agent, error) {
 		workspace, err := store.GetWorkspace(ctx, workspaceID)
 		if err != nil {
@@ -841,7 +847,7 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 			return nil, err
 		}
 		return &agent.TurnContext{
-			System:        snapshot.Prefix.Text,
+			System:        snapshot.Agent.Prompt,
 			Model:         snapshot.Model,
 			ContextWindow: snapshot.ContextWindow,
 			OutputLimit:   snapshot.OutputLimit,

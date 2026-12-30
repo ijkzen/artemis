@@ -261,7 +261,7 @@ func TestComposerPickersModelEffortAndContext(t *testing.T) {
 	})
 
 	// The composer has no agent dropdown and shows no current-agent indicator:
-	// the left action row holds attach alone (agent switching is /plan only).
+	// the left action row holds attach alone (there is no agent switcher).
 	f.waitTree(5*time.Second, "no agent picker chip in the composer", func(s *treeSnapshot) bool {
 		return s.byKey("agent-picker") == nil && s.byLabelPrefix("Agent: ") == nil
 	})

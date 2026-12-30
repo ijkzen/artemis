@@ -14,7 +14,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/ijkzen/artemis/internal/definition"
 	"github.com/ijkzen/artemis/internal/pathjail"
 	"github.com/ijkzen/artemis/internal/permission"
 	"github.com/ijkzen/artemis/internal/provider"
@@ -787,20 +786,6 @@ func (r *Runtime) executeToolCall(ctx context.Context, env *tool.Env, profile to
 
 	if failure != nil {
 		failType = failure.Type
-		// OpenCode V2 plan.ts execute.after rewrite: a Plan rule block on a
-		// file edit tool tells the model the plan directory instead of a bare
-		// rule-denied string so it does not retry outside that directory.
-		if env != nil && env.AgentID == "plan" &&
-			(call.Name == "edit" || call.Name == "write" || call.Name == "patch") &&
-			failure.Type == "permission_denied" && failure.Message == tool.RuleBlockedMessage {
-			planDir := r.opts.PlanDir
-			if planDir == "" {
-				planDir = definition.PlanDirectory("")
-			}
-			msg := fmt.Sprintf("Cannot use %s to modify files outside the Plan directory: %s", call.Name, planDir)
-			failure.Message = msg
-			failure.Content = []protocol.ToolContentPart{{Type: "text", Text: msg}}
-		}
 		// Failure type and Control classification come from tool.Runtime's
 		// deterministic mapping, never from whether ctx.Err() happened to win
 		// the race before this goroutine observed the failure.

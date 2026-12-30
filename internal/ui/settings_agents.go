@@ -263,7 +263,7 @@ func (d *Desktop) agentsSettings(c *ui.Context) {
 // the model a turn falls back to. It is the server's global config, written
 // the moment a choice lands — the control shows the choice at once, and a
 // refused write comes back as the card's error and resyncs it. New sessions
-// always start on the Build agent (or Plan via /plan); there is no default
+// always start on the Build agent; there is no default
 // agent setting.
 func (d *Desktop) agentDefaultsCard(c *ui.Context) {
 	t := c.Theme()

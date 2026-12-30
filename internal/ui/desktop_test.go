@@ -806,16 +806,9 @@ func TestShellStaleProjectionIsNotRendered(t *testing.T) {
 	h.fake.publish(fmt.Sprintf(
 		`{"id":"evt_0192f3a5-7b1c-7d2e-8f3a-123456789abc","created":12,"type":"message.created","data":{},`+
 			`"sessionID":%q,"durable":{"aggregateID":%q,"seq":101,"version":99}}`, wireSession, wireSession))
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		tt.Frame()
-		if tt.HasText("out of sync") && !tt.HasText("fix the failing test") {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the stale projection is still rendered as a transcript: %q", tt.Texts())
-		}
-	}
+	awaitSettings(t, tt, func() bool {
+		return tt.HasText("out of sync") && !tt.HasText("fix the failing test")
+	}, "the stale projection to replace the transcript with out-of-sync notice")
 
 	// A fresh sync read replaces the projection wholesale and the
 	// transcript returns.
@@ -823,16 +816,9 @@ func TestShellStaleProjectionIsNotRendered(t *testing.T) {
 	server.Connection().Suspend()
 	server.Connection().Resume()
 	awaitLive(t, server)
-	deadline = time.Now().Add(5 * time.Second)
-	for {
-		tt.Frame()
-		if tt.HasText("fix the failing test") && !tt.HasText("out of sync") {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the transcript did not return after a fresh sync: %q", tt.Texts())
-		}
-	}
+	awaitSettings(t, tt, func() bool {
+		return tt.HasText("fix the failing test") && !tt.HasText("out of sync")
+	}, "the transcript to return after a fresh sync")
 }
 
 // The shell's own composer sources are wired: the built-in agent profiles
@@ -882,27 +868,24 @@ func TestShellComposerSourcesWired(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 
-	// Agent switching goes through the /plan slash command (the composer no
-	// longer has an agent dropdown); choosing it PATCHes the session's agent.
+	// Plan mode and its slash switchers are removed: no local /plan or /build
+	// command rows exist in the slash panel, and typing /pl never PATCHes agent.
 	if err := tt.Click("Message the agent…"); err != nil {
-		t.Fatalf("focus the composer for /plan: %v", err)
+		t.Fatalf("focus the composer for slash check: %v", err)
 	}
-	tt.Type("/plan")
+	tt.Type("/pl")
 	tt.Frame()
-	if err := tt.Click("/plan"); err != nil {
-		t.Fatalf("/plan command row is not clickable: %v", err)
-	}
-	deadline = time.Now().Add(5 * time.Second)
-	for {
-		if body := h.fake.lastPost("/" + wireSession); strings.Contains(body, `"agent":"plan"`) {
-			break
+	for _, e := range h.d.composer.slashEntries() {
+		if (e.ID == "plan" || e.ID == "build") && e.Run != nil {
+			t.Errorf("unexpected local agent slash action in panel: %+v", e)
 		}
-		tt.Frame()
-		if time.Now().After(deadline) {
-			t.Fatalf("the /plan choice never reached the session: %s", h.fake.lastPost("/"+wireSession))
-		}
-		time.Sleep(5 * time.Millisecond)
 	}
+	for _, body := range h.fake.postBodies("/" + wireSession) {
+		if strings.Contains(body, `"agent":"plan"`) {
+			t.Errorf("typing /pl PATCHed session agent: %s", body)
+		}
+	}
+	h.d.composer.setPrompt("")
 }
 
 // The composer's attach hands the picked files over as chips. The shell's
@@ -1647,8 +1630,8 @@ func TestShellDraftMemoryOnly(t *testing.T) {
 }
 
 // The composer never shows the current agent — not in a fresh draft (even
-// with a configured defaultAgent of plan), nor in a draft switched to Plan
-// through /plan.
+// with a configured defaultAgent of plan) and not in an open session. No
+// local /plan or /build slash action exists.
 func TestShellDraftShowsNoCurrentAgentIndicator(t *testing.T) {
 	h := newDesktopHarness(t)
 	h.fake.setRoute(http.MethodGet, "/api/v1/config", http.StatusOK,
@@ -1665,19 +1648,24 @@ func TestShellDraftShowsNoCurrentAgentIndicator(t *testing.T) {
 	}
 	for _, label := range []string{"Agent: Build", "Agent: Plan"} {
 		if tt.HasText(label) {
-			t.Errorf("composer still shows %q: %q", label, tt.Texts())
+			t.Errorf("composer shows %q: %q", label, tt.Texts())
 		}
 	}
-	if draft := h.d.currentDraft(); draft != nil {
-		h.d.applyAgent("plan")
+	for _, a := range h.d.slashActions() {
+		if a.ID == "plan" || a.ID == "build" {
+			t.Errorf("slashActions still exposes %q", a.ID)
+		}
 	}
+	h.d.mu.Lock()
+	h.d.activeSessionID = wireSession
+	h.d.mu.Unlock()
 	tt.Frame()
-	if h.d.liveAgent() != "plan" {
-		t.Errorf("after /plan draft liveAgent = %q, want plan", h.d.liveAgent())
+	if got := h.d.liveAgent(); got != "build" {
+		t.Errorf("open session liveAgent = %q, want build", got)
 	}
-	for _, label := range []string{"Agent: Build", "Agent: Plan"} {
-		if tt.HasText(label) {
-			t.Errorf("composer shows current agent after /plan: %q", label)
+	for _, info := range tt.AccessAll() {
+		if strings.HasPrefix(info.Name, "Agent:") {
+			t.Errorf("composer shows a current-agent label: %q", info.Name)
 		}
 	}
 }

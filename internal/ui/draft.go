@@ -282,20 +282,17 @@ func (d *Desktop) draftBody(c *ui.Context) {
 }
 
 // sendDraft turns the open draft into a session and sends its first prompt:
-// create, apply the draft's model and agent picks, upload its attachments,
+// create, apply the draft's model pick, upload its attachments,
 // then send. A failure deletes the session it created and restores the draft
 // and its composer.
 func (d *Desktop) sendDraft(server *clientcore.ServerCore, serverID, workspace, text string, delivery clientcore.InboxDelivery, files []AttachedFile) {
 	draft := d.drafts[workspace]
-	agent := ""
 	// The restore path puts back what the user picked, not what the
-	// resolver chose for them.
-	rawModel, rawAgent := "", ""
+	// resolver chose for them. Drafts never override the session agent:
+	// new sessions run the server-side Build default.
+	rawModel := ""
 	if draft != nil {
-		// Only an explicit /plan or /build pick overrides the new session's
-		// server-side Build default; an untouched draft writes no agent.
-		rawModel, rawAgent = draft.model, draft.agent
-		agent = draft.agent
+		rawModel = draft.model
 	}
 	excerpt := clientui.SessionExcerpt(text)
 	if excerpt == "" && len(files) > 0 {
@@ -311,7 +308,7 @@ func (d *Desktop) sendDraft(server *clientcore.ServerCore, serverID, workspace, 
 			d.onMain(func() {
 				d.sessionCreating = false
 				d.composer.sending = false
-				d.restoreDraft(workspace, text, files, rawModel, rawAgent, true)
+				d.restoreDraft(workspace, text, files, rawModel, "", true)
 				d.sidebarError = msgNow("sidebar.createSessionFailed", map[string]any{"error": err.Error()})
 			})
 			return
@@ -341,7 +338,7 @@ func (d *Desktop) sendDraft(server *clientcore.ServerCore, serverID, workspace, 
 					d.activeSessionID = ""
 				}
 				d.mu.Unlock()
-				d.restoreDraft(workspace, text, files, rawModel, rawAgent, true)
+				d.restoreDraft(workspace, text, files, rawModel, "", true)
 				d.sidebarError = msgNow("composer.startFailed", map[string]any{"error": err.Error()})
 			})
 		}
@@ -351,12 +348,6 @@ func (d *Desktop) sendDraft(server *clientcore.ServerCore, serverID, workspace, 
 		// clobbered by a resolved default model string.
 		if rawModel != "" {
 			if _, err := server.Connection().UpdateSession(ctx, id, clientcore.UpdateSessionModel(rawModel)); err != nil {
-				fail(err)
-				return
-			}
-		}
-		if agent != "" {
-			if _, err := server.Connection().UpdateSession(ctx, id, clientcore.UpdateSessionAgent(agent)); err != nil {
 				fail(err)
 				return
 			}

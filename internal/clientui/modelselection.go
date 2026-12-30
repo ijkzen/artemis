@@ -16,9 +16,9 @@ import (
 const defaultAgentID = "build"
 
 // ResolveAgentSelection resolves the agent a draft or session runs without
-// an explicit profile: its own pick (set by /plan or /build), else the
+// an explicit profile: its own stored agent ID when non-empty, else the
 // built-in default Build. The configured defaultAgent setting is ignored —
-// new sessions always start on Build unless the user explicitly switches.
+// new sessions always start on Build.
 func ResolveAgentSelection(own string) string {
 	if own != "" {
 		return own

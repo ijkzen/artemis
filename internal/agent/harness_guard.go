@@ -232,7 +232,7 @@ func isFileMutationTool(name string) bool {
 
 func canProfileMutateFiles(execution *activeExecution) bool {
 	agentID := executionAgentID(execution)
-	if agentID == "plan" || agentID == "explore" {
+	if agentID == "explore" {
 		return false
 	}
 	return execution.profile.allows("edit") || execution.profile.allows("write")
@@ -240,7 +240,7 @@ func canProfileMutateFiles(execution *activeExecution) bool {
 
 func canProfileVerifyShell(execution *activeExecution) bool {
 	agentID := executionAgentID(execution)
-	if agentID == "plan" || agentID == "explore" {
+	if agentID == "explore" {
 		return false
 	}
 	return execution.profile.allows("bash") && canProfileMutateFiles(execution)

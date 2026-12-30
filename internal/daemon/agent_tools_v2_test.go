@@ -14,14 +14,12 @@ import (
 
 	"github.com/ijkzen/artemis/internal/agent"
 	"github.com/ijkzen/artemis/internal/daemon"
-	"github.com/ijkzen/artemis/internal/definition"
 	"github.com/ijkzen/artemis/internal/provider"
 	"github.com/ijkzen/artemis/internal/provider/fake"
 	"github.com/ijkzen/artemis/protocol"
 )
 
-// startPairHomeEnv is startPairEnv with Home returned so tests can locate
-// profile paths derived from Home (such as PlanDirectory) and pre-seed them.
+// startPairHomeEnv is startPairEnv with Home returned for callers that need it.
 func startPairHomeEnv(t *testing.T, steps ...fake.Step) (*pairEnv, string) {
 	t.Helper()
 	base := t.TempDir()
@@ -144,10 +142,6 @@ func requestToolTexts(r provider.Request) []string {
 	return out
 }
 
-// TestAgentEffectiveToolsEqualRuntimeRequestTools proves on a live server
-// that AgentDefinition.effectiveTools (and allTools/toolAccess/mode) match
-// what an actual non-automation turn of that built-in profile sends to the
-// provider — display equals runtime, not raw allowlist guesswork.
 func TestAgentEffectiveToolsEqualRuntimeRequestTools(t *testing.T) {
 	t.Parallel()
 	env, _ := startPairHomeEnv(t)
@@ -167,9 +161,12 @@ func TestAgentEffectiveToolsEqualRuntimeRequestTools(t *testing.T) {
 	for _, item := range decoded.Items {
 		id, _ := item["id"].(string)
 		byID[id] = item
+		if id == "plan" {
+			t.Errorf("plan profile must not be listed after plan mode removal")
+		}
 	}
-	if len(byID) != 4 {
-		t.Fatalf("visible built-ins = %d (%v), want exactly build/plan/general/explore", len(byID), byID)
+	if len(byID) != 3 {
+		t.Fatalf("visible built-ins = %d (%v), want exactly build/general/explore", len(byID), byID)
 	}
 
 	full15 := []string{"CronCreate", "CronDelete", "CronList", "CronUpdate", "bash", "edit", "glob", "grep", "patch", "question", "read", "skill", "task", "todo", "write"}
@@ -186,9 +183,8 @@ func TestAgentEffectiveToolsEqualRuntimeRequestTools(t *testing.T) {
 		wantTools []string
 	}{
 		{"build", "primary", true, full15},
-		{"plan", "primary", true, full15},
 		{"general", "subagent", false, general13},
-		{"explore", "subagent", false, []string{"glob", "grep", "read"}},
+		{"explore", "subagent", false, []string{"bash", "glob", "grep", "read"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.id, func(t *testing.T) {
@@ -219,7 +215,7 @@ func TestAgentEffectiveToolsEqualRuntimeRequestTools(t *testing.T) {
 				t.Errorf("wire effectiveTools = %v, but runtime advertised to model = %v", wireTools, reqTools)
 			}
 			if !slices.Equal(reqTools, wantSorted) {
-				t.Errorf("runtime advertised tools for %s = %v, want V2 set %v", tc.id, reqTools, wantSorted)
+				t.Errorf("runtime advertised tools for %s = %v, want %v", tc.id, reqTools, wantSorted)
 			}
 
 			access, _ := item["toolAccess"].(map[string]any)
@@ -231,45 +227,42 @@ func TestAgentEffectiveToolsEqualRuntimeRequestTools(t *testing.T) {
 				if _, present := item["tools"]; present {
 					t.Errorf("build raw allowlist should be absent (nil Tools), got %v", item["tools"])
 				}
-			case "plan":
-				if access["edit"] != "partial" || access["write"] != "partial" || access["patch"] != "partial" {
-					t.Errorf("plan edit-family toolAccess = %v/%v/%v, want partial (plan-dir only)", access["edit"], access["write"], access["patch"])
-				}
-				if access["bash"] != "allow" {
-					t.Errorf("plan shell toolAccess = %v, want allow", access["bash"])
+			case "general":
+				if !strings.HasPrefix(req.System, "You are Artemis, an interactive CLI tool") ||
+					strings.Contains(req.System, "You are a focused subagent") {
+					t.Errorf("general runtime system prompt must use aligned default prompt, got prefix %q", req.System[:min(len(req.System), 100)])
 				}
 			case "explore":
-				if len(access) != 3 || access["read"] != "allow" || access["glob"] != "allow" || access["grep"] != "allow" {
-					t.Errorf("explore toolAccess = %v, want only read/glob/grep allow", access)
+				if len(access) != 4 || access["read"] != "allow" || access["glob"] != "allow" || access["grep"] != "allow" || access["bash"] != "allow" {
+					t.Errorf("explore toolAccess = %v, want read/glob/grep/bash allow", access)
+				}
+				if !strings.Contains(req.System, "- Use Bash for file operations like copying, moving, or listing directory contents") {
+					t.Errorf("explore runtime system prompt missing v1.19.4 Use Bash line")
+				}
+				if !strings.Contains(req.System, "<env>") {
+					t.Errorf("explore runtime system prompt missing outer <env> block")
 				}
 			}
 		})
 	}
 }
 
-// TestPlanAndExploreRuntimeRulesFollowV2 drives real tool execution under the
-// V2-aligned rules: Plan writes only inside PlanDirectory, reports V2's
-// outside-plan message on rule-denied writes, and runs shell without an ask;
-// Explore advertises only glob/grep/read and rejects emitted shell/write/
-// subagent calls without executing them.
-func TestPlanAndExploreRuntimeRulesFollowV2(t *testing.T) {
+// TestExploreRuntimeRulesAllowBashDenyWriteAndTask drives real tool execution
+// under explore's v1.19.4-aligned rules: bash is advertised and executes, while
+// write and task are not advertised and are rejected as unknown tools without
+// writing files or spawning child sessions.
+func TestExploreRuntimeRulesAllowBashDenyWriteAndTask(t *testing.T) {
 	t.Parallel()
-	steps := make([]fake.Step, 4)
-	env, home := startPairHomeEnv(t, steps...)
+	steps := make([]fake.Step, 2)
+	env, _ := startPairHomeEnv(t, steps...)
 	ws := env.workspace(t)
 	wsInfo, err := env.api.GetWorkspace(context.Background(), protocol.GetWorkspaceParams{ID: ws})
 	if err != nil {
 		t.Fatalf("GetWorkspace: %v", err)
 	}
 	wsRoot := wsInfo.Root
-	planDir := definition.PlanDirectory(home)
-	if err := os.MkdirAll(planDir, 0o700); err != nil {
-		t.Fatalf("mkdir planDir: %v", err)
-	}
-	outsideAbs := filepath.Join(wsRoot, "outside-plan.txt")
-	insideAbs := filepath.Join(planDir, "note.md")
-	exploreShellFile := filepath.Join(wsRoot, "explore-shell-file")
-	exploreWriteFile := filepath.Join(wsRoot, "explore-write.txt")
+	exploreBashFile := filepath.Join(wsRoot, "explore-bash-created.txt")
+	exploreWriteFile := filepath.Join(wsRoot, "explore-write-forbidden.txt")
 
 	mustInput := func(v map[string]any) string {
 		data, err := json.Marshal(v)
@@ -279,105 +272,32 @@ func TestPlanAndExploreRuntimeRulesFollowV2(t *testing.T) {
 		return string(data)
 	}
 	steps[0] = fake.Step{ToolCalls: []provider.ToolCall{
-		{ID: "c_out", Name: "write", Input: mustInput(map[string]any{"path": outsideAbs, "content": "must not land"})},
-		{ID: "c_in", Name: "write", Input: mustInput(map[string]any{"path": insideAbs, "content": "plan body"})},
-		{ID: "c_sh", Name: "bash", Input: mustInput(map[string]any{"command": "echo v2-plan-shell-ok"})},
-	}}
-	steps[1] = fake.Step{Deltas: []string{"plan finished"}}
-	steps[2] = fake.Step{ToolCalls: []provider.ToolCall{
-		{ID: "e_sh", Name: "bash", Input: mustInput(map[string]any{"command": "touch " + exploreShellFile})},
+		{ID: "e_bash", Name: "bash", Input: mustInput(map[string]any{"command": "echo explore-bash-ran > \"" + exploreBashFile + "\""})},
 		{ID: "e_wr", Name: "write", Input: mustInput(map[string]any{"path": exploreWriteFile, "content": "bad"})},
 		{ID: "e_sub", Name: "task", Input: mustInput(map[string]any{"agent": "general", "description": "nested", "prompt": "no"})},
 	}}
-	steps[3] = fake.Step{Deltas: []string{"explore finished"}}
+	steps[1] = fake.Step{Deltas: []string{"explore finished"}}
 
 	env.models.Route = func(req provider.Request) int {
 		if len(req.Tools) == 0 {
 			return -1
 		}
-		hasTool := false
-		for _, m := range req.Messages {
-			if m.Role == provider.RoleTool {
-				hasTool = true
-				break
-			}
+		if hasRoleToolMessage(req) {
+			return 1
 		}
-		for _, m := range req.Messages {
-			if m.Role != provider.RoleUser {
-				continue
-			}
-			switch m.Text {
-			case "plan-v2-check":
-				if hasTool {
-					return 1
-				}
-				return 0
-			case "explore-v2-check":
-				if hasTool {
-					return 3
-				}
-				return 2
-			}
-		}
-		return -1
+		return 0
 	}
 
-	// Plan turn: reaches succeeded without answering any permission prompt.
-	sPlan := env.newSession(t, ws)
-	env.setSessionAgent(t, sPlan.ID, "plan")
-	runV2Turn(t, env, sPlan.ID, "plan-v2-check")
-
-	var planFollow *provider.Request
-	allReqs := env.models.Requests()
-	for i := len(allReqs) - 1; i >= 0; i-- {
-		r := allReqs[i]
-		if len(r.Tools) > 0 && hasRoleToolMessage(r) && lastMessageText(r) != "plan finished" {
-			texts := requestToolTexts(r)
-			if len(texts) == 3 {
-				rr := r
-				planFollow = &rr
-				break
-			}
-		}
-	}
-	if planFollow == nil {
-		t.Fatal("plan follow-up model request with 3 tool results not found")
-	}
-	toolTexts := requestToolTexts(*planFollow)
-	wantBlockedMsg := "Cannot use write to modify files outside the Plan directory: " + planDir
-	foundBlocked, foundShellOut := false, false
-	for _, text := range toolTexts {
-		if text == wantBlockedMsg {
-			foundBlocked = true
-		}
-		if strings.Contains(text, "v2-plan-shell-ok") {
-			foundShellOut = true
-		}
-	}
-	if !foundBlocked {
-		t.Errorf("missing V2 outside-plan error %q in tool results %q", wantBlockedMsg, toolTexts)
-	}
-	if !foundShellOut {
-		t.Errorf("plan shell did not run freely (missing echo output) in %q", toolTexts)
-	}
-	if _, err := os.Stat(outsideAbs); !os.IsNotExist(err) {
-		t.Errorf("plan modified file outside plan directory: stat err = %v", err)
-	}
-	planBytes, err := os.ReadFile(insideAbs)
-	if err != nil || string(planBytes) != "plan body" {
-		t.Errorf("plan-dir file content = %q, err = %v, want written 'plan body'", string(planBytes), err)
-	}
-
-	// Explore turn: only glob/grep/read advertised; emitted other tools rejected.
 	sExplore := env.newSession(t, ws)
 	env.setSessionAgent(t, sExplore.ID, "explore")
-	firstExplore := runV2Turn(t, env, sExplore.ID, "explore-v2-check")
-	wantExploreAdvertised := []string{"glob", "grep", "read"}
+	firstExplore := runV2Turn(t, env, sExplore.ID, "explore-runtime-check")
+	wantExploreAdvertised := []string{"bash", "glob", "grep", "read"}
 	if got := sortedRequestToolNames(firstExplore); !slices.Equal(got, wantExploreAdvertised) {
 		t.Fatalf("explore advertised = %v, want %v", got, wantExploreAdvertised)
 	}
-	allReqs = env.models.Requests()
-	foundExploreReject := false
+
+	allReqs := env.models.Requests()
+	foundFollow := false
 	for i := len(allReqs) - 1; i >= 0; i-- {
 		r := allReqs[i]
 		if len(r.Tools) == 0 || !hasRoleToolMessage(r) {
@@ -387,20 +307,28 @@ func TestPlanAndExploreRuntimeRulesFollowV2(t *testing.T) {
 		if len(texts) != 3 {
 			continue
 		}
-		slices.Sort(texts)
-		wantReject := []string{"Unknown tool: bash", "Unknown tool: task", "Unknown tool: write"}
-		slices.Sort(wantReject)
-		if slices.Equal(texts, wantReject) {
-			foundExploreReject = true
-			break
+		foundFollow = true
+		joined := strings.Join(texts, "\n---\n")
+		if !strings.Contains(joined, "Unknown tool: write") || !strings.Contains(joined, "Unknown tool: task") {
+			t.Errorf("explore write/task rejections missing in tool texts: %q", texts)
 		}
-	}
-	if !foundExploreReject {
-		t.Errorf("explore tool rejections did not match unknown_tool for shell/subagent/write")
-	}
-	for _, path := range []string{exploreShellFile, exploreWriteFile} {
-		if _, err := os.Stat(path); !os.IsNotExist(err) {
-			t.Errorf("explore created forbidden file %s: stat err = %v", path, err)
+		if strings.Contains(joined, "Unknown tool: bash") {
+			t.Errorf("explore bash was rejected as unknown despite being allowed: %q", texts)
 		}
+		break
+	}
+	if !foundFollow {
+		t.Fatal("explore follow-up model request with 3 tool results not found")
+	}
+
+	data, err := os.ReadFile(exploreBashFile)
+	if err != nil {
+		t.Fatalf("explore bash tool did not execute (file missing): %v", err)
+	}
+	if strings.TrimSpace(string(data)) != "explore-bash-ran" {
+		t.Errorf("explore bash output file content = %q, want explore-bash-ran", string(data))
+	}
+	if _, err := os.Stat(exploreWriteFile); !os.IsNotExist(err) {
+		t.Errorf("explore write tool created forbidden file: stat err = %v", err)
 	}
 }

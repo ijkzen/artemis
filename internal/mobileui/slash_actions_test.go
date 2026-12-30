@@ -3,7 +3,6 @@ package mobileui
 import (
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/ijkzen/artemis/internal/clientui"
 )
@@ -27,91 +26,63 @@ func TestMobileSlashCompactRejectsASecondInFlightRequest(t *testing.T) {
 	}
 }
 
-// /plan and /build are local command rows (not agent profile rows) that
-// switch a draft's pending agent and an open session's sticky server agent.
-func TestMobileSlashPlanAndBuildCommandsSwitchAgent(t *testing.T) {
+// Plan mode's /plan and /build local commands are absent from slashActions
+// and from the rendered slash entries; /compact and /reload remain.
+func TestMobileSlashHasNoPlanOrBuildCommands(t *testing.T) {
+	h := newMobileHarness(t)
+
+	h.m.composer.setPrompt("/p")
+	entries := h.m.composer.slashEntries()
+	ids := map[string]bool{}
+	for _, a := range h.m.slashActions() {
+		ids[a.ID] = true
+		if a.ID == "plan" || a.ID == "build" {
+			t.Errorf("mobile local slash action %q still present", a.ID)
+		}
+	}
+	if !ids["reload"] {
+		t.Errorf("mobile local /reload missing: %v", ids)
+	}
+	for id := range ids {
+		if id != "compact" && id != "reload" {
+			t.Errorf("unexpected mobile local slash action %q", id)
+		}
+	}
+	for _, e := range entries {
+		if e.Kind == clientui.SlashKindCommand && (e.ID == "plan" || e.ID == "build") && e.Run != nil {
+			t.Errorf("mobile slash entries still list local %q command", e.ID)
+		}
+	}
+}
+
+// Drafts resolve to build even with defaultAgent=plan, and no slash action
+// PATCHes session agent or posts a prompt.
+func TestMobileSlashDoesNotSwitchSessionAgent(t *testing.T) {
 	h := newMobileHarness(t)
 	h.fake.setRoute("GET", "/api/v1/config", 200, `{"revision":"cfg_2","scope":"global",
 		"sources":[],"diagnostics":[],"values":{"defaultAgent":"plan"},"updated":1}`)
 
-	// Panel rows: /plan and /build arrive as local command actions and no
-	// agent-profile rows exist in the panel.
-	h.m.composer.setPrompt("/pl")
-	entries := h.m.composer.slashEntries()
-	foundPlan := false
-	for _, e := range entries {
-		if e.Kind == clientui.SlashKindCommand && e.ID == "plan" && e.Run != nil {
-			foundPlan = true
+	for _, a := range h.m.slashActions() {
+		if a.ID != "compact" && a.ID != "reload" {
+			t.Errorf("open-session slash action = %q, want only compact/reload", a.ID)
 		}
 	}
-	if !foundPlan {
-		t.Fatalf("slash panel has no local /plan command row: %+v", entries)
-	}
-
 	h.m.openDraft(wireWorkspace)
 	h.m.composer.Reset()
 	h.tt.Frame()
 	if got := h.m.liveAgent(); got != "build" {
-		t.Fatalf("fresh draft liveAgent = %q, want build ignoring defaultAgent", got)
+		t.Errorf("draft liveAgent = %q, want build ignoring defaultAgent", got)
 	}
-	for _, a := range h.m.slashActions() {
-		if a.ID == "plan" {
-			a.Run()
-		}
-	}
-	h.tt.Frame()
-	if got := h.m.liveAgent(); got != "plan" {
-		t.Errorf("after /plan draft liveAgent = %q, want plan", got)
-	}
-	for _, a := range h.m.slashActions() {
-		if a.ID == "build" {
-			a.Run()
-		}
-	}
-	if got := h.m.liveAgent(); got != "build" {
-		t.Errorf("after /build draft liveAgent = %q, want build", got)
-	}
-}
 
-// On an existing session /plan and /build PATCH session.agent on the server
-// (sticky) without posting a prompt.
-func TestMobileSlashPlanAndBuildPatchOpenSession(t *testing.T) {
-	h := newMobileHarness(t)
-	for _, tc := range []struct {
-		id   string
-		want string
-	}{{"plan", `"agent":"plan"`}, {"build", `"agent":"build"`}} {
-		ran := false
-		for _, a := range h.m.slashActions() {
-			if a.ID == tc.id && a.Run != nil {
-				a.Run()
-				ran = true
-			}
-		}
-		if !ran {
-			t.Fatalf("no slash action %q", tc.id)
-		}
-		deadline := time.Now().Add(5 * time.Second)
-		seen := false
-		for time.Now().Before(deadline) {
-			h.fake.mu.Lock()
-			for _, body := range h.fake.posts["/"+wireSession] {
-				if strings.Contains(body, tc.want) {
-					seen = true
-				}
-			}
+	h.fake.mu.Lock()
+	for _, body := range h.fake.posts["/"+wireSession] {
+		if strings.Contains(body, `"agent":"plan"`) || strings.Contains(body, `"agent":"build"`) {
 			h.fake.mu.Unlock()
-			if seen {
-				break
-			}
-			h.tt.Frame()
-			time.Sleep(5 * time.Millisecond)
-		}
-		if !seen {
-			t.Errorf("/%s never PATCHed the session agent %s", tc.id, tc.want)
+			t.Errorf("unexpected session agent PATCH body: %s", body)
 		}
 	}
+	h.fake.mu.Unlock()
 	if got := h.fake.postHits("/prompt"); got != 0 {
-		t.Errorf("switching agent on a session posted %d prompts, want 0", got)
+		t.Errorf("slash panel posted %d prompts, want 0", got)
 	}
 }

@@ -100,7 +100,7 @@ func LoadAgent(def config.Definition) (Agent, error) {
 // page's listing never triggers a configured skill's fetch.
 func LoadAgents(opts Options) *Set {
 	set := &Set{Agents: map[string]Agent{}}
-	for id, agent := range builtinAgentsWithHome(opts.Home) {
+	for id, agent := range builtinAgents() {
 		set.Agents[id] = agent
 	}
 	for _, def := range opts.Definitions {

@@ -212,7 +212,9 @@ func TestCheckAgentName(t *testing.T) {
 	}{
 		{"reviewer", false, false},
 		{"Build", true, true},
-		{"PLAN", true, true},
+		{"GENERAL", true, true},
+		{"plan", false, false},
+		{"summary", false, false},
 		{"ab", true, false},
 		{"has space", true, false},
 		{"has_dot", true, false},
@@ -255,7 +257,7 @@ func TestLoadAgentsMergesTheLayers(t *testing.T) {
 			{ID: "reviewer", Kind: config.DefinitionAgent, Scope: config.ScopeGlobal, Path: file},
 		},
 	})
-	if set.Agents["build"].ID != "build" || set.Agents["plan"].ID != "plan" {
+	if set.Agents["build"].ID != "build" || set.Agents["general"].ID != "general" || set.Agents["explore"].ID != "explore" {
 		t.Fatalf("the built-in profiles are missing: %v", keysOf(set.Agents))
 	}
 	reviewer := set.Agents["reviewer"]

@@ -3,6 +3,7 @@ package daemon_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -471,8 +472,28 @@ func TestSubagentModelPairPriority(t *testing.T) {
 		subCall("call_b", "child-task-B", ""),              // 3: round B tool call
 		subCall("call_c", "child-task-C", "local/lowonly"), // 4: round C tool call
 	)
+	isGeneralChild := func(r provider.Request) bool {
+		if len(r.Tools) == 0 {
+			return false
+		}
+		for _, tool := range r.Tools {
+			if tool.Name == "task" {
+				return false
+			}
+		}
+		return true
+	}
 	env.models.Route = func(req provider.Request) int {
-		if strings.Contains(req.System, "You are a focused subagent.") {
+		// general and build share the same system prompt body; general denies
+		// task so its request never advertises the task tool, distinguishing it
+		// from the build parent turn.
+		if isGeneralChild(req) {
+			if !strings.HasPrefix(req.System, "You are Artemis, an interactive CLI tool") {
+				t.Errorf("general child system prompt not aligned default prompt: %q", req.System[:min(len(req.System), 120)])
+			}
+			if strings.Contains(req.System, "You are a focused subagent.") {
+				t.Errorf("general child system prompt still carries legacy subagent paragraph")
+			}
 			return 1
 		}
 		if len(req.Tools) == 0 || len(req.Messages) == 0 {
@@ -538,10 +559,48 @@ func TestSubagentModelPairPriority(t *testing.T) {
 		"child-task-B": "local/alpha#low",
 		"child-task-C": "local/lowonly",
 	}
+	// Assert every spawned general child actually finished its turn; parent
+	// success alone does not prove child model calls succeeded.
+	{
+		status, listBody := env.raw(t, http.MethodGet, "/api/v1/sessions?workspaceID="+url.QueryEscape(string(ws)), "")
+		if status != http.StatusOK {
+			t.Fatalf("ListSessions for child statuses = %d", status)
+		}
+		var childList protocol.SessionList
+		if err := json.Unmarshal(listBody, &childList); err != nil {
+			t.Fatalf("decode child session list: %v", err)
+		}
+		childrenSeen := 0
+		for _, item := range childList.Items {
+			if item.AgentID.Or("") != "general" || item.ParentID.Or("") != parent.ID {
+				continue
+			}
+			childrenSeen++
+			syncView, err := env.api.GetSessionSync(context.Background(), protocol.GetSessionSyncParams{ID: item.ID})
+			if err != nil {
+				t.Errorf("GetSessionSync child %s: %v", item.ID, err)
+				continue
+			}
+			if !syncView.Execution.Set || syncView.Execution.Value.Status != protocol.ExecutionStatusSucceeded {
+				t.Errorf("child session %s execution = %+v, want succeeded", item.ID, syncView.Execution)
+			}
+		}
+		if childrenSeen != 3 {
+			t.Errorf("general child sessions = %d, want 3", childrenSeen)
+		}
+	}
 	for task, wantModel := range wantChildModels {
 		found := childRequestsFor(env, task)
 		if len(found) == 0 {
-			t.Errorf("no child provider request found for %s", task)
+			var summary []string
+			for _, r := range env.models.Requests() {
+				last := lastMessageText(r)
+				if len(last) > 60 {
+					last = last[:60]
+				}
+				summary = append(summary, fmt.Sprintf("{model:%s tools:%d last:%q sysPrefix:%q}", r.Model, len(r.Tools), last, r.System[:min(len(r.System), 30)]))
+			}
+			t.Errorf("no child provider request found for %s; all recorded requests (%d): %v", task, len(env.models.Requests()), summary)
 			continue
 		}
 		for _, req := range found {
@@ -582,6 +641,11 @@ func TestSubagentModelPairPriority(t *testing.T) {
 
 func childRequestsFor(env *pairEnv, task string) []provider.Request {
 	return env.primaryRequestsMatching(func(r provider.Request) bool {
-		return strings.Contains(r.System, "You are a focused subagent.") && strings.Contains(lastMessageText(r), task)
+		for _, tool := range r.Tools {
+			if tool.Name == "task" {
+				return false
+			}
+		}
+		return strings.HasPrefix(r.System, "You are Artemis, an interactive CLI tool") && strings.Contains(lastMessageText(r), task)
 	})
 }

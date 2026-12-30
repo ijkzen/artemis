@@ -3,7 +3,6 @@ package server_test
 import (
 	"context"
 	"iter"
-	"strings"
 	"testing"
 	"time"
 
@@ -58,8 +57,8 @@ func TestFirstPromptGeneratesAnUntitledSessionTitle(t *testing.T) {
 		t.Fatalf("provider requests = %d, want the answer and title requests", got)
 	}
 	titleRequest := requests[1]
-	if !strings.Contains(titleRequest.System, "Write a short session title.") {
-		t.Errorf("title system prompt = %q, want the title agent prompt", titleRequest.System)
+	if titleRequest.System != auxExpectedTitlePrompt {
+		t.Errorf("title system prompt must equal the title profile prompt (title.txt verbatim), got %q", titleRequest.System)
 	}
 	if len(titleRequest.Tools) != 0 {
 		t.Errorf("title request tools = %d, want none", len(titleRequest.Tools))

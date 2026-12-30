@@ -60,28 +60,28 @@ func newAgentEnv(t *testing.T) *agentEnv {
 func TestUpdateSessionAppliesTheAgent(t *testing.T) {
 	env := newAgentEnv(t)
 	updated, err := env.handler.UpdateSession(context.Background(),
-		&protocol.UpdateSessionRequest{Agent: protocol.NewOptString("plan")},
+		&protocol.UpdateSessionRequest{Agent: protocol.NewOptString("explore")},
 		protocol.UpdateSessionParams{ID: protocol.ID(env.session.ID)})
 	if err != nil {
 		t.Fatalf("UpdateSession: %v", err)
 	}
-	if !updated.AgentID.Set || updated.AgentID.Value != "plan" {
-		t.Fatalf("session = %+v, want agent plan", updated)
+	if !updated.AgentID.Set || updated.AgentID.Value != "explore" {
+		t.Fatalf("session = %+v, want agent explore", updated)
 	}
 	stored, err := env.store.GetSession(context.Background(), env.session.ID)
 	if err != nil {
 		t.Fatalf("GetSession: %v", err)
 	}
-	if stored.AgentID != "plan" {
-		t.Errorf("durable agent = %q, want plan", stored.AgentID)
+	if stored.AgentID != "explore" {
+		t.Errorf("durable agent = %q, want explore", stored.AgentID)
 	}
 	sync, err := env.handler.GetSessionSync(context.Background(),
 		protocol.GetSessionSyncParams{ID: protocol.ID(env.session.ID)})
 	if err != nil {
 		t.Fatalf("GetSessionSync: %v", err)
 	}
-	if !sync.Session.AgentID.Set || sync.Session.AgentID.Value != "plan" {
-		t.Errorf("sync agent = %+v, want plan", sync.Session.AgentID)
+	if !sync.Session.AgentID.Set || sync.Session.AgentID.Value != "explore" {
+		t.Errorf("sync agent = %+v, want explore", sync.Session.AgentID)
 	}
 }
 
@@ -105,7 +105,7 @@ func TestUpdateSessionRefusesAnUnknownAgent(t *testing.T) {
 func TestUpdateSessionResetsTheAgent(t *testing.T) {
 	env := newAgentEnv(t)
 	if _, err := env.handler.UpdateSession(context.Background(),
-		&protocol.UpdateSessionRequest{Agent: protocol.NewOptString("plan")},
+		&protocol.UpdateSessionRequest{Agent: protocol.NewOptString("explore")},
 		protocol.UpdateSessionParams{ID: protocol.ID(env.session.ID)}); err != nil {
 		t.Fatalf("UpdateSession: %v", err)
 	}

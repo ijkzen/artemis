@@ -12,7 +12,7 @@ import (
 
 // The Agents page's defaults card: the model a turn falls back to. It is
 // the server's global config, written the moment a choice lands. New
-// sessions always start on Build (or Plan via /plan), so there is no
+// sessions always start on Build, so there is no
 // default agent row.
 
 // agentDefaultsCard is the defaults card, above the usage groups: the

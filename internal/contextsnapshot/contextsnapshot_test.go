@@ -440,15 +440,15 @@ func TestSubagentModelOverrideOutranksTheAgentProfile(t *testing.T) {
 	}
 }
 
-// The configured defaultAgent is ignored: an empty session agent falls back
-// to build (with no missing-profile diagnostic), while an explicit session
-// agent set via switchAgent (e.g. the /plan command's UpdateSession) sticks
-// to plan on later turns until switched back to build.
-func TestConfiguredDefaultAgentIsIgnoredAndExplicitSwitchSticks(t *testing.T) {
+// TestConfiguredDefaultAgentIgnoredAndExplicitSwitchAndFallback verifies that
+// config defaultAgent is ignored, an explicit session agent selection sticks,
+// and a historical session agent pointing at a removed profile ("plan") falls
+// back to build with a warning diagnostic instead of failing.
+func TestConfiguredDefaultAgentIgnoredAndExplicitSwitchAndFallback(t *testing.T) {
 	t.Parallel()
 
 	f := newFixture(t)
-	f.write(t, filepath.Join(f.configHome, "artemis.json"), `{"defaultAgent":"plan"}`)
+	f.write(t, filepath.Join(f.configHome, "artemis.json"), `{"defaultAgent":"explore"}`)
 	f.config.ReloadAll()
 	ctx := context.Background()
 
@@ -469,14 +469,34 @@ func TestConfiguredDefaultAgentIsIgnoredAndExplicitSwitchSticks(t *testing.T) {
 		}
 	}
 
+	if _, err := f.store.SetSessionAgent(ctx, f.session.ID, "explore"); err != nil {
+		t.Fatalf("SetSessionAgent explore: %v", err)
+	}
+	explicitSnap, err := f.manager().Resolve(ctx, contextsnapshot.ResolveRequest{SessionID: f.session.ID, WorkspaceID: f.workspace.ID})
+	if err != nil {
+		t.Fatalf("Resolve explore session: %v", err)
+	}
+	if explicitSnap.Agent.ID != "explore" {
+		t.Errorf("explicit explore session resolved to %q, want sticky explore", explicitSnap.Agent.ID)
+	}
+
 	if _, err := f.store.SetSessionAgent(ctx, f.session.ID, "plan"); err != nil {
 		t.Fatalf("SetSessionAgent plan: %v", err)
 	}
-	planSnap, err := f.manager().Resolve(ctx, contextsnapshot.ResolveRequest{SessionID: f.session.ID, WorkspaceID: f.workspace.ID})
+	legacySnap, err := f.manager().Resolve(ctx, contextsnapshot.ResolveRequest{SessionID: f.session.ID, WorkspaceID: f.workspace.ID})
 	if err != nil {
-		t.Fatalf("Resolve plan session: %v", err)
+		t.Fatalf("Resolve legacy plan session: %v", err)
 	}
-	if planSnap.Agent.ID != "plan" {
-		t.Errorf("explicit plan session resolved to %q, want sticky plan", planSnap.Agent.ID)
+	if legacySnap.Agent.ID != "build" {
+		t.Errorf("removed plan session resolved to %q, want fallback build", legacySnap.Agent.ID)
+	}
+	foundDiag := false
+	for _, d := range legacySnap.Diagnostics {
+		if d.Code == "config_definition_invalid" && d.Path == "agents.plan" {
+			foundDiag = true
+		}
+	}
+	if !foundDiag {
+		t.Errorf("legacy plan session diagnostics = %+v, want config_definition_invalid for agents.plan", legacySnap.Diagnostics)
 	}
 }

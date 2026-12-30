@@ -74,15 +74,16 @@ silently through a single-flight gate when `ConfigStamp` advances on
 override applies to every step of the turn its expanded item runs, not to
 later turns.
 
-## Client-local slash actions (`/plan`, `/build`, `/compact`, `/reload`)
+## Client-local slash actions (`/compact`, `/reload`)
 
 The composer also appends client-local action rows to the `/` panel's
-Commands section (server commands with the same ID win). `/plan` and
-`/build` switch the draft's (or open session's) agent via `applyAgent` /
-`PATCH session.agent` — they do not insert a `/plan ` token or post a prompt
-by themselves. In contrast to a custom command's per-turn `agent` frontmatter
-override, `/plan` is a sticky session switch (OpenCode's `switchAgent`): the
-session stays on Plan for subsequent turns until `/build` is run, while new
-sessions always start on Build. Choosing a local action row clears the
-typed slash trigger from the draft and returns focus to the editor.
+Commands section (server commands with the same ID win). `/compact` is offered
+only on an idle open session (no running execution) and calls `CompactSession`
+for that session without posting a prompt; if a compaction is already in
+flight the client shows a compacting notice instead of sending a second request.
+`/reload` is offered while a workspace is focused and calls `ReloadConfig` for
+that workspace, refreshing its commands/skills and MCP connections. Neither
+local action switches the agent — there are no `/plan` or `/build` local
+actions, and new sessions always start on Build. Choosing a local action row
+clears the typed slash trigger from the draft and returns focus to the editor.
 
