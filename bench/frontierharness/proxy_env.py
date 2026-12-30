@@ -245,12 +245,11 @@ INFRA_NO_PROXY_HOSTS = (
 )
 
 # Pure POSIX sh builtin cleanup (slim images do NOT have pkill/procps installed):
-# - kills package-manager and agent binaries by reading /proc/<pid>/comm via `read`;
-# - kills every orphaned process whose PPID is 1 (reparented leftovers of the
-#   agent exec session, including parent shells that would otherwise spawn new
-#   apt-get processes after cleanup), never touching PID 1 or this script ($$);
-# - finishes half-configured dpkg state and pins HTTP/1.1 for root curl calls so
-#   HTTP/2 stream aborts through a proxy cannot truncate `curl | sh` pipelines.
+# kills ONLY exact agent/package-manager process names by reading /proc/<pid>/comm
+# via shell builtin `read`, in two passes 1s apart so killing a parent shell's
+# in-flight apt-get also catches the next command in a `;` chain. NEVER kill by
+# PPID==1 blindly: Harbor's keepalive is `sh -c "sleep infinity"` where `sleep`
+# has PPID==1 — killing it stops PID 1 and exits the whole container!
 VERIFIER_PREP_CMD = """for pass in 1 2; do
   for d in /proc/[0-9]*; do
     p=${d#/proc/}
@@ -261,13 +260,6 @@ VERIFIER_PREP_CMD = """for pass in 1 2; do
     case "$comm" in
       artemisd|opencode|apt-get|apt|dpkg|dpkg-deb|dpkg-query) kill -9 "$p" 2>/dev/null || true ;;
     esac
-    line=""
-    IFS= read -r line < "$d/stat" 2>/dev/null || continue
-    rest=${line##*) }
-    set -- $rest
-    if [ "${2:-0}" = "1" ]; then
-      kill -9 "$p" 2>/dev/null || true
-    fi
   done
   sleep 1
 done
@@ -349,11 +341,13 @@ class ProxyDockerEnvironment(DockerEnvironment):
         # Harbor names separate-verifier sessions "<trial>__verifier__<key>".
         return "__verifier" in self.session_id
 
-    def _infra_env(self, env: dict[str, str] | None) -> dict[str, str]:
+    def _infra_env(self, env: dict[str, str] | None, for_verifier: bool = False) -> dict[str, str]:
         merged = dict(env or {})
-        if getattr(self, "_local_uv_url", None):
-            # Official cargo-dist installer override: fetches uv-<target>.tar.gz
-            # from a local verified mirror instead of flaky GitHub TLS routes.
+        # Scope uv version-mirror override ONLY to verifier scripts: all 62 task
+        # test.sh scripts install uv 0.9.5, whereas proxy bootstrap installs uv
+        # 0.13.5 and agents might install other versions. Injecting UV_DOWNLOAD_URL
+        # globally forces 0.9.5 tarballs into 0.13.5 installers (checksum mismatch).
+        if for_verifier and getattr(self, "_local_uv_url", None):
             merged["UV_DOWNLOAD_URL"] = self._local_uv_url
             merged["INSTALLER_DOWNLOAD_URL"] = self._local_uv_url
         existing_np = merged.get("NO_PROXY") or merged.get("no_proxy") or ""
@@ -368,7 +362,8 @@ class ProxyDockerEnvironment(DockerEnvironment):
     @override
     async def exec(self, command: str, cwd=None, env=None, timeout_sec=None, user=None):
         if getattr(self, "_local_uv_url", None) and not self.is_separate_verifier:
-            if not getattr(self, "_verifier_prepped", False) and is_verifier_script_command(command):
+            is_ver = is_verifier_script_command(command)
+            if not getattr(self, "_verifier_prepped", False) and is_ver:
                 self._verifier_prepped = True
                 prep_env = self._infra_env({"DEBIAN_FRONTEND": "noninteractive"})
                 try:
@@ -385,7 +380,7 @@ class ProxyDockerEnvironment(DockerEnvironment):
             return await super().exec(
                 command,
                 cwd=cwd,
-                env=self._infra_env(env),
+                env=self._infra_env(env, for_verifier=is_ver),
                 timeout_sec=timeout_sec,
                 user=user,
             )

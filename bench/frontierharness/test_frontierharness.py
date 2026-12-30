@@ -67,7 +67,9 @@ class ProxyEnvTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(m_exec.await_count, 1)
             agent_env = m_exec.await_args_list[-1].kwargs["env"]
             self.assertEqual(agent_env["FOO"], "1")
-            self.assertEqual(agent_env["UV_DOWNLOAD_URL"], "http://192.168.64.4:18080/0.9.5")
+            # Non-verifier execs must NOT get UV_DOWNLOAD_URL (proxy bootstrap
+            # installs uv 0.13.5 and must not receive 0.9.5 tarballs).
+            self.assertNotIn("UV_DOWNLOAD_URL", agent_env)
             self.assertIn("custom.local", agent_env["NO_PROXY"])
             self.assertIn("192.168.64.4", agent_env["NO_PROXY"])
             self.assertIn("deb.debian.org", agent_env["NO_PROXY"])
