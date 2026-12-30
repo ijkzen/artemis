@@ -8,7 +8,7 @@ Harbor's stock `install` pipes `raw.githubusercontent.com/.../nvm/.../install.sh
 into bash. Through this runner's proxy, `raw.githubusercontent.com` (Fastly)
 intermittently returns `503 Backend.max_conn reached` XML bodies, which fail bash
 parsing. Installing a pinned Node 22 tarball straight into `/usr/local` and then
-running `npm i -g opencode-ai@<pinned>` avoids nvm and raw.githubusercontent.com
+installing the official per-platform opencode tarball avoids nvm and raw.githubusercontent.com
 entirely while producing the same `opencode` CLI on PATH.
 """
 
@@ -45,15 +45,38 @@ if [ ! -x /usr/local/bin/node ] || ! /usr/local/bin/node --version 2>/dev/null |
   rm -rf "$tmp"
 fi
 export PATH="/usr/local/bin:$PATH"
-npm config set fetch-retries 5
-npm config set fetch-retry-maxtimeout 120000
-npm i -g --no-audit --no-fund "opencode-ai@{qversion}"
+# Install the platform binary directly from the official per-platform npm tarball
+# instead of the opencode-ai npm wrapper, whose postinstall spawns a nested `npm install`
+# into /tmp and intermittently fails with "Binary not found". Upstream postinstall
+# only hardlinks this exact binary, so installing it directly is byte-identical.
+pkg="opencode-linux-$narch"
+tmp="$(mktemp -d)"
+ok=0
+for url in \
+  "https://registry.npmmirror.com/$pkg/-/$pkg-{qversion}.tgz" \
+  "https://registry.npmjs.org/$pkg/-/$pkg-{qversion}.tgz" \
+  "https://registry.npmmirror.com/$pkg/-/$pkg-{qversion}.tgz" \
+  "https://registry.npmjs.org/$pkg/-/$pkg-{qversion}.tgz"; do
+  if curl -fsSL --connect-timeout 15 --max-time 300 --retry 3 --retry-all-errors -o "$tmp/oc.tgz" "$url"; then
+    ok=1
+    break
+  fi
+done
+if [ "$ok" != "1" ]; then
+  echo "failed to download $pkg tarball for version {qversion}" >&2
+  exit 1
+fi
+tar -xzf "$tmp/oc.tgz" -C "$tmp" package/bin/opencode package/package.json
+node -e 'const p = require(process.argv[1]); if (p.version !== process.argv[2]) {{ process.exit(1); }}' "$tmp/package/package.json" "{qversion}"
+install -m 0755 "$tmp/package/bin/opencode" /usr/local/lib/opencode-bin
+ln -sf /usr/local/lib/opencode-bin /usr/local/bin/opencode
+rm -rf "$tmp"
 opencode --version
 """
 
 
 class BenchOpenCode(OpenCode):
-    """Harbor OpenCode with a raw-github-free pinned Node 22 install."""
+    """Harbor OpenCode with deterministic Node 22 + platform tarball install."""
 
     @override
     async def install(self, environment: BaseEnvironment) -> None:

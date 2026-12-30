@@ -76,8 +76,9 @@ class ProxyEnvTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(m_exec.await_count, 3)  # prep + verifier exec
             prep_call = m_exec.await_args_list[-2]
             self.assertIn("dpkg --configure -a", prep_call.args[0])
-            self.assertIn("pkill -TERM -x artemisd", prep_call.args[0])
-            self.assertIn("pkill -TERM -x opencode", prep_call.args[0])
+            self.assertIn("/proc/[0-9]*", prep_call.args[0])
+            self.assertNotIn("pkill", prep_call.args[0])
+            self.assertIn("http1.1", prep_call.args[0])
             self.assertEqual(prep_call.kwargs["user"], "root")
             ver_env = m_exec.await_args_list[-1].kwargs["env"]
             self.assertEqual(ver_env["UV_DOWNLOAD_URL"], "http://192.168.64.4:18080/0.9.5")
@@ -178,19 +179,45 @@ class ProxyEnvTests(unittest.IsolatedAsyncioTestCase):
         obj._proxy_port = 4011
 
         obj.session_id = "trial-x__verifier__trial"
-        with mock.patch("harbor.environments.docker.docker.DockerEnvironment.start", new=mock.AsyncMock()) as m_start:
-            with mock.patch.object(obj, "_start_proxy", new=mock.AsyncMock()) as m_proxy:
-                # Harbor passes force_build=False for separate verifiers; must be overridden to True.
-                await obj.start(force_build=False)
-                m_start.assert_awaited_once_with(True)
-                m_proxy.assert_not_called()
+        with mock.patch("harbor.environments.docker.docker.DockerEnvironment.start", new=mock.AsyncMock()) as m_start, \
+            mock.patch.object(obj, "_start_proxy", new=mock.AsyncMock()) as m_proxy, \
+            mock.patch.object(obj, "_configure_apt_sources", new=mock.AsyncMock()) as m_apt:
+            # Harbor passes force_build=False for separate verifiers; must be overridden to True.
+            await obj.start(force_build=False)
+            m_start.assert_awaited_once_with(True)
+            m_proxy.assert_not_called()
+            m_apt.assert_awaited_once()
 
         obj.session_id = "trial-agent"
-        with mock.patch("harbor.environments.docker.docker.DockerEnvironment.start", new=mock.AsyncMock()) as m_start:
-            with mock.patch.object(obj, "_start_proxy", new=mock.AsyncMock()) as m_proxy:
-                await obj.start(force_build=False)
-                m_start.assert_awaited_once_with(True)
-                m_proxy.assert_called_once()
+        with mock.patch("harbor.environments.docker.docker.DockerEnvironment.start", new=mock.AsyncMock()) as m_start, \
+            mock.patch.object(obj, "_start_proxy", new=mock.AsyncMock()) as m_proxy, \
+            mock.patch.object(obj, "_configure_apt_sources", new=mock.AsyncMock()) as m_apt:
+            await obj.start(force_build=False)
+            m_start.assert_awaited_once_with(True)
+            m_proxy.assert_called_once()
+            m_apt.assert_awaited_once()
+
+    async def test_prep_and_apt_and_opencode_install_scripts_are_valid_shell(self):
+        import subprocess
+
+        for label, script in [
+            ("verifier prep", proxy_env.VERIFIER_PREP_CMD),
+            ("apt sources", proxy_env.configure_apt_sources_command()),
+            ("opencode install", opencode_agent.build_opencode_install_script("1.19.4")),
+        ]:
+            r = subprocess.run(["bash", "-n"], input=script.encode(), capture_output=True)
+            self.assertEqual(r.returncode, 0, f"{label} bash -n failed: {r.stderr.decode()}")
+
+        apt_cmd = proxy_env.configure_apt_sources_command()
+        self.assertIn("mirrors.ustc.edu.cn/debian-security", apt_cmd)
+        self.assertIn("mirrors.ustc.edu.cn/ubuntu-ports", apt_cmd)
+        self.assertIn('Acquire::Retries "10";', apt_cmd)
+        self.assertIn('Acquire::http::Timeout "30";', apt_cmd)
+
+        oc_script = opencode_agent.build_opencode_install_script("1.19.4")
+        self.assertNotIn("npm i -g", oc_script)
+        self.assertIn("registry.npmmirror.com/$pkg/-/$pkg-1.19.4.tgz", oc_script)
+        self.assertIn("registry.npmjs.org/$pkg/-/$pkg-1.19.4.tgz", oc_script)
 
     async def test_proxy_environment_starts_proxy_for_agent_but_not_verifier(self):
         cfg = proxy_env.build_litellm_config(
@@ -226,7 +253,7 @@ class ProxyEnvTests(unittest.IsolatedAsyncioTestCase):
                 # Secret uploaded via upload_file as root-only key file, removed by bootstrap.
                 key_uploads = [(src, dst) for src, dst in env.uploads if dst.endswith("/upstream.key")]
                 self.assertEqual(len(key_uploads), 1)
-                self.assertTrue(any("Acquire::Retries" in c["command"] for c in env.commands))
+                self.assertTrue(any("artemis-uv-python" in c["command"] for c in env.commands))
                 self.assertIn("os.remove(KEY_FILE)", proxy_env.build_proxy_bootstrap_source())
                 self.assertIn("os.execv(", proxy_env.build_proxy_bootstrap_source())
 
@@ -371,9 +398,11 @@ class OpenCodeAdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("raw.githubusercontent.com", all_cmds)
         self.assertNotIn("nvm", all_cmds)
         self.assertIn("nodejs.org/dist/", all_cmds)
-        self.assertIn("opencode-ai@1.19.4", all_cmds)
+        self.assertIn("opencode-linux-$narch", all_cmds)
+        self.assertIn("1.19.4", all_cmds)
+        self.assertNotIn("npm i -g", all_cmds)
         # Install runs as root into /usr/local; version check runs as agent user.
-        root_calls = [c for c in env.commands if c["user"] == "root" and "opencode-ai@" in c["command"]]
+        root_calls = [c for c in env.commands if c["user"] == "root" and "opencode-bin" in c["command"]]
         self.assertEqual(len(root_calls), 1)
 
 

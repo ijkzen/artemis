@@ -240,34 +240,76 @@ if __name__ == "__main__":
 INFRA_NO_PROXY_HOSTS = (
     "localhost,127.0.0.1,192.168.64.4,gateway.ijkzen.cn,"
     "deb.debian.org,.debian.org,security.debian.org,ports.ubuntu.com,.ubuntu.com,"
-    "nodejs.org,.nodejs.org,registry.npmjs.org,astral.sh,.astral.sh,releases.astral.sh"
+    "nodejs.org,.nodejs.org,registry.npmjs.org,astral.sh,.astral.sh,releases.astral.sh,"
+    "mirrors.ustc.edu.cn,npmmirror.com,.npmmirror.com,registry.npmmirror.com"
 )
 
-# Runs once before Harbor's verifier script starts in a non-separate verifier
-# environment, identically for every harness:
-# - terminates agent and package-manager processes left over after a Harbor
-#   timeout (Harbor kills the local `docker compose exec` client, leaving
-#   container children alive and holding /var/lib/dpkg/lock-frontend, or still
-#   mutating /app while the verifier grades);
-# - finishes any half-configured dpkg state so the verifier's own apt-get works.
-# Uses only `pkill -x` (exact comm name) so this shell never matches itself.
-VERIFIER_PREP_CMD = (
-    "pkill -TERM -x artemisd 2>/dev/null || true\n"
-    "pkill -TERM -x opencode 2>/dev/null || true\n"
-    "pkill -TERM -x apt-get 2>/dev/null || true\n"
-    "pkill -TERM -x apt 2>/dev/null || true\n"
-    "pkill -TERM -x dpkg 2>/dev/null || true\n"
-    "sleep 2\n"
-    "pkill -KILL -x apt-get 2>/dev/null || true\n"
-    "pkill -KILL -x apt 2>/dev/null || true\n"
-    "pkill -KILL -x dpkg 2>/dev/null || true\n"
-    "DEBIAN_FRONTEND=noninteractive dpkg --configure -a >/dev/null 2>&1 || true\n"
-    # Force HTTP/1.1 for root curl calls in verifier scripts: HTTP/2 CONNECT
-    # streams through an external proxy intermittently abort early (curl 18),
-    # feeding a truncated installer script into `curl | sh`.
-    "(grep -q '^http1.1' /root/.curlrc 2>/dev/null || echo http1.1 >> /root/.curlrc) || true\n"
-    "true\n"
-)
+# Pure POSIX sh builtin cleanup (slim images do NOT have pkill/procps installed):
+# - kills package-manager and agent binaries by reading /proc/<pid>/comm via `read`;
+# - kills every orphaned process whose PPID is 1 (reparented leftovers of the
+#   agent exec session, including parent shells that would otherwise spawn new
+#   apt-get processes after cleanup), never touching PID 1 or this script ($$);
+# - finishes half-configured dpkg state and pins HTTP/1.1 for root curl calls so
+#   HTTP/2 stream aborts through a proxy cannot truncate `curl | sh` pipelines.
+VERIFIER_PREP_CMD = """for pass in 1 2; do
+  for d in /proc/[0-9]*; do
+    p=${d#/proc/}
+    [ "$p" = "1" ] && continue
+    [ "$p" = "$$" ] && continue
+    comm=""
+    IFS= read -r comm < "$d/comm" 2>/dev/null || continue
+    case "$comm" in
+      artemisd|opencode|apt-get|apt|dpkg|dpkg-deb|dpkg-query) kill -9 "$p" 2>/dev/null || true ;;
+    esac
+    line=""
+    IFS= read -r line < "$d/stat" 2>/dev/null || continue
+    rest=${line##*) }
+    set -- $rest
+    if [ "${2:-0}" = "1" ]; then
+      kill -9 "$p" 2>/dev/null || true
+    fi
+  done
+  sleep 1
+done
+DEBIAN_FRONTEND=noninteractive dpkg --configure -a >/dev/null 2>&1 || true
+(grep -q '^http1.1' /root/.curlrc 2>/dev/null || echo http1.1 >> /root/.curlrc) || true
+true
+"""
+
+
+def configure_apt_sources_command(mirror: str = "http://mirrors.ustc.edu.cn") -> str:
+    """Rewrite Debian/Ubuntu apt URIs to a fast domestic mirror and set apt timeouts.
+
+    Direct deb.debian.org resolves to overseas Fastly IPs throttled to ~180 KB/s
+    here (900s verifier apt timeouts); proxy 502s affect plain-HTTP .deb fetches.
+    Domestic mirrors serve 5-10 MB/s directly without proxy and identical signed
+    package indexes. Uses `sed` (essential package, always present).
+    """
+    sed_args = [
+        ("http://deb.debian.org/debian-security", f"{mirror}/debian-security"),
+        ("https://deb.debian.org/debian-security", f"{mirror}/debian-security"),
+        ("http://security.debian.org/debian-security", f"{mirror}/debian-security"),
+        ("https://security.debian.org/debian-security", f"{mirror}/debian-security"),
+        ("http://security.debian.org", f"{mirror}/debian-security"),
+        ("http://deb.debian.org/debian", f"{mirror}/debian"),
+        ("https://deb.debian.org/debian", f"{mirror}/debian"),
+        ("http://ports.ubuntu.com/ubuntu-ports", f"{mirror}/ubuntu-ports"),
+        ("https://ports.ubuntu.com/ubuntu-ports", f"{mirror}/ubuntu-ports"),
+        ("http://archive.ubuntu.com/ubuntu", f"{mirror}/ubuntu"),
+        ("https://archive.ubuntu.com/ubuntu", f"{mirror}/ubuntu"),
+        ("http://security.ubuntu.com/ubuntu", f"{mirror}/ubuntu"),
+    ]
+    sed_lines = " \\\n    ".join(f"-e {shlex.quote(f's|{src}|{dst}|g')}" for src, dst in sed_args)
+    return (
+        "for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do\n"
+        '  [ -f "$f" ] || continue\n'
+        f"  sed -i {sed_lines} \"$f\"\n"
+        "done\n"
+        "mkdir -p /etc/apt/apt.conf.d\n"
+        "printf '%s\\n' 'Acquire::Retries \"10\";' 'Acquire::http::Timeout \"30\";' "
+        "'Acquire::https::Timeout \"30\";' 'Acquire::http::Proxy::mirrors.ustc.edu.cn \"DIRECT\";' "
+        "> /etc/apt/apt.conf.d/99-artemis-bench-retries\n"
+    )
 
 
 def is_verifier_script_command(command: str) -> bool:
@@ -352,10 +394,23 @@ class ProxyDockerEnvironment(DockerEnvironment):
     @override
     async def start(self, force_build: bool) -> None:
         await super().start(self._native_build)
+        await self._configure_apt_sources()
         if self.is_separate_verifier:
             # Verifier environments only run tests; they never get model credentials.
             return
         await self._start_proxy()
+
+    async def _configure_apt_sources(self) -> None:
+        await self.exec(
+            configure_apt_sources_command(),
+            cwd="/",
+            user="root",
+            timeout_sec=120,
+            env={
+                "NO_PROXY": "mirrors.ustc.edu.cn,localhost,127.0.0.1",
+                "no_proxy": "mirrors.ustc.edu.cn,localhost,127.0.0.1",
+            },
+        )
 
     async def _start_proxy(self) -> None:
         if not os.environ.get(self._api_key_env):
@@ -377,18 +432,9 @@ class ProxyDockerEnvironment(DockerEnvironment):
         # so a read-only prewarmed runtime mount is safe with concurrent trials.
         await self.exec(
             f"mkdir -p {shlex.quote(PROXY_CONF_DIR)} /logs/agent && chmod 700 {shlex.quote(PROXY_CONF_DIR)}"
-            # Retry transient mirror/proxy 5xx on package downloads and bypass the
-            # external HTTP proxy for Debian/Ubuntu archives (both reachable directly
-            # and subject to intermittent proxy 502s on plain-HTTP .deb fetches).
-            # Applied identically to every variant's container (env-level infra).
-            " && printf '%s\\n' 'Acquire::Retries \"8\";' "
-            "'Acquire::http::Proxy::deb.debian.org \"DIRECT\";' "
-            "'Acquire::http::Proxy::security.debian.org \"DIRECT\";' "
-            "'Acquire::http::Proxy::ports.ubuntu.com \"DIRECT\";' "
-            "> /etc/apt/apt.conf.d/99-artemis-bench-retries 2>/dev/null || true; "
             # Seed uv's managed CPython into the container-private root cache so
             # verifier `uvx -p 3.13` never downloads 27 MB CPython from GitHub CDN.
-            "if [ -d /opt/artemis-uv-python ]; then "
+            "; if [ -d /opt/artemis-uv-python ]; then "
             "mkdir -p /root/.local/share/uv/python && "
             "cp -a /opt/artemis-uv-python/cpython-* /root/.local/share/uv/python/ 2>/dev/null; "
             "chmod -R u+rwX /root/.local/share/uv/python 2>/dev/null; fi; true",
