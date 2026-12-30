@@ -214,12 +214,28 @@ class ArtemisAgent(BaseInstalledAgent):
                 "exit $rc",
             ]
         )
-        await self.exec_as_agent(
-            environment,
-            script,
-            env={
-                "ARTEMIS_DISABLE_AUTO_UPDATE": "1",
-                "NO_PROXY": "127.0.0.1,localhost",
-                "no_proxy": "127.0.0.1,localhost",
-            },
-        )
+        try:
+            await self.exec_as_agent(
+                environment,
+                script,
+                env={
+                    "ARTEMIS_DISABLE_AUTO_UPDATE": "1",
+                    "NO_PROXY": "127.0.0.1,localhost",
+                    "no_proxy": "127.0.0.1,localhost",
+                },
+            )
+        finally:
+            # Best-effort post-run copy of the SQLite event log (plus WAL/SHM)
+            # to /logs/agent for offline failure attribution on every outcome,
+            # including timeouts and non-zero exits. Runs only after the agent
+            # exec call has returned or raised, so it never alters the harness run.
+            try:
+                copy_cmd = (
+                    f"mkdir -p {shlex.quote(logs_dir + '/artemis-state')} && "
+                    f"cp -a {shlex.quote(state_dir + '/artemisd.db')}* "
+                    f"{shlex.quote(logs_dir + '/artemis-state/')} 2>/dev/null; "
+                    f"chmod -R a+r {shlex.quote(logs_dir + '/artemis-state')} 2>/dev/null; true"
+                )
+                await self.exec_as_root(environment, copy_cmd, timeout_sec=60)
+            except Exception:
+                pass

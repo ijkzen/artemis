@@ -237,6 +237,40 @@ if __name__ == "__main__":
 '''
 
 
+INFRA_NO_PROXY_HOSTS = (
+    "localhost,127.0.0.1,192.168.64.4,gateway.ijkzen.cn,"
+    "deb.debian.org,.debian.org,security.debian.org,ports.ubuntu.com,.ubuntu.com,"
+    "nodejs.org,.nodejs.org,registry.npmjs.org"
+)
+
+# Runs once before Harbor's verifier script starts in a non-separate verifier
+# environment, identically for every harness:
+# - terminates agent and package-manager processes left over after a Harbor
+#   timeout (Harbor kills the local `docker compose exec` client, leaving
+#   container children alive and holding /var/lib/dpkg/lock-frontend, or still
+#   mutating /app while the verifier grades);
+# - finishes any half-configured dpkg state so the verifier's own apt-get works.
+# Uses only `pkill -x` (exact comm name) so this shell never matches itself.
+VERIFIER_PREP_CMD = (
+    "pkill -TERM -x artemisd 2>/dev/null || true\n"
+    "pkill -TERM -x opencode 2>/dev/null || true\n"
+    "pkill -TERM -x apt-get 2>/dev/null || true\n"
+    "pkill -TERM -x apt 2>/dev/null || true\n"
+    "pkill -TERM -x dpkg 2>/dev/null || true\n"
+    "sleep 2\n"
+    "pkill -KILL -x apt-get 2>/dev/null || true\n"
+    "pkill -KILL -x apt 2>/dev/null || true\n"
+    "pkill -KILL -x dpkg 2>/dev/null || true\n"
+    "DEBIAN_FRONTEND=noninteractive dpkg --configure -a >/dev/null 2>&1 || true\n"
+    "true\n"
+)
+
+
+def is_verifier_script_command(command: str) -> bool:
+    """Match Harbor's build_execution_command wrapper (`... > .../test-stdout.txt 2>&1`)."""
+    return "test.sh" in command and "test-stdout.txt" in command
+
+
 class ProxyDockerEnvironment(DockerEnvironment):
     """Local Docker environment that starts the loopback proxy after container start."""
 
@@ -248,12 +282,15 @@ class ProxyDockerEnvironment(DockerEnvironment):
         api_key_env: str = "UPSTREAM_API_KEY",
         proxy_port: int = 4011,
         native_build: bool = True,
+        local_uv_url: str | None = None,
         **kwargs,
     ) -> None:
         self._upstream_model = upstream_model
         self._upstream_base_url = upstream_base_url
         self._api_key_env = api_key_env
         self._proxy_port = proxy_port
+        self._local_uv_url = local_uv_url
+        self._verifier_prepped = False
         # Harbor's Trial._separate_verifier_env calls env.start(force_build=False)
         # hardcoded, which would otherwise pull amd64-only prebuilt verifier
         # images on arm64 hosts (and skip Dockerfile builds on x86 too). Keep an
@@ -265,6 +302,48 @@ class ProxyDockerEnvironment(DockerEnvironment):
     def is_separate_verifier(self) -> bool:
         # Harbor names separate-verifier sessions "<trial>__verifier__<key>".
         return "__verifier" in self.session_id
+
+    def _infra_env(self, env: dict[str, str] | None) -> dict[str, str]:
+        merged = dict(env or {})
+        if getattr(self, "_local_uv_url", None):
+            # Official cargo-dist installer override: fetches uv-<target>.tar.gz
+            # from a local verified mirror instead of flaky GitHub TLS routes.
+            merged["UV_DOWNLOAD_URL"] = self._local_uv_url
+            merged["INSTALLER_DOWNLOAD_URL"] = self._local_uv_url
+        existing_np = merged.get("NO_PROXY") or merged.get("no_proxy") or ""
+        parts = [p for p in existing_np.split(",") if p]
+        for host in INFRA_NO_PROXY_HOSTS.split(","):
+            if host not in parts:
+                parts.append(host)
+        merged["NO_PROXY"] = ",".join(parts)
+        merged["no_proxy"] = merged["NO_PROXY"]
+        return merged
+
+    @override
+    async def exec(self, command: str, cwd=None, env=None, timeout_sec=None, user=None):
+        if getattr(self, "_local_uv_url", None) and not self.is_separate_verifier:
+            if not getattr(self, "_verifier_prepped", False) and is_verifier_script_command(command):
+                self._verifier_prepped = True
+                prep_env = self._infra_env({"DEBIAN_FRONTEND": "noninteractive"})
+                try:
+                    await super().exec(
+                        VERIFIER_PREP_CMD,
+                        cwd="/",
+                        env=prep_env,
+                        timeout_sec=180,
+                        user="root",
+                    )
+                except Exception:
+                    # Verifier prep is best-effort hygiene; never block the verifier on it.
+                    pass
+            return await super().exec(
+                command,
+                cwd=cwd,
+                env=self._infra_env(env),
+                timeout_sec=timeout_sec,
+                user=user,
+            )
+        return await super().exec(command, cwd=cwd, env=env, timeout_sec=timeout_sec, user=user)
 
     @override
     async def start(self, force_build: bool) -> None:
@@ -294,10 +373,21 @@ class ProxyDockerEnvironment(DockerEnvironment):
         # so a read-only prewarmed runtime mount is safe with concurrent trials.
         await self.exec(
             f"mkdir -p {shlex.quote(PROXY_CONF_DIR)} /logs/agent && chmod 700 {shlex.quote(PROXY_CONF_DIR)}"
-            # Retry transient mirror/proxy 5xx on package downloads so one 502
-            # on a single .deb cannot abort curl/uv installation in test.sh.
+            # Retry transient mirror/proxy 5xx on package downloads and bypass the
+            # external HTTP proxy for Debian/Ubuntu archives (both reachable directly
+            # and subject to intermittent proxy 502s on plain-HTTP .deb fetches).
             # Applied identically to every variant's container (env-level infra).
-            " && printf '%s\\n' 'Acquire::Retries \"8\";' > /etc/apt/apt.conf.d/99-artemis-bench-retries 2>/dev/null || true",
+            " && printf '%s\\n' 'Acquire::Retries \"8\";' "
+            "'Acquire::http::Proxy::deb.debian.org \"DIRECT\";' "
+            "'Acquire::http::Proxy::security.debian.org \"DIRECT\";' "
+            "'Acquire::http::Proxy::ports.ubuntu.com \"DIRECT\";' "
+            "> /etc/apt/apt.conf.d/99-artemis-bench-retries 2>/dev/null || true; "
+            # Seed uv's managed CPython into the container-private root cache so
+            # verifier `uvx -p 3.13` never downloads 27 MB CPython from GitHub CDN.
+            "if [ -d /opt/artemis-uv-python ]; then "
+            "mkdir -p /root/.local/share/uv/python && "
+            "cp -a /opt/artemis-uv-python/cpython-* /root/.local/share/uv/python/ 2>/dev/null; "
+            "chmod -R u+rwX /root/.local/share/uv/python 2>/dev/null; fi; true",
             user="root",
         )
         with tempfile.TemporaryDirectory(prefix="artemis-proxy-cfg-") as tmp:

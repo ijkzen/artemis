@@ -101,6 +101,8 @@ def build_job_config(
     override_memory_mb: int | None = None,
     force_build: bool = True,
     proxy_cache_dir: str | None = None,
+    local_uv_url: str | None = None,
+    uv_python_cache_dir: str | None = None,
     environment_build_timeout_multiplier: float = 3.0,
     max_retries: int = 0,
 ) -> dict:
@@ -131,17 +133,31 @@ def build_job_config(
             "native_build": force_build,
         },
     }
+    if local_uv_url:
+        env_cfg["kwargs"]["local_uv_url"] = local_uv_url
     if override_memory_mb is not None:
         env_cfg["override_memory_mb"] = override_memory_mb
+    mounts: list[dict] = []
     if proxy_cache_dir:
-        env_cfg["mounts"] = [
+        mounts.append(
             {
                 "type": "bind",
                 "source": str(Path(proxy_cache_dir).resolve()),
                 "target": "/opt/artemis-fhe-proxy",
                 "read_only": True,
             }
-        ]
+        )
+    if uv_python_cache_dir:
+        mounts.append(
+            {
+                "type": "bind",
+                "source": str(Path(uv_python_cache_dir).resolve()),
+                "target": "/opt/artemis-uv-python",
+                "read_only": True,
+            }
+        )
+    if mounts:
+        env_cfg["mounts"] = mounts
 
     dataset: dict = {"path": str(Path(dataset_path).resolve())}
     if tasks:
@@ -195,6 +211,8 @@ def main() -> None:
         help="allow prebuilt docker_image cache when present (use only on x86_64 hosts matching prebuilt arch)",
     )
     parser.add_argument("--max-retries", type=int, default=0)
+    parser.add_argument("--local-uv-url", default=None)
+    parser.add_argument("--uv-python-cache-dir", default=None)
     parser.add_argument("--output", required=True)
     args = parser.parse_args()
 
@@ -214,6 +232,8 @@ def main() -> None:
         override_memory_mb=args.override_memory_mb,
         force_build=not args.no_force_build,
         proxy_cache_dir=args.proxy_cache_dir,
+        local_uv_url=args.local_uv_url,
+        uv_python_cache_dir=args.uv_python_cache_dir,
         max_retries=args.max_retries,
     )
     out = Path(args.output)

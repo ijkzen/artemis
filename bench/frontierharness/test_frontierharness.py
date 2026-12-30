@@ -49,6 +49,56 @@ class FakeEnvironment:
 
 
 class ProxyEnvTests(unittest.IsolatedAsyncioTestCase):
+    async def test_local_uv_mirror_injected_and_verifier_prep_runs_once(self):
+        # Invariant: local uv mirror env reaches agent and verifier execs without
+        # overriding caller NO_PROXY values, and leftover agent/dpkg processes are
+        # cleaned exactly once right before the verifier script, identically for
+        # every harness.
+        obj = proxy_env.ProxyDockerEnvironment.__new__(proxy_env.ProxyDockerEnvironment)
+        obj._local_uv_url = "http://192.168.64.4:18080/0.9.5"
+        obj._verifier_prepped = False
+        obj.session_id = "trial-clean-1"
+
+        with mock.patch(
+            "harbor.environments.docker.docker.DockerEnvironment.exec",
+            new=mock.AsyncMock(return_value=ExecResult(return_code=0, stdout="", stderr="")),
+        ) as m_exec:
+            await obj.exec("echo agent", env={"FOO": "1", "NO_PROXY": "custom.local"})
+            self.assertEqual(m_exec.await_count, 1)
+            agent_env = m_exec.await_args_list[-1].kwargs["env"]
+            self.assertEqual(agent_env["FOO"], "1")
+            self.assertEqual(agent_env["UV_DOWNLOAD_URL"], "http://192.168.64.4:18080/0.9.5")
+            self.assertIn("custom.local", agent_env["NO_PROXY"])
+            self.assertIn("192.168.64.4", agent_env["NO_PROXY"])
+            self.assertIn("deb.debian.org", agent_env["NO_PROXY"])
+
+            await obj.exec("(/tests/test.sh) > /logs/verifier/test-stdout.txt 2>&1")
+            self.assertEqual(m_exec.await_count, 3)  # prep + verifier exec
+            prep_call = m_exec.await_args_list[-2]
+            self.assertIn("dpkg --configure -a", prep_call.args[0])
+            self.assertIn("pkill -TERM -x artemisd", prep_call.args[0])
+            self.assertIn("pkill -TERM -x opencode", prep_call.args[0])
+            self.assertEqual(prep_call.kwargs["user"], "root")
+            ver_env = m_exec.await_args_list[-1].kwargs["env"]
+            self.assertEqual(ver_env["UV_DOWNLOAD_URL"], "http://192.168.64.4:18080/0.9.5")
+
+            # A second verifier command must not repeat prep.
+            await obj.exec("(/tests/test.sh) > /logs/verifier/test-stdout.txt 2>&1")
+            self.assertEqual(m_exec.await_count, 4)
+
+    async def test_local_uv_disabled_leaves_exec_env_untouched(self):
+        obj = proxy_env.ProxyDockerEnvironment.__new__(proxy_env.ProxyDockerEnvironment)
+        obj._local_uv_url = None
+        obj._verifier_prepped = False
+        obj.session_id = "trial-clean-2"
+        with mock.patch(
+            "harbor.environments.docker.docker.DockerEnvironment.exec",
+            new=mock.AsyncMock(return_value=ExecResult(return_code=0, stdout="", stderr="")),
+        ) as m_exec:
+            await obj.exec("(/tests/test.sh) > /logs/verifier/test-stdout.txt 2>&1")
+            self.assertEqual(m_exec.await_count, 1)
+            self.assertIsNone(m_exec.await_args_list[-1].kwargs["env"])
+
     def test_proxy_config_pins_upstream_and_keeps_retry_out_of_proxy(self):
         secret = "sk-test-secret-value"
         cfg = proxy_env.build_litellm_config(
