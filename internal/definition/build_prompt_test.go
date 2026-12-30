@@ -46,9 +46,10 @@ func TestBuildAndGeneralPromptsEncodeVerificationAndToolContract(t *testing.T) {
 	}
 }
 
-// Invariant: the build prompt counters smoke-test-only verification, leaving
-// unfinished deliverables on timeout, overfitting to sample data, and blind
-// large-timeout retries, without hardcoding task-specific recipes.
+// Invariant: the build prompt counters smoke-test-only verification, premature
+// finalization pressure, self-consistent-only checks on scratch prototypes,
+// un-cross-checked visual reads, overfitting to samples, and runaway numeric
+// subdivision, while keeping deliverables written and updated on disk.
 func TestBuildPromptEncouragesGeneralVerificationAndEarlyDeliverables(t *testing.T) {
 	t.Parallel()
 
@@ -63,16 +64,32 @@ func TestBuildPromptEncouragesGeneralVerificationAndEarlyDeliverables(t *testing
 		"diagnose why before retrying",
 		"complete every deliverable on disk",
 		"right away instead of leaving it in temporary",
-		"finalize rather than endlessly polishing",
 		"batch experiments and keep outputs compact",
 		"instead of many tiny print-and-think round trips",
+		"correctness before optional tuning",
+		"stop right after the first passing smoke test",
+		"test the deliverable like an external grader would",
+		"standard external tools or libraries",
+		"match exact conventions and check boundary interpretations",
+		"subtracting a fixed prefix length",
+		"proxy metric",
+		"cross-check fine visual perception with pixels",
+		"glyph bounding boxes",
+		"scale error tolerances to the local magnitude",
+		"bounded iterative loops over unbounded recursion",
 	}
 	for _, n := range needles {
 		if !strings.Contains(build, n) {
 			t.Errorf("build prompt missing generalization/verification clause %q", n)
 		}
 	}
-	if strings.Contains(build, "rerun or broaden them only for a new change") {
-		t.Errorf("build prompt still discourages broadening verification after a passing smoke check")
+	for _, banned := range []string{
+		"rerun or broaden them only for a new change",
+		"finalize rather than endlessly polishing",
+		"act once you have enough evidence",
+	} {
+		if strings.Contains(build, banned) {
+			t.Errorf("build prompt contains counterproductive clause %q", banned)
+		}
 	}
 }
