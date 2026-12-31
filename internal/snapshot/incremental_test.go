@@ -606,8 +606,17 @@ if [ "$1" = "diff-files" ]; then
 fi
 exec %q "$@"
 `, barrierDir, barrierDir, realGit)
-		wrapper = filepath.Join(t.TempDir(), "barrier-git.sh")
-		if err := os.WriteFile(wrapper, []byte(script), 0o755); err != nil {
+		// Atomic temp+rename onto a fresh inode: on Linux a concurrent fork from a
+		// sibling t.Parallel() test can briefly inherit an open write fd across
+		// execve, giving execve(wrapper) ETXTBSY ("text file busy"). A renamed
+		// fresh inode is never held open by any pre-existing forked child.
+		stageDir := t.TempDir()
+		staged := filepath.Join(stageDir, "barrier-git.sh")
+		if err := os.WriteFile(staged, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		wrapper = filepath.Join(stageDir, "active-barrier-git.sh")
+		if err := os.Rename(staged, wrapper); err != nil {
 			t.Fatal(err)
 		}
 	}
