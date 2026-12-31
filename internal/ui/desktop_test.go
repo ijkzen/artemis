@@ -174,6 +174,9 @@ func newDesktopHarnessFull(t *testing.T, syncBody, permissions, summaries string
 	t.Cleanup(func() {
 		markQuitting(d)
 		_ = d.Core().Close()
+		// Drain queued async save-state writes before t.TempDir removal runs,
+		// so .savestate-*.tmp cannot be created mid-RemoveAll.
+		d.navSaveWG.Wait()
 	})
 	return h
 }
@@ -1537,6 +1540,9 @@ func TestShellStartAttachesTheRegistry(t *testing.T) {
 	t.Cleanup(func() {
 		markQuitting(d)
 		_ = d.Core().Close()
+		// Drain queued async save-state writes before t.TempDir removal runs,
+		// so .savestate-*.tmp cannot be created mid-RemoveAll.
+		d.navSaveWG.Wait()
 	})
 
 	fresh, err := NewDesktop(DesktopConfig{

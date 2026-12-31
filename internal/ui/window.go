@@ -1466,7 +1466,7 @@ func (d *Desktop) deleteProject(workspace clientcore.Workspace) {
 				d.mu.Unlock()
 				d.composer.Reset()
 				d.clearSheet()
-				go d.saveNavigation()
+				d.saveNavigationAsync()
 			}
 			d.mu.Lock()
 			if d.panelWorkspace == string(workspace.ID) {
@@ -1681,7 +1681,7 @@ func (d *Desktop) deleteSession(session groupSession) {
 				if session.Workspace != "" {
 					d.startDraft(session.Workspace)
 				}
-				go d.saveNavigation()
+				d.saveNavigationAsync()
 			}
 		})
 	}()

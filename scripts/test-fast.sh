@@ -184,23 +184,15 @@ if [ -n "$patterns" ]; then
 	done < "$tmp/rest_pkgs"
 fi
 
-# 3. Run jobs through a bounded pool of SHARD_JOBS workers. A shared counter
-# behind an atomic mkdir lock hands each job to one free worker, so a slow
-# shard never blocks jobs that fit into idle slots (works on bash 3.2 and dash,
-# which lack `wait -n`).
-printf '1\n' > "$tmp/next"
+# 3. Run jobs with SHARD_JOBS persistent workers. Worker w runs job indices
+# w, w+max_jobs, ... (static interleaved stride, 1-based). Adjacent shard jobs
+# of the same package spread evenly across workers, while the stride mapping
+# is a pure function of (index, max_jobs) — zero locks, zero shared mutable
+# state files, zero rmdir/mkdir races, and exact disjoint full coverage.
 worker() {
-	while :; do
-		while ! mkdir "$tmp/lock" 2>/dev/null; do
-			sleep 0.05
-		done
-		idx=$(cat "$tmp/next")
-		printf '%s\n' "$((idx + 1))" > "$tmp/next"
-		rmdir "$tmp/lock"
-		if [ "$idx" -gt "$total" ]; then
-			return 0
-		fi
-		label=$(cat "$tmp/jobs/$idx.label")
+	wid=$1
+	idx=$wid
+	while [ "$idx" -le "$total" ]; do
 		pkg=$(cat "$tmp/jobs/$idx.pkg")
 		re=$(cat "$tmp/jobs/$idx.re")
 		start=$(date +%s)
@@ -212,13 +204,14 @@ worker() {
 		fi
 		end=$(date +%s)
 		printf '%s %s\n' "$rc" "$((end - start))" > "$tmp/jobs/$idx.res"
+		idx=$((idx + max_jobs))
 	done
 }
 
 wpids=""
 i=1
-while [ "$i" -le "$max_jobs" ]; do
-	worker &
+while [ "$i" -le "$max_jobs" ] && [ "$i" -le "$total" ]; do
+	worker "$i" &
 	wpids="$wpids $!"
 	i=$((i + 1))
 done

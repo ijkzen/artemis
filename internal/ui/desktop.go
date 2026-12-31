@@ -103,6 +103,7 @@ type Desktop struct {
 	core         *clientcore.Core
 	registry     *clientcore.Registry
 	saveState    *clientcore.SaveStateFile
+	navSaveWG    sync.WaitGroup
 	secretsStore clientcore.TokenStore
 	managed      *ManagedServer
 
@@ -1385,7 +1386,7 @@ func (d *Desktop) finishRemoveServer(serverID string) {
 	d.clearSheet()
 	d.clearPanel()
 	d.clearTerminals()
-	go d.saveNavigation()
+	d.saveNavigationAsync()
 }
 
 // restoreNavigation reopens where the user was: the saved server and
@@ -2265,6 +2266,16 @@ func (d *Desktop) saveNavigation() {
 	}
 	d.mu.Unlock()
 	_ = d.saveState.Set(state)
+}
+
+// saveNavigationAsync runs saveNavigation off the caller without letting a
+// queued goroutine write into a directory after teardown/cleanup starts.
+func (d *Desktop) saveNavigationAsync() {
+	d.navSaveWG.Add(1)
+	go func() {
+		defer d.navSaveWG.Done()
+		d.saveNavigation()
+	}()
 }
 
 // activeServer returns the active attached server.
