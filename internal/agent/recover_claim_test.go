@@ -449,14 +449,22 @@ func TestClaimSurvivesGracefulShutdownAndUserStopDoesNot(t *testing.T) {
 	if answer.Calls() != 1 {
 		t.Fatalf("answer provider calls = %d, want 1", answer.Calls())
 	}
+	if err := r2.Shutdown(ctx); err != nil {
+		t.Fatalf("Shutdown r2 before user-stop runtime: %v", err)
+	}
 
 	// User stop on a fresh turn releases claim and prevents future auto-resume.
 	stoppedModel := fake.New(fake.Step{Hold: func(ctx context.Context) { <-ctx.Done() }})
 	r3 := agent.New(reopened, agent.Options{Provider: stoppedModel, Logger: discardAgentLogger()})
 	r3.Start(ctx)
 	promptSession(t, reopened, r3, session, "stop me deliberately")
-	for stoppedModel.Calls() == 0 {
+	stopDeadline := time.Now().Add(15 * time.Second)
+	for stoppedModel.Calls() == 0 && time.Now().Before(stopDeadline) {
 		time.Sleep(5 * time.Millisecond)
+	}
+	if stoppedModel.Calls() == 0 {
+		latest, lerr := store.LatestExecution(context.Background(), session.ID)
+		t.Fatalf("stop model never started after 15s (latest exec=%+v err=%v, inboxPaused=%v)", latest, lerr, reopened.InboxPaused(context.Background(), session.ID))
 	}
 	if !r3.Interrupt(session.ID) {
 		t.Fatal("Interrupt reported no open execution")

@@ -66,7 +66,8 @@ func TestResolutionIsSingleFlightPerRoot(t *testing.T) {
 	for range results {
 		<-started
 	}
-	for calls.Load() == 0 {
+	callDeadline := time.Now().Add(10 * time.Second)
+	for calls.Load() == 0 && time.Now().Before(callDeadline) {
 		time.Sleep(time.Millisecond)
 	}
 	close(release)

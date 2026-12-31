@@ -155,15 +155,19 @@ test: test-i18n
 # detector, but splits the suites that are wall-clock bound into shard
 # processes and leaves the Go test cache on (no -count, no -shuffle), so an
 # unchanged package returns from the cache. It is the gate check uses. CI tag
-# pushes and manual full runs keep the unsharded fresh command; `make test-fresh`
-# runs that same fresh, shuffled command locally through the shards. Ordinary
-# branch pushes and PRs use the fast non-race Ubuntu gate in ci.yml.
+# pushes and manual full runs use scripts/test-fast.sh with the exact same
+# fresh, shuffled, -race flags as `make test-fresh` (and bounded SHARD_JOBS).
+# Ordinary branch pushes and PRs use the sharded non-race Ubuntu gate in ci.yml.
 # TEST_SHARDED lists every suite whose isolated fresh run exceeds ~15s
-# (measured under -race), with a shard count that divides it to ~15s or
-# less; the remaining packages are small enough for one `go test` process,
-# whose -p runs them concurrently.
-TEST_SHARDED ?= ./internal/ui:8 ./internal/mobileui:6 ./internal/daemon:4 ./internal/state:3 ./sdk/server:2 ./internal/agent:2
-# TEST_TIMEOUT bounds one shard (or the rest run): a hung test fails there
+# (measured under -race), split into enough shards that each shard's serial
+# chain is short on both developer machines and 4-vCPU CI runners.
+# SHARD_JOBS caps concurrently running `go test` processes across all shards
+# and remaining packages (scripts/test-fast.sh defaults to min(8, CPUs)).
+TEST_SHARDED ?= ./internal/ui:8 ./internal/mobileui:6 ./internal/daemon:4 ./internal/state:4 ./sdk/server:2 ./internal/agent:8
+# SHARD_JOBS defaults to 8 locally (bounded pool never launches all shards at
+# once); CI runners with 4 vCPUs override it to 4.
+SHARD_JOBS ?= 8
+# TEST_TIMEOUT bounds one shard (or whole-package job): a hung test fails there
 # with its goroutine dump instead of holding the gate for Go's 10-minute
 # default.
 TEST_TIMEOUT ?= 180s
@@ -175,14 +179,14 @@ TEST_FLAGS ?= -race
 test-fast:
 	$(announce)
 	@GO=$(GO) TEST_FLAGS="$(TEST_FLAGS)" TEST_SHARDED="$(TEST_SHARDED)" \
-		TEST_TIMEOUT="$(TEST_TIMEOUT)" PACKAGES="$(PACKAGES)" sh scripts/test-fast.sh
+		SHARD_JOBS="$(SHARD_JOBS)" TEST_TIMEOUT="$(TEST_TIMEOUT)" PACKAGES="$(PACKAGES)" sh scripts/test-fast.sh
 
 # test-fresh runs the full suite fresh with -race -shuffle=on -count=1 (CI's
-# full-gate flags) through the shards so wall time stays in minutes locally.
+# full-gate flags) through the same bounded sharded runner CI uses.
 test-fresh:
 	$(announce)
 	@GO=$(GO) TEST_FLAGS="-race -shuffle=on -count=1" TEST_TIMEOUT="600s" \
-		TEST_SHARDED="$(TEST_SHARDED)" PACKAGES="$(PACKAGES)" sh scripts/test-fast.sh
+		SHARD_JOBS="$(SHARD_JOBS)" TEST_SHARDED="$(TEST_SHARDED)" PACKAGES="$(PACKAGES)" sh scripts/test-fast.sh
 
 # bench runs runtime microbenchmarks WITHOUT -race (race instrumentation distorts
 # timing) and is opt-in, never part of `make check`. Slice suites with BENCH=...,

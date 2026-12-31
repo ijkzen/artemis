@@ -306,7 +306,9 @@ func TestMetricsAndJSONLSpansEndToEndThroughDaemonLifecycle(t *testing.T) {
 		t.Errorf("live scrape leaked session ID %s into metric labels", sess.ID)
 	}
 
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	// 10s shutdown budgets were exceeded on loaded Windows -race runners during
+	// final PRAGMA optimize / WAL checkpoint; still assert clean nil Shutdown.
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	shutdownErr := srv.Shutdown(shutdownCtx)
 	cancel()
 	if shutdownErr != nil {

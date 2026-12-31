@@ -88,8 +88,16 @@ jobs:
           ln -sf "$stage/rg-$version" "$stage/rg"
           test -x "$stage/rg"
           echo "$stage" >> "$GITHUB_PATH"
-      - name: Test with the race detector
-        run: go test -race -shuffle=on -count=1 -timeout 30m ./cmd/... ./internal/... ./protocol/... ./sdk/... ./examples/...
+      - name: Test with the race detector (sharded)
+        shell: bash
+        env:
+          GODEBUG: goindex=0
+          TEST_FLAGS: -race -shuffle=on -count=1
+          TEST_TIMEOUT: 600s
+          SHARD_JOBS: "4"
+          TEST_SHARDED: ./internal/ui:8 ./internal/mobileui:6 ./internal/daemon:4 ./internal/state:4 ./sdk/server:2 ./internal/agent:8
+          PACKAGES: ./cmd/... ./internal/... ./protocol/... ./sdk/... ./examples/...
+        run: sh scripts/test-fast.sh
 
   # Fast gate: ordinary branch pushes, pull requests, and manual fast runs.
   test-fast:
@@ -116,7 +124,15 @@ jobs:
           test -x "$stage/rg"
           echo "$stage" >> "$GITHUB_PATH"
       - name: Test (non-race, Ubuntu)
-        run: go test -count=1 -timeout 20m -p 4 ./cmd/... ./internal/... ./protocol/... ./sdk/... ./examples/...
+        shell: bash
+        env:
+          GODEBUG: goindex=0
+          TEST_FLAGS: -count=1
+          TEST_TIMEOUT: 300s
+          SHARD_JOBS: "4"
+          TEST_SHARDED: ./internal/ui:6 ./internal/mobileui:4 ./internal/daemon:3 ./internal/state:2 ./sdk/server:2 ./internal/agent:6
+          PACKAGES: ./cmd/... ./internal/... ./protocol/... ./sdk/... ./examples/...
+        run: sh scripts/test-fast.sh
 
   build:
     name: Cross-build binaries
