@@ -78,6 +78,8 @@ const (
 	RequestKindCompaction SessionRequestKind = "compaction"
 	RequestKindTitle      SessionRequestKind = "title"
 	RequestKindGenerate   SessionRequestKind = "generate"
+	// RequestKindMemoryExtraction marks background persistent-memory extraction requests.
+	RequestKindMemoryExtraction SessionRequestKind = "memory_extraction"
 )
 
 // SessionModelRequest is the session.model.request hook event.

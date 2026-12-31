@@ -16,6 +16,7 @@ import (
 
 	"github.com/ijkzen/artemis/internal/childenv"
 	"github.com/ijkzen/artemis/internal/jobs"
+	"github.com/ijkzen/artemis/internal/memory"
 	"github.com/ijkzen/artemis/internal/pathjail"
 	"github.com/ijkzen/artemis/internal/permission"
 	"github.com/ijkzen/artemis/internal/procgroup"
@@ -166,6 +167,9 @@ func (sh *Shell) Prepare(input json.RawMessage, env *Env) (*Plan, error) {
 			Message: "The shell command could not be analyzed: " + analysis.Reason + ".",
 		}
 	}
+	if len(env.MemoryRoots) > 0 && memory.HasIndexRedirect(in.Command, invocation.shell.Language == shellscan.LanguagePOSIX, invocation.workdir.Canonical, env.MemoryRoots) {
+		return nil, &Error{Type: "memory_index_denied", Message: memory.IndexEditMessage}
+	}
 	externalChecks, commandChecks := shellChecks(env, invocation.workdir, analysis)
 	metadata, err := shellApprovalMetadata(in.Command, invocation.workdir.Canonical, invocation.shell.Path)
 	if err != nil {
@@ -182,10 +186,17 @@ func (sh *Shell) Prepare(input json.RawMessage, env *Env) (*Plan, error) {
 	return &Plan{
 		Stages: stages,
 		Run: func(ctx context.Context) (*Result, error) {
+			var res *Result
+			var runErr error
 			if in.Background {
-				return startBackground(ctx, env, invocation)
+				res, runErr = startBackground(ctx, env, invocation)
+			} else {
+				res, runErr = runShell(ctx, env, invocation)
 			}
-			return runShell(ctx, env, invocation)
+			if !in.Background {
+				res = afterBashMemory(ctx, env, in.Command, invocation.shell.Language == shellscan.LanguagePOSIX, res)
+			}
+			return res, runErr
 		},
 	}, nil
 }

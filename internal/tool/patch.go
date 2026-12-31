@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/ijkzen/artemis/internal/memory"
 	"github.com/ijkzen/artemis/internal/pathjail"
 	"github.com/ijkzen/artemis/internal/permission"
 	"github.com/ijkzen/artemis/protocol"
@@ -130,6 +131,17 @@ func (p *Patch) Prepare(input json.RawMessage, env *Env) (*Plan, error) {
 	unlockPreview()
 	if prepErr != nil {
 		return nil, prepErr
+	}
+	for _, item := range prepared {
+		targets := []*pathjail.Target{item.target, item.moveTarget}
+		for _, t := range targets {
+			if t != nil && memory.ContainingRoot(env.MemoryRoots, t.Canonical) != "" {
+				return nil, &Error{
+					Type:    "memory_write_rejected",
+					Message: "patch does not edit persistent memory files; use write or edit on a memory .md file, or rm an absolute .md path inside the memory directory via bash.",
+				}
+			}
+		}
 	}
 
 	stages, _ := patchPermissionStages(env, prepared)

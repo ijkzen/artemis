@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/ijkzen/artemis/internal/memory"
 	"github.com/ijkzen/artemis/internal/tool"
 )
 
@@ -123,8 +124,12 @@ func (g *turnHarnessGuard) observeStep(execution *activeExecution, outcomes []to
 	actedShell := false
 	for _, out := range outcomes {
 		if isFileMutationTool(out.name) && out.succeeded {
-			execution.editedUnverified = true
-			mutatedFile = true
+			// Persistent memory Markdown notes live outside the workspace and
+			// are not code changes needing build/test verification.
+			if !outcomeIsMemoryOnlyEdit(out.name, out.input, execution.memoryRoots) {
+				execution.editedUnverified = true
+				mutatedFile = true
+			}
 		}
 		if out.name == "bash" && out.ran {
 			execution.editedUnverified = false
@@ -400,4 +405,17 @@ func splitShellSegments(cmd string) []string {
 	}
 	parts = append(parts, cmd[start:])
 	return parts
+}
+
+func outcomeIsMemoryOnlyEdit(name, input string, memoryRoots []string) bool {
+	if len(memoryRoots) == 0 || (name != "write" && name != "edit") {
+		return false
+	}
+	var in struct {
+		Path string `json:"path"`
+	}
+	if err := json.Unmarshal([]byte(input), &in); err != nil || in.Path == "" {
+		return false
+	}
+	return memory.IsFactPath(memory.ContainingRoot(memoryRoots, in.Path), in.Path)
 }

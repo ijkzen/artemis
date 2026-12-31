@@ -30,7 +30,7 @@ func TestTargetedInterruptMismatchPreservesJobsAndMatchCancelsThem(t *testing.T)
 			<-ctx.Done()
 		}},
 	)
-	_, client := runtimeServerWithDir(t, t.TempDir(), agent.Options{Provider: model}, shellAllowed())
+	_, client := runtimeServerWithDir(t, t.TempDir(), agent.Options{SuppressMemoryExtraction: true, Provider: model}, shellAllowed())
 	workspace := createWorkspace(t, client)
 	session := createSession(t, client, workspace.ID, "background job session")
 

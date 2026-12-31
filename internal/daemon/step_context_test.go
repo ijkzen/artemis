@@ -77,7 +77,7 @@ BETA AGENT PROMPT MARKER
 		StateDir:   stateDir,
 		ConfigHome: configHome,
 		Home:       home,
-		Agent:      agent.Options{Provider: models},
+		Agent:      agent.Options{Provider: models, SuppressMemoryExtraction: true}, // count assertion covers primary steps only
 	})
 	httpServer := httptest.NewServer(srv.Handler())
 	t.Cleanup(httpServer.Close)

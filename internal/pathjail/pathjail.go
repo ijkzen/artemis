@@ -45,6 +45,8 @@ const (
 	RootWorkspace
 	// RootReadOnly is an Artemis-owned read-only root such as tool output.
 	RootReadOnly
+	// RootManagedWritable is a server-managed trusted writable root (e.g. memory).
+	RootManagedWritable
 )
 
 // Root is one trusted directory. Roots are matched most-specific first, so a
@@ -63,6 +65,10 @@ type Options struct {
 	// ReadOnlyRoots are additional trusted roots that tools may read but
 	// never write.
 	ReadOnlyRoots []string
+	// WritableRoots are additional server-managed trusted roots that tools
+	// may read and write without external_directory classification. Each
+	// target opens through os.Root at the matched root.
+	WritableRoots []string
 }
 
 // Jail resolves paths for one session.
@@ -112,6 +118,20 @@ func New(opts Options) (*Jail, error) {
 		}
 		jail.readOnlyRoots[canonical] = true
 		addRoot(canonical, RootReadOnly)
+	}
+	for _, root := range opts.WritableRoots {
+		if strings.TrimSpace(root) == "" {
+			continue
+		}
+		abs, err := filepath.Abs(root)
+		if err != nil {
+			return nil, fmt.Errorf("pathjail: writable root: %w", err)
+		}
+		canonical, _, _, err := canonicalize(filepath.Clean(abs))
+		if err != nil {
+			return nil, fmt.Errorf("pathjail: writable root: %w", err)
+		}
+		addRoot(canonical, RootManagedWritable)
 	}
 	// Match the most specific root first, so a session or read-only root
 	// nested inside the workspace root is classified by the tighter boundary.

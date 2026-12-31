@@ -20,7 +20,7 @@ Provider-hosted / provider-executed tools (such as hosted `web_search`) are not 
 Mode catalog/namespace search, and calling tools from code inside a script) is not adopted
 — there is no `execute` tool, JS engine, or Code Mode namespace layer (§1.1, §10).
 
-Related: [ADR-0006 read-before-write (superseded)](../adr/0006-read-before-write.md),
+Related: [Memory (always-on persistent memory)](memory.md) (memory-directory gates for `write`/`edit`/`patch`/`bash` and background extraction), [ADR-0006 read-before-write (superseded)](../adr/0006-read-before-write.md),
 [threat model §4.1–4.2](../security/threat-model.md), [GLOSSARY](../../GLOSSARY.md).
 
 ## 1. Common contract

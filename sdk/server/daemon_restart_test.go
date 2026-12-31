@@ -89,7 +89,7 @@ func TestDaemonGracefulShutdownRestartAutoResumesClaimedTurn(t *testing.T) {
 	})
 	d1, err := daemon.Start(ctx, daemon.Options{
 		StateDir: dir, ConfigHome: configHome, Logger: quietLogger(),
-		Agent: agent.Options{Provider: firstModel},
+		Agent: agent.Options{SuppressMemoryExtraction: true, Provider: firstModel},
 	})
 	if err != nil {
 		t.Fatalf("daemon.Start 1: %v", err)
@@ -135,7 +135,7 @@ func TestDaemonGracefulShutdownRestartAutoResumesClaimedTurn(t *testing.T) {
 	secondModel := fake.New(fake.Step{Deltas: []string{"done after graceful restart"}})
 	d2, err := daemon.Start(ctx, daemon.Options{
 		StateDir: dir, ConfigHome: t.TempDir(), Logger: quietLogger(),
-		Agent: agent.Options{Provider: secondModel},
+		Agent: agent.Options{SuppressMemoryExtraction: true, Provider: secondModel}, // call count covers resumed turn only
 	})
 	if err != nil {
 		t.Fatalf("daemon.Start 2: %v", err)

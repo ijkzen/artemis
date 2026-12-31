@@ -54,7 +54,7 @@ func TestQuestionAskReplyAndToolResult(t *testing.T) {
 		questionToolStep(),
 		fake.Step{Deltas: []string{"Using Postgres and migrating later."}},
 	)
-	d, client := runtimeServer(t, t.TempDir(), agent.Options{Provider: model})
+	d, client := runtimeServer(t, t.TempDir(), agent.Options{SuppressMemoryExtraction: true, Provider: model})
 	racer := secondClient(t, d)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)

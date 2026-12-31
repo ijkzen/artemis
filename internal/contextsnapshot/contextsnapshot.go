@@ -12,6 +12,7 @@ package contextsnapshot
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
@@ -21,6 +22,7 @@ import (
 	"github.com/ijkzen/artemis/internal/config"
 	"github.com/ijkzen/artemis/internal/definition"
 	"github.com/ijkzen/artemis/internal/instruction"
+	"github.com/ijkzen/artemis/internal/memory"
 	"github.com/ijkzen/artemis/internal/permission"
 	"github.com/ijkzen/artemis/internal/skill"
 	"github.com/ijkzen/artemis/internal/state"
@@ -44,6 +46,8 @@ type Options struct {
 	// ModelResolver applies catalog selection precedence and returns the
 	// exact model plus its limits. Nil leaves the configured reference as-is.
 	ModelResolver func(ctx context.Context, req ModelRequest) (ModelSelection, error)
+	// Logger receives diagnostic events. Nil means slog.Default.
+	Logger *slog.Logger
 }
 
 // ModelRequest names the selection inputs a step resolution provides. Slots
@@ -91,6 +95,9 @@ func New(opts Options) *Manager {
 			opts.ConfigHome = filepath.Join(dir, "artemis")
 		}
 	}
+	if opts.Logger == nil {
+		opts.Logger = slog.Default()
+	}
 	return &Manager{opts: opts}
 }
 
@@ -102,7 +109,12 @@ type Snapshot struct {
 	ContextWindow int64
 	OutputLimit   int64
 	Prefix        *instruction.Prefix
-	Skills        *skill.Manager
+	// MemoryRoots lists the [user, host, project] memory roots for root
+	// sessions (nil for child sessions). Injected into tool environments
+	// and the request-only memory tail reminder.
+	MemoryRoots []string
+	MemoryNonce string
+	Skills      *skill.Manager
 	// DenyTools is the profile's deny list plus every tool whose permission
 	// action is wholly denied.
 	DenyTools []string
@@ -233,6 +245,7 @@ func (m *Manager) Resolve(ctx context.Context, req ResolveRequest) (*Snapshot, e
 			ID: item.ID, Name: item.Name, Description: item.Description,
 		})
 	}
+	nonce := m.sessionNonce(req.SessionID)
 	prefix := instruction.Build(ctx, instruction.Options{
 		Home:         m.opts.Home,
 		ConfigHome:   m.opts.ConfigHome,
@@ -245,8 +258,20 @@ func (m *Manager) Resolve(ctx context.Context, req ResolveRequest) (*Snapshot, e
 		Skills:       catalog,
 		AgentID:      agent.ID,
 		Model:        model,
-		Nonce:        m.sessionNonce(req.SessionID),
+		Nonce:        nonce,
 	})
+	var memoryRoots []string
+	if session.ParentID == "" && session.Depth == 0 {
+		raw := memory.RootsFor(m.opts.Store.Dir, workspace.ID)
+		for _, r := range raw.List() {
+			if err := memory.EnsureRoot(r); err != nil {
+				m.opts.Logger.Debug("contextsnapshot: memory root create failed", "root", r, "error", err)
+			}
+		}
+		sr := memory.CanonicalScopeRoots(raw)
+		prefix.Text += "\n" + memory.MainSystemPrompt(sr)
+		memoryRoots = sr.List()
+	}
 	diagnostics := append([]config.Diagnostic(nil), set.Diagnostics...)
 	diagnostics = append(diagnostics, prefix.Diagnostics...)
 	diagnostics = append(diagnostics, agentDiagnostics...)
@@ -256,6 +281,8 @@ func (m *Manager) Resolve(ctx context.Context, req ResolveRequest) (*Snapshot, e
 		ContextWindow: contextWindow,
 		OutputLimit:   outputLimit,
 		Prefix:        prefix,
+		MemoryRoots:   memoryRoots,
+		MemoryNonce:   nonce,
 		Skills:        skill.New(m.opts.Store, permitted),
 		DenyTools:     deniedTools(agent, evaluator),
 		Commands:      set.Commands,
@@ -563,3 +590,6 @@ func (m *Manager) sessionNonce(sessionID string) string {
 	actual, _ := m.sessionNonces.LoadOrStore(sessionID, candidate)
 	return actual.(string)
 }
+
+// SessionNonce returns the stable per-session untrusted-tag nonce.
+func (m *Manager) SessionNonce(sessionID string) string { return m.sessionNonce(sessionID) }

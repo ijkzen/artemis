@@ -392,3 +392,40 @@ func toModelVariants(variants []catalog.Variant) []protocol.ModelVariant {
 	}
 	return out
 }
+
+// memoryModelOptionsFunc resolves the lowest declared reasoning variant for a
+// turn's model pair and caps auxiliary maxOutputTokens at min(5000, model limit),
+// mirroring ZCode auxiliaryModelOptions while keeping Artemis variant mechanics.
+func memoryModelOptionsFunc(service *catalog.Service) func(ctx context.Context, workspaceID, modelRef string) (string, int64) {
+	return func(ctx context.Context, workspaceID, modelRef string) (string, int64) {
+		capOut := func(n int64) int64 {
+			if n <= 0 || n > 5000 {
+				return 5000
+			}
+			return n
+		}
+		baseModel, err := catalog.ParseReference(modelRef)
+		if err != nil || service == nil {
+			if i := strings.IndexByte(modelRef, '#'); i >= 0 {
+				modelRef = modelRef[:i]
+			}
+			return modelRef, 5000
+		}
+		baseRef := baseModel
+		baseRef.Variant = ""
+		model, _, lerr := service.Lookup(ctx, workspaceID, baseRef)
+		if lerr != nil {
+			return baseRef.String(), 5000
+		}
+		if len(model.Variants) > 0 {
+			v := model.Variants[0]
+			lim := model.OutputLimit
+			if v.Settings.MaxOutputTokens > 0 && (lim <= 0 || v.Settings.MaxOutputTokens < lim) {
+				lim = v.Settings.MaxOutputTokens
+			}
+			ref := catalog.Reference{ProviderID: baseRef.ProviderID, ModelID: baseRef.ModelID, Variant: v.ID}
+			return ref.String(), capOut(lim)
+		}
+		return baseRef.String(), capOut(model.OutputLimit)
+	}
+}

@@ -463,6 +463,7 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 		Config:     configManager,
 		Home:       opts.Home,
 		ConfigHome: opts.ConfigHome,
+		Logger:     logger,
 		Fetch:      urlFetcher.Fetch,
 		ModelResolver: func(ctx context.Context, req contextsnapshot.ModelRequest) (contextsnapshot.ModelSelection, error) {
 			legacy := contextsnapshot.ModelSelection{Model: firstNonEmpty(req.Override, req.AgentModel, req.SessionModel, req.DefaultModel)}
@@ -783,8 +784,11 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 			Tools:         snapshot.Agent.Tools,
 			DenyTools:     snapshot.DenyTools,
 			AgentRules:    snapshot.Agent.Rules,
+			MemoryRoots:   snapshot.MemoryRoots,
+			MemoryNonce:   snapshot.MemoryNonce,
 		}, nil
 	}
+	agentOpts.MemoryModelOptions = memoryModelOptionsFunc(catalogService)
 	agentOpts.CompactionSystemPrompt = func(ctx context.Context, workspaceID string) (string, error) {
 		set, err := turnContexts.Definitions(ctx, workspaceID)
 		if err != nil {

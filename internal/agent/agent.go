@@ -17,6 +17,7 @@ import (
 
 	"github.com/ijkzen/artemis/internal/definition"
 	"github.com/ijkzen/artemis/internal/hook"
+	"github.com/ijkzen/artemis/internal/memory"
 	"github.com/ijkzen/artemis/internal/permission"
 	"github.com/ijkzen/artemis/internal/provider"
 	"github.com/ijkzen/artemis/internal/snapshot"
@@ -102,6 +103,14 @@ type Options struct {
 	// prompt fails with a typed provider_unavailable execution instead of
 	// inventing a response until provider configuration lands (#51).
 	Provider provider.Provider
+	// SuppressMemoryExtraction is a Go-only server option (never config/DB/UI)
+	// set by headless `artemisd run`: root sessions still read memory rules
+	// and indexes, but successful turns never schedule background extraction.
+	SuppressMemoryExtraction bool
+	// MemoryModelOptions maps a turn model reference to the lowest-reasoning
+	// model reference and capped extraction maxOutputTokens (min 5000, model
+	// limit). Wired by daemon through the model catalog; nil uses fallback.
+	MemoryModelOptions func(ctx context.Context, workspaceID, modelRef string) (string, int64)
 	// Logger receives lifecycle messages. Nil means slog.Default.
 	Logger *slog.Logger
 	// Model is the resolved model reference pinned for a run.
@@ -327,6 +336,10 @@ type TurnContext struct {
 	// tool calls' permission requests, so the plan profile's `shell * ask`
 	// gates a plan session at the gate, not only in the tool advertisement.
 	AgentRules []permission.Rule
+	// MemoryRoots lists [user, host, project] roots for main memory on root
+	// sessions; nil or empty disables memory for this session/execution.
+	MemoryRoots []string
+	MemoryNonce string
 }
 
 // configRevision returns the revision to pin, or an empty string when no
@@ -473,6 +486,15 @@ type Runtime struct {
 	// titling prevents duplicate background title requests while a session
 	// remains untitled.
 	titling map[string]bool
+	// memoryStore holds shared per-root index locks and caches across all
+	// sessions and background extraction runs in this Runtime.
+	memoryStore *memory.Store
+	// memoryFallbackNonces caches random per-session <untrusted-...> nonces when
+	// a caller omitted TurnContext.MemoryNonce.
+	memoryFallbackNonces sync.Map
+	// memoryExtraction holds per-session extraction scheduler states.
+	memoryExtractionOnce sync.Once
+	memoryExtraction     *memoryExtractionManager
 	// instructionMu guards instructionInFlight, the per-session set of AGENTS.md
 	// paths currently being loaded. The map is memory-only and claims are
 	// released once the load settles; durable message metadata is the lasting
@@ -562,6 +584,10 @@ type activeExecution struct {
 	// including a malformed source without a usable automation ID, so
 	// mutation tools stay hidden and rejected.
 	automationTurn bool
+	// memoryRoots and memoryNonce carry pinned per-session memory context
+	// resolved with the system prompt. Nil memoryRoots disables memory.
+	memoryRoots []string
+	memoryNonce string
 	// recovering marks an actor started by ResumeSuspended for a claim that
 	// survived a restart. It injects the durable restart prompt once and, when
 	// the crashed turn's item was already consumed, runs one continuation turn
@@ -609,6 +635,7 @@ func New(store *state.Store, opts Options) *Runtime {
 		compactWaiters:      map[string][]chan struct{}{},
 		compactInflight:     map[string]*compactInflightCall{},
 		titling:             map[string]bool{},
+		memoryStore:         memory.NewStore(),
 		streaming:           map[string]streamState{},
 		stopped:             make(chan struct{}),
 	}

@@ -16,6 +16,7 @@ import (
 
 	"github.com/ijkzen/artemis/internal/hook"
 	"github.com/ijkzen/artemis/internal/jobs"
+	"github.com/ijkzen/artemis/internal/memory"
 	"github.com/ijkzen/artemis/internal/pathjail"
 	"github.com/ijkzen/artemis/internal/permission"
 	"github.com/ijkzen/artemis/internal/provider"
@@ -247,6 +248,12 @@ type Env struct {
 	// by the runtime, and calls after Execute returns or after ctx is
 	// cancelled are dropped. Safe to call concurrently from a tool.
 	Progress func(update ProgressUpdate)
+	// MemoryRoots lists the server-managed persistent memory root directories
+	// trusted for this session. Empty disables all memory file gates.
+	MemoryRoots []string
+	// MemoryStore shares per-root index locks and caches across sessions and
+	// background extraction. Nil uses the package default store.
+	MemoryStore *memory.Store
 }
 
 // InstructionLoader loads and injects instruction files after a successful
@@ -367,6 +374,9 @@ type Options struct {
 	// Hooks receives tool execute hooks and shell create hooks. Nil runs no
 	// hooks.
 	Hooks *hook.Registry
+	// PathLocks optionally shares an existing PathLocks set (e.g. with a
+	// policy-restricted background tool runtime). Nil creates a fresh set.
+	PathLocks *PathLocks
 }
 
 // Runtime executes tool calls.
@@ -403,11 +413,15 @@ func NewRuntime(opts Options) *Runtime {
 	if opts.Tools == nil {
 		opts.Tools = Builtins()
 	}
+	locks := opts.PathLocks
+	if locks == nil {
+		locks = NewPathLocks()
+	}
 	runtime := &Runtime{
 		builtins:        make(map[string]Tool, len(opts.Tools)),
 		gate:            opts.Gate,
 		log:             opts.Logger,
-		locks:           NewPathLocks(),
+		locks:           locks,
 		attachments:     opts.Attachments,
 		searchBin:       opts.SearchBinDir,
 		shellPath:       opts.ShellPath,
@@ -457,6 +471,18 @@ func Builtins() []Tool {
 		&Read{}, &Write{}, &Edit{}, &Glob{}, &Grep{}, &Patch{}, &Shell{}, &Question{}, &Todo{}, &Subagent{}, &Skill{},
 		&CronCreate{}, &CronUpdate{}, &CronList{}, &CronDelete{}, &CronPauseSelf{},
 	}
+}
+
+// WithGate returns a shallow runtime view that executes the same built-in
+// tools and PathLocks with a different permission gate. Dynamic (MCP) tools
+// and execute hooks are disabled on the view so policy-restricted callers
+// cannot have inputs rewritten or reach MCP tools through it.
+func (r *Runtime) WithGate(gate Authorizer) *Runtime {
+	cp := *r
+	cp.gate = gate
+	cp.dynamic = nil
+	cp.hooks = nil
+	return &cp
 }
 
 // Definitions returns the advertised static tool definitions, sorted by name.
@@ -560,6 +586,9 @@ func (r *Runtime) Execute(ctx context.Context, env *Env, call Call) (*Result, *F
 	}
 	if !filled.EditLineTrimmed {
 		filled.EditLineTrimmed = r.editLineTrimmed
+	}
+	if len(filled.MemoryRoots) > 0 {
+		filled.MemoryRoots = memory.CanonicalRoots(filled.MemoryRoots)
 	}
 	if filled.Jobs == nil {
 		filled.Jobs = r.jobs

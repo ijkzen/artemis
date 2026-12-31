@@ -82,7 +82,7 @@ func TestTitleRequestAvoidsAssistantPrefillAfterToolTurn(t *testing.T) {
 		fake.Step{Deltas: []string{"M4 Pro, 48 GB RAM"}},
 		fake.Step{Deltas: []string{"查看当前硬件信息"}},
 	)
-	_, client := runtimeServer(t, t.TempDir(), agent.Options{Provider: models})
+	_, client := runtimeServer(t, t.TempDir(), agent.Options{SuppressMemoryExtraction: true, Provider: models})
 	workspace := createWorkspace(t, client)
 	session := createSession(t, client, workspace.ID, "")
 

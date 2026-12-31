@@ -335,6 +335,7 @@ func (r *Runtime) execute(ctx context.Context, sessionID, workspaceID string, ex
 					terminal = true
 					return true
 				}
+				r.scheduleMemoryExtraction(sessionID, workspaceID, execution, TurnRequest{SessionID: sessionID, WorkspaceID: workspaceID})
 				break
 			}
 		} else {
@@ -397,6 +398,10 @@ func (r *Runtime) execute(ctx context.Context, sessionID, workspaceID string, ex
 				r.finishFailed(ctx, sessionID, executionID, "internal_error", "cannot record the inbox consumption")
 				return false
 			}
+			// ZCode schedules memory extraction after each successful turn
+			// (not once per multi-item execution). Calling synchronously here
+			// on the session's single actor goroutine keeps turn order causal.
+			r.scheduleMemoryExtraction(sessionID, workspaceID, execution, turnRequest)
 			continue
 		}
 
@@ -514,6 +519,8 @@ func pinTurnContext(execution *activeExecution, turnContext *TurnContext) {
 	execution.skills = turnContext.Skills
 	execution.profile = toolProfile{allow: turnContext.Tools, deny: turnContext.DenyTools}
 	execution.agentRules = turnContext.AgentRules
+	execution.memoryRoots = append([]string(nil), turnContext.MemoryRoots...)
+	execution.memoryNonce = turnContext.MemoryNonce
 }
 
 func (r *Runtime) appendTerminalEvents(ctx context.Context, sessionID string, releaseClaim bool, inputs ...state.EventInput) ([]state.Event, error) {
@@ -920,6 +927,7 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, tu
 	var reasoning reasoningTrace
 	finishReason := ""
 	reminder := r.todoReminder(ctx, sessionID)
+	memoryReminder := r.memoryIndexReminder(sessionID, execution)
 	var (
 		callSpan *telemetry.Span
 		mcs      *modelCallStats
@@ -962,12 +970,18 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, tu
 	var stepOutcomes []toolCallOutcome
 	for {
 		attempt := request
-		if reminder != "" {
-			// The reminder is transient: it rides this request only and is
-			// rebuilt from the durable projection for the next one. It is
-			// appended at the tail, never into a system prefix.
-			attempt = append(append([]provider.Message(nil), request...),
-				provider.Message{Role: provider.RoleUser, Text: reminder})
+		if memoryReminder != "" || reminder != "" {
+			// Reminders are transient: they ride this request only, never
+			// enter durable history or client projections, and are never
+			// placed into the system prefix.
+			tail := make([]provider.Message, 0, 2)
+			if memoryReminder != "" {
+				tail = append(tail, provider.Message{Role: provider.RoleUser, Text: memoryReminder})
+			}
+			if reminder != "" {
+				tail = append(tail, provider.Message{Role: provider.RoleUser, Text: reminder})
+			}
+			attempt = append(append([]provider.Message(nil), request...), tail...)
 		}
 
 		model := execution.model

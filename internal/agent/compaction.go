@@ -1004,6 +1004,7 @@ func (r *Runtime) runCompaction(ctx context.Context, sessionID string, target co
 // compaction lock (nil if skip/exit happened before any snapshot load). The
 // snapshot itself is never mutated by compaction split or pending trimming.
 func (r *Runtime) runCompactionWithSnapshot(ctx context.Context, sessionID string, target compactionTarget, trigger protocol.CompactionTrigger, controlID string, snapshotOut **conversationSnapshot) (retRecord *state.Compaction, retSkipped bool, retErr error) {
+	r.reconcileMemoryForSession(ctx, target.sessionID)
 	unlockCompaction := r.lockCompaction(sessionID)
 	defer unlockCompaction()
 

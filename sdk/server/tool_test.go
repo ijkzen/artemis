@@ -197,7 +197,7 @@ func TestPromptReadApprovalResultAndFinalText(t *testing.T) {
 		readToolStep(".env"),
 		fake.Step{Deltas: []string{"The file contains SECRET=1."}},
 	)
-	d, client := runtimeServer(t, t.TempDir(), agent.Options{Provider: model})
+	d, client := runtimeServer(t, t.TempDir(), agent.Options{SuppressMemoryExtraction: true, Provider: model}) // count assertion covers primary steps only
 	racer := secondClient(t, d)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)

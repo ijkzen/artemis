@@ -113,7 +113,7 @@ func TestSlashCommandExpandsEveryArgumentFormAtTheTail(t *testing.T) {
 		fake.Step{Deltas: []string{"positional"}},
 		fake.Step{Deltas: []string{"appended"}},
 	)
-	_, client := runtimeServer(t, t.TempDir(), agent.Options{Provider: models})
+	_, client := runtimeServer(t, t.TempDir(), agent.Options{Provider: models, SuppressMemoryExtraction: true})
 	workspace, session := workspaceAndSession(t, client)
 	writeDefinition(t, workspace.Root, "commands", "fix.md",
 		"---\ndescription: Fix a bug\n---\nFix $1 and $2 for $ARGUMENTS\n")

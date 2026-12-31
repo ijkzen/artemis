@@ -54,7 +54,7 @@ func TestTodoUpdateIsProjectedAndRemindedWithoutBeingPersisted(t *testing.T) {
 		fake.Step{Deltas: []string{"Plan recorded."}},
 		fake.Step{Deltas: []string{"Continuing."}},
 	)
-	_, client := runtimeServer(t, t.TempDir(), agent.Options{Provider: model})
+	_, client := runtimeServer(t, t.TempDir(), agent.Options{SuppressMemoryExtraction: true, Provider: model})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()

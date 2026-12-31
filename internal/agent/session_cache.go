@@ -19,6 +19,7 @@ func (r *Runtime) CleanupSessionCaches(ctx context.Context, ids []string) {
 	if r == nil || len(ids) == 0 {
 		return
 	}
+	r.getMemoryExtractionManager().cancelSessions(ids)
 	for _, id := range ids {
 		r.snapshotDisabled.Delete(id)
 	}
@@ -43,6 +44,7 @@ func (r *Runtime) CleanupWorkspaceCaches(workspaceID string) {
 	if r == nil || workspaceID == "" {
 		return
 	}
+	r.getMemoryExtractionManager().cancelWorkspace(workspaceID)
 	if r.opts.Snapshots != nil {
 		r.opts.Snapshots.ForgetWorkspace(workspaceID)
 	}

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/ijkzen/artemis/internal/memory"
 	"github.com/ijkzen/artemis/internal/pathjail"
 	"github.com/ijkzen/artemis/internal/permission"
 	"github.com/ijkzen/artemis/protocol"
@@ -143,6 +144,9 @@ func (e *Edit) Prepare(input json.RawMessage, env *Env) (*Plan, error) {
 	if target.ReadOnly {
 		return nil, readOnlyRootError(in.Path)
 	}
+	if memoryIndexRoot(env, target.Canonical) != "" {
+		return nil, &Error{Type: "memory_write_rejected", Message: memory.IndexEditMessage}
+	}
 
 	unlock := env.Locks.Lock(target.Canonical)
 	outcome, editErr := prepareEdit(env, target, in.Path, in)
@@ -150,10 +154,19 @@ func (e *Edit) Prepare(input json.RawMessage, env *Env) (*Plan, error) {
 	if editErr != nil {
 		return nil, editErr
 	}
+	previewAfter := outcome.afterText
+	if memRoot := memoryFactRoot(env, target.Canonical); memRoot != "" {
+		prev := outcome.beforeText
+		prep, perr := prepareMemoryForTool(env, memRoot, target.Canonical, outcome.afterText, &prev)
+		if perr != nil {
+			return nil, perr
+		}
+		previewAfter = prep.Content
+	}
 
 	checks := pathPermissionChecks(env, target, permission.ActionEdit)
 	metadata, metadataErr := approvalMetadata(buildFileDiff(
-		target.Canonical, outcome.beforeText, outcome.afterText, "modified"))
+		target.Canonical, outcome.beforeText, previewAfter, "modified"))
 	if metadataErr != nil {
 		return nil, metadataErr
 	}
@@ -171,6 +184,7 @@ func (e *Edit) Prepare(input json.RawMessage, env *Env) (*Plan, error) {
 type editOutcome struct {
 	info         os.FileInfo
 	original     []byte
+	bom          bool
 	beforeText   string
 	afterText    string
 	final        []byte
@@ -231,6 +245,7 @@ func prepareEdit(env *Env, target *pathjail.Target, display string, in editInput
 	return editOutcome{
 		info:         info,
 		original:     original,
+		bom:          bom,
 		beforeText:   source,
 		afterText:    replaced,
 		final:        encodeText(replaced, bom),
@@ -240,9 +255,26 @@ func prepareEdit(env *Env, target *pathjail.Target, display string, in editInput
 	}, nil
 }
 
-// runEdit re-runs the match against the latest content under the path lock
-// after the approval wait and then writes the replacement in place.
+// runEdit re-runs the match against the latest content after the approval wait.
+// Memory edits hold root mutex before PathLocks.
 func runEdit(ctx context.Context, env *Env, target *pathjail.Target, display string, in editInput) (*Result, error) {
+	memRoot := memoryFactRoot(env, target.Canonical)
+	if memRoot == "" {
+		return runEditInner(ctx, env, target, display, in, "")
+	}
+	var res *Result
+	err := memoryStoreFor(env).WithRootLock(memRoot, func() error {
+		var err error
+		res, err = runEditInner(ctx, env, target, display, in, memRoot)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return res, nil
+}
+
+func runEditInner(ctx context.Context, env *Env, target *pathjail.Target, display string, in editInput, memRoot string) (*Result, error) {
 	unlock := env.Locks.Lock(target.Canonical)
 	defer unlock()
 	if err := ctx.Err(); err != nil {
@@ -252,6 +284,18 @@ func runEdit(ctx context.Context, env *Env, target *pathjail.Target, display str
 	outcome, editErr := prepareEdit(env, target, display, in)
 	if editErr != nil {
 		return nil, editErr
+	}
+	var prep *memory.PreparedFact
+	if memRoot != "" {
+		prev := outcome.beforeText
+		p, perr := prepareMemoryForTool(env, memRoot, target.Canonical, outcome.afterText, &prev)
+		if perr != nil {
+			return nil, perr
+		}
+		prep = p
+		outcome.afterText, outcome.final = buildWriteContent(outcome.beforeText, outcome.bom, true, prep.Content)
+		outcome.firstLine = 1
+		outcome.lastLine = countLines(prep.Content)
 	}
 
 	if !bytes.Equal(outcome.final, outcome.original) {
@@ -273,10 +317,15 @@ func runEdit(ctx context.Context, env *Env, target *pathjail.Target, display str
 	if outcome.replacements != 1 {
 		plural = "replacements"
 	}
+	textOut := fmt.Sprintf("Edited %s (%d %s)", display, outcome.replacements, plural) + formatEditContextWindow(outcome.afterText, outcome.firstLine, outcome.lastLine)
+	if memRoot != "" {
+		note := memoryStoreFor(env).AfterWriteLocked(ctx, memRoot, target.Canonical, outcome.beforeText, true, outcome.afterText, env.SessionID)
+		textOut += "\n" + note + legacyWrapSuffix(prep)
+	}
 	return &Result{
 		Content: []protocol.ToolContentPart{{
 			Type: "text",
-			Text: fmt.Sprintf("Edited %s (%d %s)", display, outcome.replacements, plural) + formatEditContextWindow(outcome.afterText, outcome.firstLine, outcome.lastLine),
+			Text: textOut,
 		}},
 		Metadata: metadata,
 	}, nil

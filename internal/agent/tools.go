@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/ijkzen/artemis/internal/memory"
 	"github.com/ijkzen/artemis/internal/pathjail"
 	"github.com/ijkzen/artemis/internal/permission"
 	"github.com/ijkzen/artemis/internal/provider"
@@ -303,6 +304,7 @@ type stepTools struct {
 	skills         tool.SkillStore
 	profile        toolProfile
 	agentRules     []permission.Rule
+	memoryRoots    []string
 	model          string
 	automationID   string
 	automationTurn bool
@@ -339,6 +341,7 @@ func newStepTools(ctx context.Context, r *Runtime, sessionID, workspaceID string
 		skills:             execution.skills,
 		profile:            execution.profile,
 		agentRules:         execution.agentRules,
+		memoryRoots:        execution.memoryRoots,
 		model:              execution.model,
 		automationID:       execution.automationID,
 		automationTurn:     execution.automationTurn,
@@ -375,7 +378,7 @@ func (t *stepTools) start(messageID string, calls []provider.ToolCall) error {
 		return t.ctx.Err()
 	}
 	if t.env == nil && t.runtime.opts.Tools != nil {
-		env, err := t.runtime.toolEnv(t.ctx, t.sessionID, t.workspaceID, t.skills, t.agentRules)
+		env, err := t.runtime.toolEnv(t.ctx, t.sessionID, t.workspaceID, t.skills, t.agentRules, t.memoryRoots)
 		if err != nil {
 			if t.ctx.Err() != nil {
 				return t.ctx.Err()
@@ -810,7 +813,7 @@ func (r *Runtime) executeToolCall(ctx context.Context, env *tool.Env, profile to
 
 // toolEnv builds the per-session environment shared by one attempt's tool calls.
 func (r *Runtime) toolEnv(ctx context.Context, sessionID, workspaceID string, skills tool.SkillStore,
-	agentRules []permission.Rule) (*tool.Env, error) {
+	agentRules []permission.Rule, memoryRoots []string) (*tool.Env, error) {
 	session, err := r.store.GetSession(ctx, sessionID)
 	if err != nil {
 		return nil, err
@@ -819,6 +822,10 @@ func (r *Runtime) toolEnv(ctx context.Context, sessionID, workspaceID string, sk
 	if err != nil {
 		return nil, err
 	}
+	if session.ParentID != "" {
+		memoryRoots = nil
+	}
+	memoryRoots = memory.CanonicalRoots(memoryRoots)
 	jail, err := pathjail.New(pathjail.Options{
 		SessionDir:    session.Directory,
 		WorkspaceRoot: workspace.Root,
@@ -826,6 +833,7 @@ func (r *Runtime) toolEnv(ctx context.Context, sessionID, workspaceID string, sk
 			filepath.Join(r.store.Dir, "tool-output"),
 			filepath.Join(r.store.Dir, "attachments"),
 		},
+		WritableRoots: memoryRoots,
 	})
 	if err != nil {
 		return nil, err
@@ -841,6 +849,8 @@ func (r *Runtime) toolEnv(ctx context.Context, sessionID, workspaceID string, sk
 		InstructionLoader: r,
 		ToolOutputDir:     filepath.Join(r.store.Dir, "tool-output"),
 		Progress:          r.toolProgressPublisher(sessionID, workspaceID),
+		MemoryRoots:       memoryRoots,
+		MemoryStore:       r.getMemoryStore(),
 	}, nil
 }
 

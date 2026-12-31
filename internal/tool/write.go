@@ -10,6 +10,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/ijkzen/artemis/internal/memory"
 	"github.com/ijkzen/artemis/internal/pathjail"
 	"github.com/ijkzen/artemis/internal/permission"
 	"github.com/ijkzen/artemis/protocol"
@@ -118,10 +119,25 @@ func (w *Write) Prepare(input json.RawMessage, env *Env) (*Plan, error) {
 	if target.ReadOnly {
 		return nil, readOnlyRootError(in.Path)
 	}
+	if memoryIndexRoot(env, target.Canonical) != "" {
+		return nil, &Error{Type: "memory_write_rejected", Message: memory.IndexEditMessage}
+	}
 
 	state, stateErr := inspectWriteState(target, in.Path, in.Content)
 	if stateErr != nil {
 		return nil, stateErr
+	}
+	if memRoot := memoryFactRoot(env, target.Canonical); memRoot != "" {
+		var prev *string
+		if state.existed {
+			before := state.beforeText
+			prev = &before
+		}
+		prep, perr := prepareMemoryForTool(env, memRoot, target.Canonical, in.Content, prev)
+		if perr != nil {
+			return nil, perr
+		}
+		applyWriteProposedContent(&state, prep.Content)
 	}
 
 	checks := pathPermissionChecks(env, target, permission.ActionEdit)
@@ -147,6 +163,8 @@ type writeState struct {
 	beforeText string
 	afterText  string
 	final      []byte
+	original   []byte
+	bom        bool
 	changed    bool
 	info       os.FileInfo
 }
@@ -167,6 +185,7 @@ func inspectWriteState(target *pathjail.Target, display, content string) (writeS
 	switch {
 	case err == nil:
 	case errors.Is(err, os.ErrNotExist):
+		_, state.bom = splitBOM(content)
 		state.afterText, state.final = buildWriteContent("", false, false, content)
 		state.changed = true
 		return state, nil
@@ -200,6 +219,8 @@ func inspectWriteState(target *pathjail.Target, display, content string) (writeS
 
 	state.existed = true
 	state.info = info
+	state.original = original
+	state.bom = bom
 	state.beforeText = before
 	state.afterText, state.final = buildWriteContent(before, bom, true, content)
 	state.changed = !bytes.Equal(state.final, original)
@@ -251,8 +272,31 @@ func readMutationBytes(target *pathjail.Target, display string) ([]byte, *Error)
 	return data, nil
 }
 
-// runWrite performs the mutation after approval, under the path lock.
+func applyWriteProposedContent(state *writeState, proposed string) {
+	state.afterText, state.final = buildWriteContent(state.beforeText, state.bom, state.existed, proposed)
+	state.changed = !bytes.Equal(state.final, state.original)
+}
+
+// runWrite performs the mutation after approval. Memory files lock per-root
+// mutex BEFORE PathLocks so lock order is globally rootMutex -> PathLocks.
 func runWrite(ctx context.Context, env *Env, target *pathjail.Target, display, content string) (*Result, error) {
+	memRoot := memoryFactRoot(env, target.Canonical)
+	if memRoot == "" {
+		return runWriteInner(ctx, env, target, display, content, "")
+	}
+	var res *Result
+	err := memoryStoreFor(env).WithRootLock(memRoot, func() error {
+		var err error
+		res, err = runWriteInner(ctx, env, target, display, content, memRoot)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return res, nil
+}
+
+func runWriteInner(ctx context.Context, env *Env, target *pathjail.Target, display, content, memRoot string) (*Result, error) {
 	unlock := env.Locks.Lock(target.Canonical)
 	defer unlock()
 	if err := ctx.Err(); err != nil {
@@ -262,6 +306,20 @@ func runWrite(ctx context.Context, env *Env, target *pathjail.Target, display, c
 	state, stateErr := inspectWriteState(target, display, content)
 	if stateErr != nil {
 		return nil, stateErr
+	}
+	var prep *memory.PreparedFact
+	if memRoot != "" {
+		var prev *string
+		if state.existed {
+			before := state.beforeText
+			prev = &before
+		}
+		var perr *Error
+		prep, perr = prepareMemoryForTool(env, memRoot, target.Canonical, content, prev)
+		if perr != nil {
+			return nil, perr
+		}
+		applyWriteProposedContent(&state, prep.Content)
 	}
 	info := state.info
 	if state.existed && !state.changed {
@@ -292,6 +350,10 @@ func runWrite(ctx context.Context, env *Env, target *pathjail.Target, display, c
 	message := "Created file successfully: " + display
 	if state.existed {
 		message = "Wrote file successfully: " + display
+	}
+	if memRoot != "" {
+		note := memoryStoreFor(env).AfterWriteLocked(ctx, memRoot, target.Canonical, state.beforeText, state.existed, state.afterText, env.SessionID)
+		message += "\n" + note + legacyWrapSuffix(prep)
 	}
 	return &Result{
 		Content:  []protocol.ToolContentPart{{Type: "text", Text: message}},
