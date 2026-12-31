@@ -759,7 +759,10 @@ func TestSchedulerWakeStormStartsEachSessionOnce(t *testing.T) {
 					t.Fatalf("session %d saw %d execution.started before first succeeded, want 1", i, starts)
 				}
 				goto doneSession
-			case protocol.EventExecutionFailed, protocol.EventExecutionInterrupted:
+			case protocol.EventExecutionFailed:
+				row, lerr := store.LatestExecution(ctx, sessions[i].ID)
+				t.Fatalf("session %d unexpected execution.failed during storm (exec=%+v lerr=%v)", i, row, lerr)
+			case protocol.EventExecutionInterrupted:
 				t.Fatalf("session %d unexpected %s during storm", i, ev.Type)
 			}
 		}

@@ -823,41 +823,64 @@ func TestConnectionForegroundCutsTheBackoff(t *testing.T) {
 
 // TestConnectionScheduleResetsAfterLivingLongEnough: a failure after a long
 // enough live period starts the schedule over from the first delay.
+type roundTripperFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
 func TestConnectionScheduleResetsAfterLivingLongEnough(t *testing.T) {
 	t.Parallel()
 
-	const base = 600 * time.Millisecond
+	const base = time.Second
 	fake := newFakeConnServer()
 	// Attempts one and two fail; attempt three connects.
 	fake.failAuth(2, http.StatusServiceUnavailable, "/api/v1/workspaces")
+
+	// Record /meta request dispatch times on the client inside RoundTrip, not
+	// on the server, so timing reflects retry waits rather than handler queue.
+	var timesMu sync.Mutex
+	var metaTimes []time.Time
 	conn, hooks, _ := newConn(t, fake, func(cfg *clientkit.ConnectionConfig) {
+		inner := cfg.Transport
+		cfg.Transport = roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+			if strings.HasSuffix(r.URL.Path, "/meta") {
+				timesMu.Lock()
+				metaTimes = append(metaTimes, time.Now())
+				timesMu.Unlock()
+			}
+			return inner.RoundTrip(r)
+		})
 		cfg.BackoffBase = base
 		cfg.BackoffMax = 30 * time.Second
-		cfg.LiveReset = 100 * time.Millisecond
+		cfg.LiveReset = 50 * time.Millisecond
 	})
 	mustConnect(t, conn, hooks)
+	// nextRetryDelay resets only when time since livedSince >= LiveReset at the
+	// next non-terminal failure. Suspend+Resume in-memory takes only ~10ms, so
+	// explicitly live past LiveReset before suspending; otherwise reset=false.
+	time.Sleep(80 * time.Millisecond)
 
-	// Suspend, fail the next attempt, and resume: the machine has lived
-	// longer than the reset threshold, so its retry starts over instead of
-	// growing the schedule further.
-	fake.failAuth(1, http.StatusServiceUnavailable, "/api/v1/workspaces")
+	// Fail TWO requests after resume so two resumed backoff waits are measured.
+	// With reset, retry 1 draws from attempt 0 ([0.5,1.0]*base) and retry 2 from
+	// attempt 1 ([0.75,1.5]*base): sum in [1.25,2.5]*base.
+	// Without reset, they draw from attempt 2 ([1.125,2.25]*base) and attempt 3
+	// ([1.6875,3.375]*base): sum in [2.8125,5.625]*base. The ranges are disjoint.
+	fake.failAuth(2, http.StatusServiceUnavailable, "/api/v1/workspaces")
 	conn.Suspend()
 	awaitState(t, &hooks.states, clientkit.StateSuspended)
 	conn.Resume()
 	awaitOccurrence(t, &hooks.states, clientkit.StateLive, 2)
 
-	times := fake.hitTimes("/meta")
-	if len(times) != 5 {
-		t.Fatalf("/meta attempted %d times, want 5 (two failures, success, resumed failure, success); states: %v", len(times), hooks.states.states())
+	timesMu.Lock()
+	times := append([]time.Time(nil), metaTimes...)
+	timesMu.Unlock()
+	if len(times) != 6 {
+		t.Fatalf("/meta attempted %d times, want 6 (two initial failures + initial success + two resumed failures + resumed success); states: %v", len(times), hooks.states.states())
 	}
-	resumed := times[4].Sub(times[3])
-	// With the reset the resumed retry waits at most base; without it the
-	// schedule had grown to at least 2.25x base.
-	if resumed < base/2 {
-		t.Errorf("resumed retry came %s after the failure, want at least %s", resumed, base/2)
-	}
-	if resumed >= time.Duration(2.25*float64(base)) {
-		t.Errorf("resumed retry came %s after the failure, want the schedule reset (under %s)", resumed, time.Duration(2.25*float64(base)))
+	resumedSum := times[4].Sub(times[3]) + times[5].Sub(times[4])
+	threshold := time.Duration(2.65 * float64(base))
+	if resumedSum >= threshold {
+		t.Errorf("sum of two resumed retries = %s (%s + %s), want schedule reset (under %s; unreset minimum is %s)",
+			resumedSum, times[4].Sub(times[3]), times[5].Sub(times[4]), threshold, time.Duration(2.8125*float64(base)))
 	}
 }
 

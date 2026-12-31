@@ -79,15 +79,25 @@ trap 'exit 1' HUP INT TERM
 
 mkdir -p "$tmp/jobs"
 total=0
+shard_seq=0
 
 add_job() {
 	job_label=$1
 	job_pkg=$2
 	job_re=$3
+	job_kind=$4
 	if [ "$num" -gt 1 ]; then
-		# Mod 65521 before multiply keeps 64-bit arithmetic far from overflow.
-		sum=$(printf '%s' "$job_label" | cksum | awk '{print $1}')
-		bucket=$(( ((sum % 65521) * 2654435761) % num ))
+		if [ "$job_kind" = "shard" ]; then
+			# Every sharded job is a comparable heavy serial chain: split heavy
+			# shards exactly evenly across parts by global shard sequence.
+			bucket=$(( shard_seq % num ))
+			shard_seq=$((shard_seq + 1))
+		else
+			# Remaining whole packages are lighter; hash labels into buckets so
+			# heavy unsharded packages do not all land on one fixed part.
+			sum=$(printf '%s' "$job_label" | cksum | awk '{print $1}')
+			bucket=$(( ((sum % 65521) * 2654435761) % num ))
+		fi
 		if [ "$bucket" -ne "$part" ]; then
 			return 0
 		fi
@@ -186,13 +196,13 @@ while [ "$i" -le "$pnum" ]; do
 	printf '%s\n' "$imp" >> "$exclude_file"
 	mode=$(cat "$tmp/pwork.$i/mode")
 	if [ "$mode" = "unfiltered" ]; then
-		add_job "$imp" "$imp" ""
+		add_job "$imp" "$imp" "" "shard"
 	else
 		n=$(cat "$tmp/pwork.$i/shards")
 		s=1
 		while [ "$s" -le "$n" ]; do
 			re=$(awk 'NR > 1 { printf "|" } { printf "%s", $0 } END { printf "" }' "$tmp/pwork.$i/parts/part.$s")
-			add_job "$imp (shard $s/$n)" "$imp" "^($re)$"
+			add_job "$imp (shard $s/$n)" "$imp" "^($re)$" "shard"
 			s=$((s + 1))
 		done
 	fi
@@ -210,7 +220,7 @@ if [ -n "$patterns" ]; then
 	fi
 	while IFS= read -r rest_pkg; do
 		if [ -n "$rest_pkg" ]; then
-			add_job "$rest_pkg" "$rest_pkg" ""
+			add_job "$rest_pkg" "$rest_pkg" "" "pkg"
 		fi
 	done < "$tmp/rest_pkgs"
 fi
