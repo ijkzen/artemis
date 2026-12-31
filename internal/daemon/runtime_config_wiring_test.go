@@ -7,7 +7,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -29,14 +31,63 @@ func TestDaemonWiresShellAndToolOutputSettingsIntoRuntime(t *testing.T) {
 	}
 	marker := filepath.Join(base, "wrapper-ran.txt")
 
-	// Custom shell wrapper that records invocation and delegates to /bin/sh.
+	// Custom shell wrapper that records invocation and delegates to the real
+	// bash. Windows cannot exec an extensionless #! script (LookPath requires a
+	// PATHEXT extension such as .exe), so on Windows compile a tiny bash.exe
+	// wrapper (named bash.exe so newShellSpec passes bash's flags) instead.
+	realBash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Fatalf("locate bash for shell wrapper: %v", err)
+	}
 	if err := os.MkdirAll(filepath.Join(base, "custombin"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	wrapper := filepath.Join(base, "custombin", "bash")
-	script := fmt.Sprintf("#!/bin/sh\nprintf 'ran\\n' >> %q\nexec bash \"$@\"\n", marker)
-	if err := os.WriteFile(wrapper, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
+	var wrapper string
+	if runtime.GOOS == "windows" {
+		wrapper = filepath.Join(base, "custombin", "bash.exe")
+		src := filepath.Join(base, "wrapper.go")
+		program := fmt.Sprintf(`package main
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+)
+
+func main() {
+	f, err := os.OpenFile(%q, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err == nil {
+		_, _ = f.WriteString("ran\n")
+		_ = f.Close()
+	}
+	cmd := exec.Command(%q, os.Args[1:]...)
+	cmd.Stdin = os.Stdin
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	if err := cmd.Run(); err != nil {
+		if ee, ok := err.(*exec.ExitError); ok {
+			os.Exit(ee.ExitCode())
+		}
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+`, marker, realBash)
+		if err := os.WriteFile(src, []byte(program), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		build := exec.Command("go", "build", "-o", wrapper, src)
+		build.Dir = base
+		build.Env = append(os.Environ(), "CGO_ENABLED=0")
+		if out, err := build.CombinedOutput(); err != nil {
+			t.Fatalf("build Windows shell wrapper: %v\n%s", err, out)
+		}
+	} else {
+		wrapper = filepath.Join(base, "custombin", "bash")
+		script := fmt.Sprintf("#!/bin/sh\nprintf 'ran\\n' >> %q\nexec %q \"$@\"\n", marker, realBash)
+		if err := os.WriteFile(wrapper, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	calls := 0

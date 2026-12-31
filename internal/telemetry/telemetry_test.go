@@ -584,8 +584,13 @@ func TestJSONLExporterWritesPrivateFileAndAppends(t *testing.T) {
 		if err != nil {
 			t.Fatalf("OpenJSONLExporter: %v", err)
 		}
+		// Close the handle even when an assertion below calls t.Fatalf:
+		// Windows cannot RemoveAll a file whose handle is still open.
+		defer func() { _ = exporter.Close() }()
 		info, err := os.Stat(path)
-		if err != nil || info.Mode().Perm() != 0o600 {
+		// Windows file modes only encode the read-only bit (0600 stats as 0666);
+		// ACL privacy is not observable through Mode().Perm() there.
+		if err != nil || (runtime.GOOS != "windows" && info.Mode().Perm() != 0o600) {
 			t.Fatalf("spans file mode = %v (err=%v), want 0600", info, err)
 		}
 		rec := telemetry.New(telemetry.Options{

@@ -457,11 +457,11 @@ func TestToolSchedulingBuiltInEditShellBarrier(t *testing.T) {
 
 type intervalRecord struct {
 	key        string
-	start, end int64 // UnixNano
+	start, end time.Time // monotonic clock preserved (UnixNano strips it and Windows wall time jumps)
 }
 
 func intervalsOverlap(a, b intervalRecord) bool {
-	return a.start < b.end && b.start < a.end
+	return a.start.Before(b.end) && b.start.Before(a.end)
 }
 
 func findInterval(recs []intervalRecord, key string) intervalRecord {
@@ -567,7 +567,7 @@ func TestToolSchedulingIntervalBarriersParallelOverlapAndHookGuard(t *testing.T)
 							break
 						}
 					}
-					start := time.Now().UnixNano()
+					start := time.Now()
 					h.entered <- in.K // buffered cap 32 > calls per run: never blocks
 					if ch := releaseCh[in.K]; ch != nil {
 						select {
@@ -575,7 +575,7 @@ func TestToolSchedulingIntervalBarriersParallelOverlapAndHookGuard(t *testing.T)
 						case <-ctx.Done():
 						}
 					}
-					end := time.Now().UnixNano()
+					end := time.Now()
 					h.mu.Lock()
 					h.recs = append(h.recs, intervalRecord{key: in.K, start: start, end: end})
 					h.mu.Unlock()

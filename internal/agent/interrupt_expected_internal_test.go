@@ -371,10 +371,15 @@ func TestInterruptExpectedMatchThousandStopsOnlyTargetA(t *testing.T) {
 
 	const n = 1000
 	matchedAndCancelled := 0
-	deadline := time.Now().Add(120 * time.Second)
+	// Each of the 1000 trials creates a session and runs a full durable
+	// execution claim/interrupt lifecycle (~6 SQLite commits). Under -race on
+	// loaded CI runners (especially Windows Defender disk scanning) one
+	// iteration can take >100ms, so allow a 10m wall budget with generous
+	// per-step waits while keeping every single one of the 1000 match trials.
+	deadline := time.Now().Add(10 * time.Minute)
 	for i := 0; i < n; i++ {
 		if time.Now().After(deadline) {
-			t.Fatalf("stress match loop exceeded 120s budget at iteration %d (%d/1000 completed)", i, i)
+			t.Fatalf("stress match loop exceeded 10m budget at iteration %d (%d/1000 completed)", i, i)
 		}
 		// Fresh session per iteration: an interrupted item legitimately returns
 		// to pending in its own session, so fresh sessions isolate the 1000
@@ -390,7 +395,7 @@ func TestInterruptExpectedMatchThousandStopsOnlyTargetA(t *testing.T) {
 			t.Fatalf("AdmitPrompt iter %d: %v", i, err)
 		}
 		rt.Wake(ctx, si.ID, ws.ID)
-		holWaitClosed(t, holdA.entered, 10*time.Second, "target stream hold entered")
+		holWaitClosed(t, holdA.entered, 30*time.Second, "target stream hold entered")
 
 		execID := tsActiveExecID(rt, si.ID)
 		if execID == "" {
@@ -401,7 +406,7 @@ func TestInterruptExpectedMatchThousandStopsOnlyTargetA(t *testing.T) {
 			select {
 			case <-holdA.cancelled:
 				matchedAndCancelled++
-			case <-time.After(5 * time.Second):
+			case <-time.After(30 * time.Second):
 				t.Fatalf("iter %d matched A but cancel never reached stream", i)
 			}
 		} else {
@@ -412,7 +417,7 @@ func TestInterruptExpectedMatchThousandStopsOnlyTargetA(t *testing.T) {
 			t.Fatalf("unrelated session U cancelled at iteration %d (match stopped non-target!)", i)
 		default:
 		}
-		tsWaitSessionNotActive(t, rt, si.ID, 10*time.Second)
+		tsWaitSessionNotActive(t, rt, si.ID, 30*time.Second)
 	}
 	if matchedAndCancelled != n {
 		t.Fatalf("matched target stopped in %d/%d iterations, want %d/%d", matchedAndCancelled, n, n, n)

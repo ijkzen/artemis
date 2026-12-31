@@ -105,6 +105,7 @@ func TestBoundaryLoadConversationMatchesFullLoadParity(t *testing.T) {
 
 	ctx := context.Background()
 	store, ws, sess := openIntBenchStore(t, t.TempDir(), nil)
+	t.Cleanup(func() { _ = store.Close() })
 
 	rt := New(store, Options{
 		Provider:      intBenchDefaultProvider(),

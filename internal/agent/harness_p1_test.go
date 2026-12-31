@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -356,13 +357,23 @@ func TestStreamLoopGuardCompressionAndDuplicateToolCalls(t *testing.T) {
 func TestStopHookCommandsBoundedFeedbackLoop(t *testing.T) {
 	t.Parallel()
 
+	// cmd.exe /d /c is the Windows command shell; /bin/sh does not exist on
+	// Windows runners and a failed spawn used to pass subtest 1 only because
+	// argv text carried into the error feedback happened to contain a '7'.
+	shArgs := func(script string) []string {
+		if runtime.GOOS == "windows" {
+			return []string{"cmd.exe", "/d", "/c", strings.ReplaceAll(script, ";", "&")}
+		}
+		return []string{"/bin/sh", "-c", script}
+	}
+
 	t.Run("failing command nudges up to continuation budget then finishes", func(t *testing.T) {
 		store, session := newCompactionSession(t)
 		models := fake.New(sayStep("first done"), sayStep("second done"), sayStep("third done"))
 		runtime := startRuntime(t, store, models, func(opts *agent.Options) {
 			opts.Harness.MaxStopHookContinuations = 2
 			opts.Harness.StopHooks = []agent.StopHookCommand{{
-				Command:   []string{"/bin/sh", "-c", "echo SENTINEL_HOOK_STDOUT; exit 7"},
+				Command:   shArgs("echo SENTINEL_HOOK_STDOUT; exit 7"),
 				TimeoutMs: 5000,
 			}}
 		})
@@ -397,7 +408,7 @@ func TestStopHookCommandsBoundedFeedbackLoop(t *testing.T) {
 		models := fake.New(sayStep("clean finish"))
 		runtime := startRuntime(t, store, models, func(opts *agent.Options) {
 			opts.Harness.StopHooks = []agent.StopHookCommand{{
-				Command: []string{"/bin/sh", "-c", "exit 0"},
+				Command: shArgs("exit 0"),
 			}}
 		})
 		if ex := promptAndWait(t, store, runtime, session, "go"); ex.Status != protocol.ExecutionStatusSucceeded || models.Calls() != 1 {
