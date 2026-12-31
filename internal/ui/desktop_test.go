@@ -108,6 +108,14 @@ func newDesktopHarnessFull(t *testing.T, syncBody, permissions, summaries string
 	t.Helper()
 	fake := newWireServer()
 	fake.setSync(wireSession, syncBody)
+	if summaries == "" {
+		// The real server lists an existing session on GET /sessions too. With
+		// the default empty list, a reconnect's summary replace briefly drops
+		// the session before its sync read upserts it again, which the shell's
+		// external-delete guard would mistake for a real deletion.
+		summaries = `{"items":[{"id":"` + wireSession + `","workspaceID":"` + wireWorkspace +
+			`","directory":"/repo","title":"Wire test","status":"busy","depth":0,"created":5,"updated":9}]}`
+	}
 	if permissions != "" {
 		fake.setPermissions(wireSession, permissions)
 	}

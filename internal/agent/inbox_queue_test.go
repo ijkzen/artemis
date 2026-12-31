@@ -70,20 +70,16 @@ func TestAnEditLockHoldsItsItemBack(t *testing.T) {
 		opts.Locks = locks
 	})
 
-	promptSession(t, store, runtime, session, "locked while editing")
-	// Let the wake land, then take the lock: an item a lock holds back never
-	// starts.
-	var locked string
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		item, err := store.NextPendingItem(context.Background(), session.ID)
-		if err == nil {
-			locked = item.ID
-			locks.hold(locked)
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
+	// Take the lock before waking the runtime: a lock taken after Wake races
+	// with the first eligibility probe and cannot test lock gating.
+	item, _, err := store.AdmitPrompt(context.Background(), session.ID,
+		state.Prompt{Text: "locked while editing", Delivery: protocol.InboxDeliveryQueue}, state.DefaultInboxLimit)
+	if err != nil {
+		t.Fatalf("AdmitPrompt: %v", err)
 	}
+	locked := item.ID
+	locks.hold(locked)
+	runtime.Wake(context.Background(), session.ID, session.WorkspaceID)
 	waitNoExecution(t, store, session.ID)
 
 	// Releasing the lock lets the queue run.
