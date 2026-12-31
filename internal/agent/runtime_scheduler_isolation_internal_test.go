@@ -246,7 +246,8 @@ func (l *holLockTable) unlock(sessionID, itemID string) {
 // TestSchedulerEligibilitySQLDoesNotBlockUnrelatedSessions protects the core
 // P2-1 invariant: while one session's eligibility SQL is deterministically
 // blocked on a closed test gate, unrelated sessions' wakes must still be
-// admitted and complete executions before that gate is ever opened. It fails on
+// admitted and start executions before that gate is ever opened (full turn
+// completion and single-model-call checks run after gate release). It fails on
 // a scheduler loop that runs eligibility SQL synchronously.
 func TestSchedulerEligibilitySQLDoesNotBlockUnrelatedSessions(t *testing.T) {
 	t.Parallel()
@@ -326,19 +327,18 @@ func TestSchedulerEligibilitySQLDoesNotBlockUnrelatedSessions(t *testing.T) {
 		rt.Wake(ctx, s.ID, ws.ID)
 	}
 
-	// Window (3.5s) stays below the probe's 5s SQL context timeout so a blocked
-	// global loop cannot release the probe and catch up, while leaving room
-	// for 7 concurrent turns sharing one SQLite writer on slow Windows -race.
-	otherCtx, cancelOthers := context.WithTimeout(ctx, 3500*time.Millisecond)
+	// Window (4s) stays below the probe's 5s SQL context timeout so a blocked
+	// global loop cannot release the probe and catch up. Assert admission and
+	// execution START here (7 claim commits); requiring all 7 full turns to
+	// finish here coupled non-blocking admission to Windows Defender fsync
+	// throughput of ~40 serialized write transactions. Full completion and
+	// model.callCount == 1 checks run right after gate release.
+	otherCtx, cancelOthers := context.WithTimeout(ctx, 4*time.Second)
 	othersDone := make(chan error, 1)
 	go func() {
 		for i, sub := range subs {
 			if _, err := holNextExecEvent(otherCtx, sub, protocol.EventExecutionStarted); err != nil {
 				othersDone <- fmt.Errorf("other[%d] start: %w", i, err)
-				return
-			}
-			if _, err := holNextExecEvent(otherCtx, sub, protocol.EventExecutionSucceeded); err != nil {
-				othersDone <- fmt.Errorf("other[%d] succeeded: %w", i, err)
 				return
 			}
 		}
@@ -351,14 +351,15 @@ func TestSchedulerEligibilitySQLDoesNotBlockUnrelatedSessions(t *testing.T) {
 			openGate()
 			t.Fatalf("unrelated sessions were blocked behind one session's in-flight eligibility SQL on the scheduler: %v", err)
 		}
-	case <-time.After(4 * time.Second):
+	case <-time.After(4500 * time.Millisecond):
 		openGate()
 		t.Fatal("unrelated sessions were blocked behind one session's in-flight eligibility SQL on the scheduler")
 	}
 	cancelOthers()
 
 	if probeExited.Load() {
-		t.Fatal("victim eligibility probe exited before unrelated sessions completed; non-vacuity failed")
+		openGate()
+		t.Fatal("victim eligibility probe exited before unrelated sessions started; non-vacuity failed")
 	}
 
 	select {
@@ -366,16 +367,22 @@ func TestSchedulerEligibilitySQLDoesNotBlockUnrelatedSessions(t *testing.T) {
 		t.Fatal("victim eligibility gate was opened prematurely")
 	default:
 	}
-	for i, s := range others {
-		if got := model.callCount(s.ID); got != 1 {
+
+	// Release the victim's store gate and verify all 7 unrelated turns finish
+	// with exactly one model call each and no duplicate execution actor (any
+	// extra execution.started in a queue fails holNextExecEvent).
+	openGate()
+	doneCtx, cancelDone := context.WithTimeout(ctx, 30*time.Second)
+	defer cancelDone()
+	for i, sub := range subs {
+		if _, err := holNextExecEvent(doneCtx, sub, protocol.EventExecutionSucceeded); err != nil {
+			t.Fatalf("other[%d] succeeded after gate release: %v", i, err)
+		}
+		if got := model.callCount(others[i].ID); got != 1 {
 			t.Fatalf("other[%d] model calls = %d, want exactly 1", i, got)
 		}
 	}
-
-	// Release the victim's store gate; the victim itself must now proceed to
-	// exactly one execution and succeed without duplicate actors.
-	openGate()
-	victimCtx, cancelVictim := context.WithTimeout(ctx, 10*time.Second)
+	victimCtx, cancelVictim := context.WithTimeout(ctx, 30*time.Second)
 	defer cancelVictim()
 	if _, err := holNextExecEvent(victimCtx, victimSub, protocol.EventExecutionStarted); err != nil {
 		t.Fatalf("victim start after gate release: %v", err)

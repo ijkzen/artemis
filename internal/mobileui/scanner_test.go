@@ -203,18 +203,28 @@ func activeServerIDOf(m *Mobile) string {
 
 func tapTouchControl(t *testing.T, tt *ui.Tester, label string) {
 	t.Helper()
-	info, ok := ui.AccessInfo{}, false
-	for _, candidate := range tt.AccessAll() {
-		if candidate.Name == label && (candidate.Role == ui.RoleButton || candidate.Role == ui.RoleMenuButton) && candidate.Bounds.W > 0 {
-			info, ok = candidate, true
+	var info ui.AccessInfo
+	ok := false
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		for _, candidate := range tt.AccessAll() {
+			if candidate.Name == label && (candidate.Role == ui.RoleButton || candidate.Role == ui.RoleMenuButton) &&
+				candidate.Bounds.W >= 44 && candidate.Bounds.H >= 44 {
+				info, ok = candidate, true
+				break
+			}
+		}
+		if ok {
 			break
 		}
+		// Pump frames on the test clock so sheet entrance/spring layout settles
+		// before asserting the resting >=44x44 touch target size (a mid-animation
+		// frame legitimately measures height < 44).
+		tt.Advance(50 * time.Millisecond)
+		tt.Frame()
 	}
 	if !ok {
-		t.Fatalf("touch control %q missing: %q", label, tt.Texts())
-	}
-	if info.Bounds.H < 44 || info.Bounds.W < 44 {
-		t.Fatalf("touch button %q size = %.1fx%.1f, want >= 44x44", label, info.Bounds.W, info.Bounds.H)
+		t.Fatalf("touch control %q missing or smaller than 44x44: %q", label, tt.Texts())
 	}
 	tt.ClickAt(info.Bounds.X+info.Bounds.W/2, info.Bounds.Y+info.Bounds.H/2)
 	tt.Advance(300 * time.Millisecond)

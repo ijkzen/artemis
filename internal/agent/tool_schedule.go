@@ -37,8 +37,10 @@ type toolGroup struct {
 	parallel bool
 	prevDone <-chan struct{}
 	doneCh   chan struct{}
-	// pending is guarded by stepTools.schedMu; closed on the exact 1->0 transition.
+	// pending and closed are guarded by stepTools.schedMu; doneCh closes on the
+	// exact 1->0 transition and a closed group is never reopened by assign.
 	pending int
+	closed  bool
 }
 
 type toolGroupPlanner struct {
@@ -65,15 +67,23 @@ func newToolGroupPlanner(maxConcurrency int, capOnly bool) *toolGroupPlanner {
 
 // assign plans `parallel` for one call and increments its group's pending
 // counter atomically before the caller spawns the worker goroutine (mu is
-// stepTools.schedMu; planner grouping fields are only touched on start's
-// single goroutine). Returned group has non-nil doneCh and prevDone.
+// stepTools.schedMu). Planner fields are only touched from start()'s single
+// goroutine, and closed/pending decisions happen under mu because earlier
+// workers in a still-open parallel group can finish while the model stream is
+// still emitting later ToolCalls chunks. A group whose doneCh already closed
+// is never reused (reusing it would increment pending 0->1 and close doneCh a
+// second time, panicking with "close of closed channel"); a fresh group is
+// chained after it via prevDone instead. Returned group has non-nil doneCh
+// and prevDone and pending >= 1.
 func (p *toolGroupPlanner) assign(parallel bool, mu *sync.Mutex) *toolGroup {
 	if p.capOnly {
 		parallel = true
 	}
+	mu.Lock()
+	defer mu.Unlock()
 	var g *toolGroup
 	if parallel {
-		if p.curParallel == nil || p.curPlanned >= p.maxConcurrency {
+		if p.curParallel == nil || p.curParallel.closed || p.curPlanned >= p.maxConcurrency {
 			g := &toolGroup{parallel: true, prevDone: p.tailDone, doneCh: make(chan struct{})}
 			p.curParallel = g
 			p.curPlanned = 0
@@ -87,9 +97,7 @@ func (p *toolGroupPlanner) assign(parallel bool, mu *sync.Mutex) *toolGroup {
 		p.curPlanned = 0
 		p.tailDone = g.doneCh
 	}
-	mu.Lock()
 	g.pending++
-	mu.Unlock()
 	return g
 }
 
@@ -104,6 +112,7 @@ func (t *stepTools) releaseGroup(g *toolGroup) {
 		g.pending--
 	} else if g.pending == 1 {
 		g.pending = 0
+		g.closed = true
 		close(g.doneCh)
 	}
 	t.schedMu.Unlock()
