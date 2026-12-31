@@ -256,7 +256,7 @@ func (m *Mobile) clientsCard(c *ui.Context) {
 			clientui.SettingsTileRow(c, func() {
 				for _, device := range devices {
 					device := device
-					name := device.name
+					name := clientui.DeviceTitle(device.name, device.nameCustom, device.model, device.hostname, device.os)
 					if name == "" {
 						name = string(device.id)
 					}
@@ -828,7 +828,7 @@ func (m *Mobile) deviceTileFacts(serverID, deviceID string) (string, bool) {
 	defer m.mu.Unlock()
 	for _, device := range m.serverDevices[serverID] {
 		if string(device.id) == deviceID {
-			name := device.name
+			name := clientui.DeviceTitle(device.name, device.nameCustom, device.model, device.hostname, device.os)
 			if name == "" {
 				name = string(device.id)
 			}

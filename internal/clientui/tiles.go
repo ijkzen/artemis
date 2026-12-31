@@ -123,23 +123,67 @@ func SettingsTileMeta(c *ui.Context, text string) {
 	ui.Text(c, text).FontSize(12).TextColor(c.Theme().TextMuted).SingleLine()
 }
 
-// DevicePlatformLine renders the platform facts a device reported: the
-// platform family as the platform names it, with its version, then the
-// hostname. Both shells show it on a device tile; a device that has
-// reported nothing renders empty.
-func DevicePlatformLine(os, osVersion, hostname string) string {
+// DeviceTitle renders a device tile's first line: a manual rename wins, then
+// the reported model, then a real hostname (never Android's bare "localhost"),
+// then the stored server name (already the platform label on legacy auto rows),
+// then the platform name. A caller replaces an empty result with the device ID.
+func DeviceTitle(name string, nameCustom bool, model, hostname, os string) string {
+	name = strings.TrimSpace(name)
+	if nameCustom && name != "" {
+		return name
+	}
+	if model = strings.TrimSpace(model); model != "" {
+		return model
+	}
+	hostname = strings.TrimSpace(hostname)
+	if hostname != "" && !strings.EqualFold(hostname, "localhost") {
+		return hostname
+	}
+	if name != "" {
+		return name
+	}
+	return deviceOSName(os)
+}
+
+// DeviceOSVersionLine renders a mobile device's system line: the friendly OS
+// family name plus the reported OS version (for example `Android 17`), without
+// a hostname suffix that would duplicate the title's name facts.
+func DeviceOSVersionLine(os, osVersion string) string {
+	name := deviceOSName(os)
+	osVersion = strings.TrimSpace(osVersion)
+	if osVersion == "" {
+		return name
+	}
+	if name == "" {
+		return osVersion
+	}
+	return name + " " + osVersion
+}
+
+func deviceOSName(os string) string {
+	os = strings.TrimSpace(os)
 	switch os {
 	case "darwin":
-		os = "macOS"
+		return "macOS"
 	case "windows":
-		os = "Windows"
+		return "Windows"
 	case "linux":
-		os = "Linux"
+		return "Linux"
 	case "android":
-		os = "Android"
+		return "Android"
 	case "ios":
-		os = "iOS"
+		return "iOS"
 	}
+	return os
+}
+
+// DevicePlatformLine renders the platform facts a device reported: the
+// platform family as the platform names it, with its version, then the
+// hostname. Desktop device tiles use it; a device that has reported nothing
+// renders empty.
+func DevicePlatformLine(os, osVersion, hostname string) string {
+	os = deviceOSName(os)
+	osVersion = strings.TrimSpace(osVersion)
 	if osVersion != "" {
 		if os == "" {
 			os = osVersion
@@ -149,7 +193,8 @@ func DevicePlatformLine(os, osVersion, hostname string) string {
 	}
 	// The bare "localhost" Android reports tells the reader nothing, so the
 	// line drops it; a real hostname stays.
-	if strings.EqualFold(strings.TrimSpace(hostname), "localhost") {
+	hostname = strings.TrimSpace(hostname)
+	if strings.EqualFold(hostname, "localhost") {
 		hostname = ""
 	}
 	switch {

@@ -8980,6 +8980,12 @@ func (s *Device) encodeFields(e *jx.Encoder) {
 		e.Str(s.Name)
 	}
 	{
+		if s.NameCustom.Set {
+			e.FieldStart("nameCustom")
+			s.NameCustom.Encode(e)
+		}
+	}
+	{
 		e.FieldStart("createdAt")
 		e.Int64(s.CreatedAt)
 	}
@@ -9004,12 +9010,13 @@ func (s *Device) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfDevice = [5]string{
+var jsonFieldsNameOfDevice = [6]string{
 	0: "id",
 	1: "name",
-	2: "createdAt",
-	3: "revokedAt",
-	4: "metadata",
+	2: "nameCustom",
+	3: "createdAt",
+	4: "revokedAt",
+	5: "metadata",
 }
 
 // Decode decodes Device from json.
@@ -9044,8 +9051,18 @@ func (s *Device) Decode(d *jx.Decoder) error {
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"name\"")
 			}
+		case "nameCustom":
+			if err := func() error {
+				s.NameCustom.Reset()
+				if err := s.NameCustom.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"nameCustom\"")
+			}
 		case "createdAt":
-			requiredBitSet[0] |= 1 << 2
+			requiredBitSet[0] |= 1 << 3
 			if err := func() error {
 				v, err := d.Int64()
 				s.CreatedAt = int64(v)
@@ -9097,7 +9114,7 @@ func (s *Device) Decode(d *jx.Decoder) error {
 	// Validate required fields.
 	var failures []validate.FieldError
 	for i, mask := range [1]uint8{
-		0b00000111,
+		0b00001011,
 	} {
 		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
 			// Mask only required fields and check equality to mask using XOR.
@@ -9418,6 +9435,12 @@ func (s *DeviceMetadata) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
+		if s.Model.Set {
+			e.FieldStart("model")
+			s.Model.Encode(e)
+		}
+	}
+	{
 		if s.AppVersion.Set {
 			e.FieldStart("appVersion")
 			s.AppVersion.Encode(e)
@@ -9438,13 +9461,14 @@ func (s *DeviceMetadata) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfDeviceMetadata = [6]string{
+var jsonFieldsNameOfDeviceMetadata = [7]string{
 	0: "os",
 	1: "osVersion",
 	2: "arch",
 	3: "hostname",
-	4: "appVersion",
-	5: "clientKind",
+	4: "model",
+	5: "appVersion",
+	6: "clientKind",
 }
 
 // Decode decodes DeviceMetadata from json.
@@ -9495,6 +9519,16 @@ func (s *DeviceMetadata) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"hostname\"")
+			}
+		case "model":
+			if err := func() error {
+				s.Model.Reset()
+				if err := s.Model.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"model\"")
 			}
 		case "appVersion":
 			if err := func() error {

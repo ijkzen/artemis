@@ -14,6 +14,7 @@ import (
 	"github.com/ijkzen/artemis/internal/clientcore"
 	"github.com/ijkzen/artemis/internal/clientkit"
 	"github.com/ijkzen/artemis/internal/clientui"
+	"github.com/ijkzen/artemis/internal/devicefacts"
 )
 
 // mobileServerStateDot draws one tile's state dot: filled while the server
@@ -86,19 +87,21 @@ func (f *mobileRelayForm) ready(configured bool) bool {
 type serverDeviceRow struct {
 	id         clientcore.ID
 	name       string
+	nameCustom bool
 	revoked    int64
 	os         string
 	osVersion  string
 	hostname   string
+	model      string
 	appVersion string
 	clientKind string
 }
 
-// platformLine renders the platform facts a device reported, the way the
-// desktop's tiles do. The client line is built in the view, where the kind
-// label reads in the page's language.
+// platformLine renders the mobile tile's system line: OS family and reported
+// version without a hostname suffix. The client line is built in the view,
+// where the kind label reads in the page's language.
 func (r serverDeviceRow) platformLine() string {
-	return clientui.DevicePlatformLine(r.os, r.osVersion, r.hostname)
+	return clientui.DeviceOSVersionLine(r.os, r.osVersion)
 }
 
 // refreshDevices fetches the active server's paired devices through a
@@ -136,10 +139,12 @@ func (m *Mobile) refreshDevices(server *clientcore.ServerCore) {
 				rows = append(rows, serverDeviceRow{
 					id:         device.ID,
 					name:       device.Name,
+					nameCustom: device.NameCustom.Or(false),
 					revoked:    device.RevokedAt.Or(0),
 					os:         metadata.Os,
 					osVersion:  metadata.OsVersion,
 					hostname:   metadata.Hostname,
+					model:      metadata.Model,
 					appVersion: metadata.AppVersion,
 					clientKind: metadata.ClientKind,
 				})
@@ -434,7 +439,7 @@ func (m *Mobile) claimPaste() {
 	// Same no-synchronous-onMain rule as probePaste (safe from button build
 	// callbacks); worker outcome frames below repaint via m.onMain.
 	go func() {
-		claim, err := clientkit.ClaimPair(payload, clientkit.LocalDeviceInfo(clientkit.KindMobile))
+		claim, err := clientkit.ClaimPair(payload, devicefacts.Local(clientkit.KindMobile))
 		if err != nil {
 			m.onMain(func() {
 				m.mu.Lock()

@@ -25,12 +25,14 @@ import (
 type deviceRow struct {
 	id         clientcore.ID
 	name       string
+	nameCustom bool
 	created    int64
 	revoked    int64
 	os         string
 	osVersion  string
 	arch       string
 	hostname   string
+	model      string
 	appVersion string
 	clientKind string
 }
@@ -106,12 +108,14 @@ func (d *Desktop) refreshDevices(server *clientcore.ServerCore) {
 				rows = append(rows, deviceRow{
 					id:         device.ID,
 					name:       device.Name,
+					nameCustom: device.NameCustom.Or(false),
 					created:    device.CreatedAt,
 					revoked:    device.RevokedAt.Or(0),
 					os:         metadata.Os,
 					osVersion:  metadata.OsVersion,
 					arch:       metadata.Arch,
 					hostname:   metadata.Hostname,
+					model:      metadata.Model,
 					appVersion: metadata.AppVersion,
 					clientKind: metadata.ClientKind,
 				})
@@ -265,7 +269,7 @@ func (d *Desktop) serversSettings(c *ui.Context) {
 				clientui.SettingsTileRow(c, func() {
 					for _, device := range devices {
 						device := device
-						name := device.name
+						name := clientui.DeviceTitle(device.name, device.nameCustom, device.model, device.hostname, device.os)
 						if name == "" {
 							name = string(device.id)
 						}
@@ -276,7 +280,7 @@ func (d *Desktop) serversSettings(c *ui.Context) {
 							menu = func(m *ui.Menu) {
 								if m.Item(msg(c, "common.rename", nil)).Icon(icons.MenuPencil()).
 									ID("device-rename-" + string(device.id)).Chosen() {
-									d.openRename(device.name, server.ID(), string(device.id))
+									d.openRename(name, server.ID(), string(device.id))
 								}
 								m.Separator()
 								if m.Item(msg(c, "settings.devices.revoke", nil)).Icon(icons.MenuTrash()).

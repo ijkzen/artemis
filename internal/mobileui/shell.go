@@ -18,6 +18,7 @@ import (
 	"github.com/ijkzen/artemis/internal/clientcore"
 	"github.com/ijkzen/artemis/internal/clientkit"
 	"github.com/ijkzen/artemis/internal/clientui"
+	"github.com/ijkzen/artemis/internal/devicefacts"
 	"github.com/ijkzen/artemis/internal/version"
 )
 
@@ -907,7 +908,7 @@ func deviceIdentityFor(entry clientcore.ServerEntry, kind string) clientcore.Dev
 	}
 	return clientcore.DeviceIdentity{
 		ID:   string(entry.DeviceID),
-		Info: func() clientkit.DeviceInfo { return clientkit.LocalDeviceInfo(kind) },
+		Info: func() clientkit.DeviceInfo { return devicefacts.Local(kind) },
 	}
 }
 

@@ -328,6 +328,7 @@ func TestClaimTrimsAndCapsTheReportedMetadata(t *testing.T) {
 		OsVersion:  strings.Repeat("15", 32),
 		Arch:       "arm64",
 		Hostname:   strings.Repeat("h", 300),
+		Model:      strings.Repeat("机", 200),
 		AppVersion: "0.0.0-dev",
 		ClientKind: "mainframe",
 	}
@@ -336,6 +337,9 @@ func TestClaimTrimsAndCapsTheReportedMetadata(t *testing.T) {
 		t.Fatalf("Claim: %v", err)
 	}
 	metadata := claimed.Device.Metadata
+	if got, want := metadata.Model, strings.Repeat("机", 128); got != want {
+		t.Errorf("model capped to %d runes, want %d", len([]rune(got)), len([]rune(want)))
+	}
 	if metadata.Os != "darwin" {
 		t.Errorf("os = %q, want trimmed", metadata.Os)
 	}

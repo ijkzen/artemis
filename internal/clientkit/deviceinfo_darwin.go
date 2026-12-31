@@ -1,4 +1,4 @@
-//go:build darwin
+//go:build darwin && !ios
 
 package clientkit
 
@@ -12,4 +12,15 @@ func platformOSVersion() string {
 		return ""
 	}
 	return version
+}
+
+// platformModel reads hw.model and maps known identifiers to their Apple
+// model names; an unmapped identifier (for example a newer Mac) is shown as-is
+// rather than replaced by a guessed label.
+func platformModel() string {
+	identifier, err := syscall.Sysctl("hw.model")
+	if err != nil {
+		return ""
+	}
+	return macModelDisplayName(identifier)
 }

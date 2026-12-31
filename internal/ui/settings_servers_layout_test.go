@@ -32,7 +32,7 @@ func serversLayoutHarness(t *testing.T) (*desktopHarness, *ui.Tester) {
 	t.Helper()
 	h := newDesktopHarness(t)
 	h.fake.setRoute("GET", "/api/v1/devices", 200, `{"items":[
-		{"id":"`+serversTestDevice+`","name":"Phone","createdAt":5,
+		{"id":"`+serversTestDevice+`","name":"Phone","nameCustom":true,"createdAt":5,
 		 "metadata":{"os":"darwin","osVersion":"15.2","hostname":"phone.local","appVersion":"1.0","clientKind":"desktop"}}]}`)
 	for _, entry := range []clientcore.ServerEntry{
 		{ID: serversTestFingerA, Name: "Build box", Endpoint: "https://build.example.test",

@@ -283,3 +283,86 @@ func TestPairingMintFlavorsOnADirectServer(t *testing.T) {
 		t.Errorf("relay mint code = %q, want relay_not_configured", code)
 	}
 }
+
+// TestDeviceWireModelAndCustomNameRoundTrip proves GET /devices and PATCH
+// responses expose metadata.model and nameCustom, that manual rename flips
+// nameCustom on, and that later self-metadata reports never clear it.
+func TestDeviceWireModelAndCustomNameRoundTrip(t *testing.T) {
+	t.Parallel()
+
+	ts, service, first, _, localToken := newDeviceTestServer(t)
+	ctx := context.Background()
+	issued, err := service.Issue(ctx, first.id)
+	if err != nil {
+		t.Fatalf("Issue: %v", err)
+	}
+	claimed, err := service.Claim(ctx, issued.Code, "Xiaomi 17", state.DeviceMetadata{
+		Os: "android", OsVersion: "17", Model: "Xiaomi 17", ClientKind: "mobile",
+	})
+	if err != nil {
+		t.Fatalf("Claim: %v", err)
+	}
+	id := claimed.Device.ID
+	path := "/api/v1/devices/" + id
+
+	readListItem := func() map[string]any {
+		t.Helper()
+		status, body := callDevice(t, ts, http.MethodGet, "/api/v1/devices", "", localToken)
+		if status != http.StatusOK {
+			t.Fatalf("GET /devices status = %d (%v)", status, body)
+		}
+		items, _ := body["items"].([]any)
+		for _, raw := range items {
+			item, _ := raw.(map[string]any)
+			if item != nil && item["id"] == id {
+				return item
+			}
+		}
+		t.Fatalf("claimed device %s missing from GET /devices: %v", id, body)
+		return nil
+	}
+	metadataOf := func(item map[string]any) map[string]any {
+		t.Helper()
+		meta, _ := item["metadata"].(map[string]any)
+		if meta == nil {
+			t.Fatalf("device item carries no metadata object: %v", item)
+		}
+		return meta
+	}
+
+	item := readListItem()
+	if custom, ok := item["nameCustom"].(bool); !ok || custom {
+		t.Errorf("initial nameCustom = %v (%v), want explicit false", item["nameCustom"], ok)
+	}
+	if meta := metadataOf(item); meta["model"] != "Xiaomi 17" || meta["osVersion"] != "17" {
+		t.Errorf("initial wire metadata = %v, want model Xiaomi 17 and osVersion 17", meta)
+	}
+
+	// Self-reported model/version refresh keeps automatic naming state.
+	status, body := callDevice(t, ts, http.MethodPatch, path,
+		`{"device":{"os":"android","osVersion":"17.1","model":"Xiaomi 17 Ultra","clientKind":"mobile"}}`, claimed.Token)
+	if status != http.StatusOK {
+		t.Fatalf("metadata PATCH status = %d (%v)", status, body)
+	}
+	if body["nameCustom"] != false {
+		t.Errorf("metadata PATCH nameCustom = %v, want false", body["nameCustom"])
+	}
+	if meta := metadataOf(body); meta["model"] != "Xiaomi 17 Ultra" || meta["osVersion"] != "17.1" {
+		t.Errorf("metadata PATCH returned metadata = %v", meta)
+	}
+
+	// Manual rename marks nameCustom; a subsequent model refresh cannot erase it.
+	status, body = callDevice(t, ts, http.MethodPatch, path, `{"name":"主力手机"}`, localToken)
+	if status != http.StatusOK || body["nameCustom"] != true {
+		t.Fatalf("rename status/body = %d %v, want nameCustom true", status, body)
+	}
+	status, body = callDevice(t, ts, http.MethodPatch, path,
+		`{"device":{"os":"android","osVersion":"17.1","model":"Xiaomi 17 Pro","clientKind":"mobile"}}`, claimed.Token)
+	if status != http.StatusOK || body["nameCustom"] != true {
+		t.Fatalf("post-rename metadata PATCH = %d %v, want nameCustom still true", status, body)
+	}
+	item = readListItem()
+	if item["name"] != "主力手机" || item["nameCustom"] != true || metadataOf(item)["model"] != "Xiaomi 17 Pro" {
+		t.Errorf("final GET item = %v, want custom name preserved and model refreshed", item)
+	}
+}

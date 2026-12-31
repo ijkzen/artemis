@@ -218,6 +218,7 @@ type DeviceMetadata struct {
 	OsVersion  string
 	Arch       string
 	Hostname   string
+	Model      string
 	AppVersion string
 	ClientKind string
 }
@@ -231,6 +232,7 @@ func DeviceMetadataFromWire(value protocol.OptDeviceMetadata) DeviceMetadata {
 		OsVersion:  metadata.OsVersion.Or(""),
 		Arch:       metadata.Arch.Or(""),
 		Hostname:   metadata.Hostname.Or(""),
+		Model:      metadata.Model.Or(""),
 		AppVersion: metadata.AppVersion.Or(""),
 		ClientKind: string(metadata.ClientKind.Or("")),
 	}
