@@ -2,6 +2,7 @@ package mobileui
 
 import (
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/richtext"
@@ -245,11 +246,17 @@ type mobileComposer struct {
 	// or restoring a draft readies the keyboard without stealing focus on
 	// every rebuild.
 	focusPending bool
-	// composerExpanded is the session composer's unfold state, driven by
-	// the floating corner toggle through CollapsibleBase. Draft composers
-	// never fold. foldSession scopes the folded state to one session.
+	// composerExpanded is the session composer's unfold state, toggled by
+	// the bottom-left toolbar collapse button or the collapsed circle
+	// expand button while the icon flies along a Bezier arc between them.
+	// Draft composers never fold. foldSession scopes the state to one session.
 	composerExpanded bool
 	foldSession      string
+	foldLeftHandle   ui.Handle
+	foldRightHandle  ui.Handle
+	foldLeftCenter   [2]float32
+	foldLeftSeen     bool
+	foldFlyCenter    [2]float32
 
 	// slashDismissed keeps the panel closed after a tap outside, until the
 	// draft changes: the dismissal sticks to the trigger word it was made
@@ -630,9 +637,10 @@ func (m *Mobile) composerBadge(c *ui.Context) {
 // view builds the composer into c: the status capsules left-aligned above
 // the card, and the card — the queue sheet joining the well from above —
 // with the editor and the action row behind one hairline. On the session
-// page (foldable) a floating direction button riding the top-right corner
-// folds the whole card away with a 200ms ease-out height/clip animation,
-// leaving only the capsules and the toggle; the draft page never folds.
+// page (foldable) the bottom-left action-row button folds the card away
+// while the circle icon flies along a Bezier arc to the collapsed expand
+// circle; expanding flies it back along the same arc. The draft page never
+// folds.
 func (co *mobileComposer) view(c *ui.Context, foldable bool) {
 	// An edit whose item left the queue becomes an ordinary draft.
 	if co.queueEdit.item != "" && co.queueEdit.lockWait == "" &&
@@ -686,6 +694,11 @@ func (co *mobileComposer) view(c *ui.Context, foldable bool) {
 					})
 				}
 			})
+			// ComposerStatusRow's shared 16 bottom inset plus the column Gap
+			// and wrapper margins used to leave 32 DIP above the card. Drop
+			// the shared bottom inset on mobile so only the column's Gap(8)
+			// separates capsules from the card (same on draft and session).
+			statusRow.PaddingBottom(0)
 			if foldable {
 				// Reserve the toggle's lane on the right so capsules never
 				// wrap or grow under it while it joins this row on fold.
@@ -699,7 +712,7 @@ func (co *mobileComposer) view(c *ui.Context, foldable bool) {
 					co.projectChip(c, name)
 				}
 			}
-			card := co.cardView(c, queueEntries, false)
+			card := co.cardView(c, queueEntries, false, 1)
 			if co.slashActive() {
 				co.slashWidth = card.Bounds().W
 				co.slashOverlay(c, card)
@@ -710,30 +723,62 @@ func (co *mobileComposer) view(c *ui.Context, foldable bool) {
 			} else {
 				co.notice = ""
 			}
-			// While expanded (progress = 1) the toggle rides the card's
-			// top-right corner (Top(-22), with the well's 24-top padding
-			// keeping its hit box off the editor). As the card folds, the
-			// same progress curve moves it onto the status row's vertical
-			// center: the row's capsule bottom sits at foldWrapTop-32, so
-			// capsule center is -48 from foldWrapTop and the 44-tall
-			// trigger's Top is -70. Without capsules, the wrapper keeps a
-			// 44-high strip and the toggle stays centered inside it (Top 0).
-			foldWrap := ui.Column(c.Key("composer-fold")).FillWidth().MarginTop(8)
+			// The collapsed expand button keeps its fixed spot on the capsule
+			// row: with PaddingBottom(0) on statusRow and column Gap(8), the
+			// capsule bottom sits 8 above foldWrap's top and its center 24
+			// above, so Top(-46) centers the 44-high touch box on it. Without
+			// capsules the wrapper keeps a 44-high strip (Top 0).
+			foldWrap := ui.Column(c.Key("composer-fold")).FillWidth()
 			if !hasCapsules {
 				foldWrap.MinHeight(mobileComposerTouchTarget)
 			}
 			var card ui.Element
 			foldWrap.Children(func() {
-				parts := ui.CollapsibleBase(c, &co.composerExpanded)
-				progress := parts.Progress()
-				topOffset := -22 * progress
-				if hasCapsules {
-					topOffset = -70 + 48*progress
+				openTarget := float32(0)
+				if co.composerExpanded {
+					openTarget = 1
 				}
-				co.foldToggle(c, parts.Trigger, topOffset)
-				parts.Panel(func() {
-					card = co.cardView(c, queueEntries, true)
-				}).IgnoreInput(!co.composerExpanded || progress < 1)
+				foldClip := ui.Column(c.Key("composer-fold-clip")).Shrink(0)
+				progress := foldClip.Animate("open", openTarget, 200*time.Millisecond)
+				if lb := co.foldLeftHandle.Bounds(c); lb.W > 0 {
+					co.foldLeftCenter = [2]float32{lb.X + lb.W/2, lb.Y + lb.H/2}
+					co.foldLeftSeen = true
+				}
+
+				expandTop := float32(0)
+				expandFaceOpacity := float32(0)
+				if hasCapsules {
+					expandTop = -46
+				}
+				if progress == 0 {
+					expandFaceOpacity = 1
+				}
+				expandBtn := co.foldCircleButton(c, "composer-fold-expand", msg(c, "composer.expand", nil),
+					icons.ChevronUp, &co.foldRightHandle, expandFaceOpacity).
+					Absolute().Top(expandTop).Right(8)
+				expandBtn.Expanded(false).IgnoreInput(progress > 0).AccessHidden(progress > 0)
+				if expandBtn.Clicked() {
+					co.composerExpanded = true
+				}
+
+				if co.composerExpanded || progress > 0 {
+					foldClip.IgnoreInput(!co.composerExpanded || progress < 1).Children(func() {
+						inner := ui.Column(c.Key("composer-fold-inner")).Shrink(0)
+						inner.Children(func() {
+							leftFaceOpacity := float32(0)
+							if progress == 1 {
+								leftFaceOpacity = 1
+							}
+							card = co.cardView(c, queueEntries, true, leftFaceOpacity)
+						})
+						if progress < 1 {
+							foldClip.ClipY().Height(progress * inner.Bounds().H)
+						}
+					})
+				}
+				if progress > 0 && progress < 1 {
+					co.foldFlightOverlay(c, foldWrap, progress)
+				}
 			})
 			if co.composerExpanded && co.slashActive() {
 				co.slashWidth = card.Bounds().W
@@ -754,37 +799,86 @@ func (co *mobileComposer) view(c *ui.Context, foldable bool) {
 	co.todoSheet(c)
 }
 
-// foldToggle dresses CollapsibleBase's disclosure trigger as a quiet 28×28
-// rounded face inside a 44×44 touch target, floating over the top-right
-// border of the composer card.
-func (co *mobileComposer) foldToggle(c *ui.Context, trigger ui.Element, topOffset float32) ui.Element {
+// foldCircleButton builds one 44×44 disclosure button with a 28×28 circle
+// face. Both fold endpoints share identical face metrics so the flying
+// circle hands over to the real button with no pixel jump.
+func (co *mobileComposer) foldCircleButton(c *ui.Context, key, label string, icon *ui.SVG, handle *ui.Handle, faceOpacity float32) ui.Element {
 	t := c.Theme()
-	labelKey := "composer.collapse"
-	icon := icons.ChevronDown
-	if !co.composerExpanded {
-		labelKey, icon = "composer.expand", icons.ChevronUp
-	}
-	label := msg(c, labelKey, nil)
-	trigger.Absolute().Top(topOffset).Right(8).
+	btn := ui.ButtonBase(c.Key(key)).
 		Width(mobileComposerTouchTarget).Height(mobileComposerTouchTarget).
-		MinWidth(mobileComposerTouchTarget).MinHeight(mobileComposerTouchTarget).
-		Padding(0).Radius(mobileComposerVisualRadius).Center().Label(label)
-	clientui.Tooltip(c, trigger, label)
-	trigger.Children(func() {
-		faceBg := clientui.InputSurface(t)
-		switch {
-		case trigger.Pressed():
-			faceBg = t.SurfacePressed
-		case trigger.Hovered():
-			faceBg = t.SurfaceHover
-		}
-		ui.Box(c.Key("composer-fold-face")).Size(mobileComposerVisualSize, mobileComposerVisualSize).
-			Radius(mobileComposerVisualRadius).Center().Shrink(0).
-			Background(faceBg).BorderWidth(0.5).BorderColor(t.Border).Children(func() {
+		MinWidth(mobileComposerTouchTarget).MinHeight(mobileComposerTouchTarget).Shrink(0).
+		Padding(0).Center().Role(ui.RoleDisclosure).Label(label).Bind(handle)
+	clientui.Tooltip(c, btn, label)
+	bg := clientui.InputSurface(t)
+	switch {
+	case btn.Pressed():
+		bg = t.SurfacePressed
+	case btn.Hovered():
+		bg = t.SurfaceHover
+	}
+	btn.Children(func() {
+		ui.Box(c.Key(key+"-face")).Size(mobileComposerVisualSize, mobileComposerVisualSize).
+			Radius(mobileComposerVisualSize / 2).Center().Shrink(0).
+			Background(bg).BorderWidth(0.5).BorderColor(t.Border).
+			Opacity(faceOpacity).Children(func() {
 			ui.Icon(c, icon).FontSize(16).TextColor(t.TextMuted).Shrink(0)
 		})
 	})
-	return trigger
+	return btn
+}
+
+// foldArcPoint returns a point on the quadratic Bezier flight path from
+// (x0, y0) to (x1, y1) at parameter t in [0, 1]. The control point sits well
+// above both endpoints so the flight arcs high over the card's top edge
+// instead of cutting diagonally through the editor's text area. At t = 0
+// and t = 1 the result is exactly the endpoints.
+func foldArcPoint(x0, y0, x1, y1, t float32) (float32, float32) {
+	cx := (x0+x1)/2 + 24
+	cy := min(y0, y1) - 110
+	u := 1 - t
+	return u*u*x0 + 2*u*t*cx + t*t*x1, u*u*y0 + 2*u*t*cy + t*t*y1
+}
+
+// foldFlightOverlay paints the single in-flight circle on top of the fold
+// wrapper (outside the panel's clip). s = 1-progress runs 0 -> 1 on collapse
+// (bottom-left to collapsed spot) and 1 -> 0 on expand (reverse arc).
+func (co *mobileComposer) foldFlightOverlay(c *ui.Context, foldWrap ui.Element, progress float32) {
+	t := c.Theme()
+	lb := co.foldLeftHandle.Bounds(c)
+	lx, ly := lb.X+lb.W/2, lb.Y+lb.H/2
+	if lb.W == 0 && co.foldLeftSeen {
+		lx, ly = co.foldLeftCenter[0], co.foldLeftCenter[1]
+	}
+	rb := co.foldRightHandle.Bounds(c)
+	rx, ry := rb.X+rb.W/2, rb.Y+rb.H/2
+	s := min(max(1-progress, 0), 1)
+	px, py := foldArcPoint(lx, ly, rx, ry, s)
+	co.foldFlyCenter = [2]float32{px, py}
+
+	fw := foldWrap.Bounds()
+	off := (mobileComposerTouchTarget - mobileComposerVisualSize) / 2
+	fly := ui.Box(c.Key("composer-fold-flight")).Size(mobileComposerTouchTarget, mobileComposerTouchTarget).
+		Absolute().Left(px - fw.X - mobileComposerTouchTarget/2).
+		Top(py - fw.Y - mobileComposerTouchTarget/2).
+		IgnoreInput(true).AccessHidden(true)
+	fly.Children(func() {
+		face := ui.Box(c.Key("composer-fold-flight-face")).Size(mobileComposerVisualSize, mobileComposerVisualSize).
+			Absolute().Left(off).Top(off).Radius(mobileComposerVisualSize / 2).
+			Background(clientui.InputSurface(t)).BorderWidth(0.5).BorderColor(t.Border)
+		// Lift shadow peaks mid-flight and vanishes at both endpoints, so
+		// handoff to either real circle keeps identical pixels.
+		if air := 4 * s * (1 - s); air > 0.02 {
+			face.Shadow(0, 2, 8, 0, t.TextMuted.Alpha(0.18*air))
+		}
+		// One glyph rotating from down (0°) to up (180°): no double-icon
+		// crossfade ghosting, and endpoints match ChevronDown/ChevronUp.
+		glyph := ui.Box(c.Key("composer-fold-flight-glyph")).Size(mobileComposerVisualSize, mobileComposerVisualSize).
+			Absolute().Left(off).Top(off).Center()
+		glyph.Children(func() {
+			ui.Icon(c, icons.ChevronDown).FontSize(16).TextColor(t.TextMuted).
+				Shrink(0).Rotate(180 * s)
+		})
+	})
 }
 
 func (co *mobileComposer) statusMessages(c *ui.Context) {
@@ -799,10 +893,10 @@ func (co *mobileComposer) statusMessages(c *ui.Context) {
 }
 
 // cardView builds the composer card: the queue panel (when non-empty) above
-// the input well. The session well reserves a 24-top band under the floating
-// fold toggle so the toggle's touch box never intersects the editor's.
+// the input well. foldFaceOpacity hides the bottom-left circle face while
+// the flying circle replaces it mid-transition.
 // designlint:allow raw-color: 黑 α 胶囊底色效果层，非调色板 token；2026-12-23 确认
-func (co *mobileComposer) cardView(c *ui.Context, queueEntries []QueueEntry, foldable bool) ui.Element {
+func (co *mobileComposer) cardView(c *ui.Context, queueEntries []QueueEntry, foldable bool, foldFaceOpacity float32) ui.Element {
 	t := c.Theme()
 	card := ui.Column(c.Key("composer-card")).Gap(8)
 	card.Children(func() {
@@ -813,9 +907,6 @@ func (co *mobileComposer) cardView(c *ui.Context, queueEntries []QueueEntry, fol
 		// one hairline; its fill is the reference theme's input token.
 		well := ui.Column(c.Key("composer-well")).Padding(12).Gap(12).Radius(16).
 			BorderWidth(0.5).BorderColor(t.Border).Background(clientui.InputSurface(t))
-		if foldable {
-			well.PaddingTop(24)
-		}
 		if len(queueEntries) > 0 {
 			well.Radius(0, 0, 16, 16)
 		}
@@ -849,7 +940,7 @@ func (co *mobileComposer) cardView(c *ui.Context, queueEntries []QueueEntry, fol
 			}).Grow(1).MinHeight(40).MaxHeight(160).
 				Bind(&co.input)
 			ui.Row(c.Key("composer-actions")).Gap(8).AlignItems(ui.Center).Children(func() {
-				co.actionRow(c)
+				co.actionRow(c, foldable, foldFaceOpacity)
 			})
 		})
 		// Focus lives on the editor, so the well carries the state: the
@@ -922,12 +1013,20 @@ func (co *mobileComposer) attachmentChips(c *ui.Context) {
 // groups wrap against each other (never internally) when a crowded 320pt
 // row or large text scale cannot fit both, and the trailing group keeps its
 // buttons right-aligned on whichever line they land on (A11Y-03, A11Y-06).
-func (co *mobileComposer) actionRow(c *ui.Context) {
+func (co *mobileComposer) actionRow(c *ui.Context, foldable bool, foldFaceOpacity float32) {
 	t := c.Theme()
 	width, _ := c.Size()
 	compactModel := width < 480
 	ui.Row(c).Gap(8).AlignItems(ui.Center).Justify(ui.SpaceBetween).FillWidth().Wrap().Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
+			if foldable {
+				collapseBtn := co.foldCircleButton(c, "composer-fold-collapse", msg(c, "composer.collapse", nil),
+					icons.ChevronDown, &co.foldLeftHandle, foldFaceOpacity)
+				collapseBtn.Expanded(true).IgnoreInput(foldFaceOpacity < 1).AccessHidden(foldFaceOpacity < 1)
+				if collapseBtn.Clicked() {
+					co.composerExpanded = false
+				}
+			}
 			if co.actions.Attach != nil {
 				if mobileComposerIconAction(c, "attach", msg(c, "composer.attachLabel", nil), msg(c, "composer.attach", nil), false,
 					mobileComposerBadge{
