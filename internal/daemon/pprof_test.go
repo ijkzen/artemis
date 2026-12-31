@@ -360,8 +360,9 @@ func TestPProfShutdownCancelsInflightProfileAndClosesListener(t *testing.T) {
 	}
 
 	gotConn := make(chan struct{})
+	var gotOnce sync.Once
 	trace := &httptrace.ClientTrace{
-		GotConn: func(httptrace.GotConnInfo) { close(gotConn) },
+		GotConn: func(httptrace.GotConnInfo) { gotOnce.Do(func() { close(gotConn) }) },
 	}
 	ctxWithTrace, cancelTrace := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancelTrace()
