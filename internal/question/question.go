@@ -298,10 +298,15 @@ func (b *Broker) Reply(ctx context.Context, sessionID, questionID string, answer
 	}
 	p.resolved, p.reply = true, reply
 	b.noteResolvedLocked(questionID)
-	close(p.done)
 	b.mu.Unlock()
 
+	// Publish question.replied before waking the tool via close(p.done): once
+	// p.done closes, the tool goroutine immediately commits session.tool.success
+	// and can otherwise enqueue it ahead of question.replied on a preemption.
+	// p.resolved is already set under b.mu, so racing Reply/cancel paths never
+	// touch p.done again.
 	b.publishReplied(p, reply)
+	close(p.done)
 	b.log.Info("question.replied", "session", sessionID, "request", questionID,
 		"dismissed", dismissed, "actor", actor)
 	return &reply, nil
@@ -321,13 +326,14 @@ func (b *Broker) CancelSession(sessionID, reason string) int {
 		p.cancelled = true
 		p.reason = reason
 		b.noteResolvedLocked(p.request.ID)
-		close(p.done)
 		cancelled = append(cancelled, p)
 	}
 	b.mu.Unlock()
 
 	for _, p := range cancelled {
+		// Publish cancelled before waking Ask, matching Reply's ordering.
 		b.publishCancelled(p, reason)
+		close(p.done)
 		b.log.Info("question.cancelled", "session", sessionID, "request", p.request.ID, "reason", reason)
 	}
 	return len(cancelled)

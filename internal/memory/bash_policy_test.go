@@ -21,7 +21,8 @@ func TestHasIndexRedirectBlocksWritesOnly(t *testing.T) {
 		Project: filepath.Join(t.TempDir(), "proj"),
 	}
 	all := roots.List()
-	md := func(root string) string { return filepath.Join(root, "MEMORY.md") }
+	// Slash paths so bash's backslash escape rules do not eat separators on Windows.
+	md := func(root string) string { return filepath.ToSlash(filepath.Join(root, "MEMORY.md")) }
 
 	blocked := []string{
 		fmt.Sprintf("echo x > %s", md(roots.User)),
@@ -58,7 +59,7 @@ func TestHasIndexRedirectBlocksWritesOnly(t *testing.T) {
 		// Non-root directory's MEMORY.md is not a managed index.
 		"echo x > /some/other/place/MEMORY.md",
 		// Subdirectory MEMORY.md is not the top-level index.
-		"echo x > " + filepath.Join(roots.Project, "sub", "MEMORY.md"),
+		"echo x > " + filepath.ToSlash(filepath.Join(roots.Project, "sub", "MEMORY.md")),
 	}
 	for _, cmd := range allowed {
 		if memory.HasIndexRedirect(cmd, false, wd, all) {

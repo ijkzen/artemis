@@ -3,6 +3,7 @@ package contextsnapshot_test
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -52,7 +53,7 @@ func TestContextSnapshotMemoryRootsForRootsNotChildren(t *testing.T) {
 	if snap1.MemoryNonce == "" {
 		t.Fatal("MemoryNonce empty")
 	}
-	for _, needle := range []string{"# Memory\n", want.User + "/", want.Host + "/", want.Project + "/", "[Current Memory]", "stated as a default or supported across distinct tasks"} {
+	for _, needle := range []string{"# Memory\n", filepath.ToSlash(want.User) + "/", filepath.ToSlash(want.Host) + "/", filepath.ToSlash(want.Project) + "/", "[Current Memory]", "stated as a default or supported across distinct tasks"} {
 		if !strings.Contains(snap1.Prefix.Text, needle) {
 			t.Fatalf("system prefix missing %q", needle)
 		}

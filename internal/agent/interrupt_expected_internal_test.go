@@ -360,7 +360,10 @@ func TestInterruptExpectedMatchThousandStopsOnlyTargetA(t *testing.T) {
 
 	model := newHolModel()
 	holdU := model.hold(u.ID)
-	rt := holStartRuntime(t, store, Options{Provider: model.provider()})
+	// U parks in a silent hold stream for the entire loop: give its per-read
+	// inactivity budget (default 5m) room beyond the 10m loop budget so a slow
+	// Windows -race runner never trips U's own read timeout.
+	rt := holStartRuntime(t, store, Options{Provider: model.provider(), InactivityTimeout: time.Hour})
 
 	if _, _, err := store.AdmitPrompt(ctx, u.ID,
 		state.Prompt{Text: "hold U live throughout", Delivery: protocol.InboxDeliveryQueue}, state.DefaultInboxLimit); err != nil {

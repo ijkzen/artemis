@@ -487,6 +487,8 @@ type toolGateRun struct {
 	recs      []intervalRecord
 	activeAll *atomic.Int64
 	maxAll    *atomic.Int64
+	maxPar0   *atomic.Int64
+	maxPar2   *atomic.Int64
 	parSawM   *atomic.Int64
 	parSawC   *atomic.Int64
 	parSawD   *atomic.Int64
@@ -520,6 +522,8 @@ func TestToolSchedulingIntervalBarriersParallelOverlapAndHookGuard(t *testing.T)
 			mu:        &sync.Mutex{},
 			activeAll: &atomic.Int64{},
 			maxAll:    &atomic.Int64{},
+			maxPar0:   &atomic.Int64{},
+			maxPar2:   &atomic.Int64{},
 			parSawM:   &atomic.Int64{},
 			parSawC:   &atomic.Int64{},
 			parSawD:   &atomic.Int64{},
@@ -549,7 +553,20 @@ func TestToolSchedulingIntervalBarriersParallelOverlapAndHookGuard(t *testing.T)
 				_ = json.Unmarshal(input, &in)
 				return func(ctx context.Context) (*tool.Result, error) {
 					if isPar {
-						parLive.Add(1)
+						live := parLive.Add(1)
+						bumpMax := func(m *atomic.Int64) {
+							for prev := m.Load(); live > prev; prev = m.Load() {
+								if m.CompareAndSwap(prev, live) {
+									break
+								}
+							}
+						}
+						switch in.K {
+						case "A", "B":
+							bumpMax(h.maxPar0)
+						case "C", "D":
+							bumpMax(h.maxPar2)
+						}
 						switch in.K {
 						case "C":
 							h.parSawC.Store(barLive.Load())
@@ -674,11 +691,15 @@ func TestToolSchedulingIntervalBarriersParallelOverlapAndHookGuard(t *testing.T)
 	if len(recs) != 5 {
 		t.Fatalf("interval records = %d, want 5", len(recs))
 	}
-	if !intervalsOverlap(findInterval(recs, "A"), findInterval(recs, "B")) {
-		t.Error("parallel group 0 A and B did NOT overlap — read parallelism lost")
+	// Positive overlap is proven by concurrent-in-Run peak counters, NOT wall
+	// timestamps: Go's monotonic clock on Windows reads KUSER_SHARED_DATA
+	// InterruptTime, which advances only on timer ticks, so startB and endA a
+	// few microseconds apart can share one tick and fail strict Before.
+	if g.maxPar0.Load() != 2 {
+		t.Errorf("parallel group 0 peak in Run = %d, want 2 (A and B overlapped)", g.maxPar0.Load())
 	}
-	if !intervalsOverlap(findInterval(recs, "C"), findInterval(recs, "D")) {
-		t.Error("parallel group 2 C and D did NOT overlap — read parallelism lost")
+	if g.maxPar2.Load() != 2 {
+		t.Errorf("parallel group 2 peak in Run = %d, want 2 (C and D overlapped)", g.maxPar2.Load())
 	}
 	crossPairs := [][2]string{{"A", "M"}, {"B", "M"}, {"A", "C"}, {"B", "D"}, {"M", "C"}, {"M", "D"}, {"A", "D"}, {"B", "C"}}
 	crossCount := 0
@@ -709,9 +730,8 @@ func TestToolSchedulingIntervalBarriersParallelOverlapAndHookGuard(t *testing.T)
 		t.Fatalf("control execution failed: %+v", ctrlEx)
 	}
 	ctrlRecs := gCtrl.snapshotRecs()
-	if !intervalsOverlap(findInterval(ctrlRecs, "A"), findInterval(ctrlRecs, "B")) || gCtrl.maxAll.Load() < 2 {
-		t.Fatalf("control without hook: two parallel tools should overlap (overlap=%v maxInRun=%d)",
-			intervalsOverlap(findInterval(ctrlRecs, "A"), findInterval(ctrlRecs, "B")), gCtrl.maxAll.Load())
+	if len(ctrlRecs) != 2 || gCtrl.maxAll.Load() < 2 {
+		t.Fatalf("control without hook: two parallel tools should overlap (records=%d maxInRun=%d)", len(ctrlRecs), gCtrl.maxAll.Load())
 	}
 
 	hookReg := hook.NewRegistry()

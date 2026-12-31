@@ -199,7 +199,7 @@ func TestBashIndexRedirectDenyAndPostBashReconcile(t *testing.T) {
 	gate.requests = nil
 
 	_, fail := callToolJSON(t, rt, env, "bash", map[string]any{
-		"command": "echo broken > " + filepath.Join(memRoot, "MEMORY.md"),
+		"command": "echo broken > \"" + filepath.ToSlash(filepath.Join(memRoot, "MEMORY.md")) + "\"",
 	})
 	if fail == nil || fail.Type != "memory_index_denied" || len(gate.requests) != 0 {
 		t.Fatalf("redirect failure = %+v, gate calls=%d", fail, len(gate.requests))
@@ -211,7 +211,7 @@ func TestBashIndexRedirectDenyAndPostBashReconcile(t *testing.T) {
 	// Non-redirect shell overwrite via tee bypasses static redirect check, so
 	// post-Bash reconcile must restore MEMORY.md from the fact frontmatter.
 	resBash := mustSucceed(t, rt, env, "bash", mustJSONStr(t, map[string]any{
-		"command": "printf 'corrupted manual line\\n' | tee " + filepath.Join(memRoot, "MEMORY.md") + " >/dev/null",
+		"command": "printf 'corrupted manual line\\n' | tee \"" + filepath.ToSlash(filepath.Join(memRoot, "MEMORY.md")) + "\" >/dev/null",
 	}))
 	after := readFile(t, filepath.Join(memRoot, "MEMORY.md"))
 	if strings.Contains(after, "corrupted manual line") || !strings.Contains(after, "— Alpha fact rule") {
@@ -245,7 +245,9 @@ func TestConcurrentMemoryWritesAndReconcileAreSafe(t *testing.T) {
 		inputs[i] = string(raw)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	// Generous ceiling for serialized root-lock reconciles under loaded Windows
+	// -race runners; the root mutex order itself is tested by index assertions.
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	var wg sync.WaitGroup
 	errCh := make(chan error, 32)
@@ -275,7 +277,12 @@ func TestConcurrentMemoryWritesAndReconcileAreSafe(t *testing.T) {
 	select {
 	case <-done:
 	case <-ctx.Done():
-		t.Fatal("concurrent memory writes/reconciles deadlocked")
+		close(errCh)
+		var errs []string
+		for err := range errCh {
+			errs = append(errs, err.Error())
+		}
+		t.Fatalf("concurrent memory writes/reconciles timed out (collected errors: %v)", errs)
 	}
 	close(errCh)
 	for err := range errCh {

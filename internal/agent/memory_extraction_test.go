@@ -133,7 +133,7 @@ func newMemFixture(t *testing.T, model provider.Provider, tweak func(*agent.Opti
 		}
 	}
 	runtime := startRuntime(t, store, model, func(opts *agent.Options) {
-		opts.InactivityTimeout = 5 * time.Second
+		opts.InactivityTimeout = 30 * time.Second
 		opts.SystemPrompt = func(ctx context.Context, turn agent.TurnRequest) (*agent.TurnContext, error) {
 			return &agent.TurnContext{
 				System:      "BASE SYSTEM\n" + memory.MainSystemPrompt(roots),
@@ -318,11 +318,18 @@ func TestExtractionFiveTurnCapExecutesFifthTools(t *testing.T) {
 	fx = newMemFixture(t, model, nil)
 
 	promptAndWaitNewExec(t, fx.store, fx.runtime, fx.session, "这个任务包含足够长度的用户正文要求", "")
-	if !waitUntilCond(t, 10*time.Second, func() bool {
+	if !waitUntilCond(t, 60*time.Second, func() bool {
 		_, err := os.Stat(filepath.Join(fx.roots.Project, "loop-5.md"))
 		return err == nil
 	}) {
-		t.Fatal("5th-turn tool calls were not executed (loop-5.md missing)")
+		var present []string
+		for i := 1; i <= 5; i++ {
+			name := fmt.Sprintf("loop-%d.md", i)
+			if _, err := os.Stat(filepath.Join(fx.roots.Project, name)); err == nil {
+				present = append(present, name)
+			}
+		}
+		t.Fatalf("5th-turn tool calls were not executed: present=%v extracts=%d", present, model.extracts.Load())
 	}
 	// Give any buggy 6th model call a chance to happen; assert total stays exactly 5.
 	time.Sleep(100 * time.Millisecond)

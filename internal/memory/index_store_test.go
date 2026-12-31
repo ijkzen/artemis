@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -74,7 +75,7 @@ func TestReconcileProjectionRelocationAndIdempotence(t *testing.T) {
 		t.Fatalf("relocated fact not well formed:\n%s\nindex:\n%s", noteData, got)
 	}
 	info, _ := os.Stat(filepath.Join(root, "MEMORY.md"))
-	if info.Mode().Perm() != 0o600 {
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Fatalf("MEMORY.md mode = %v, want 0600", info.Mode().Perm())
 	}
 

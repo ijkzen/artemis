@@ -352,7 +352,7 @@ func TestPatchConcurrentOppositePathOrdersDoNotDeadlock(t *testing.T) {
 		return b.String()
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 
 	for round := 0; round < 15; round++ {
@@ -380,7 +380,7 @@ func TestPatchConcurrentOppositePathOrdersDoNotDeadlock(t *testing.T) {
 		go func() { wg.Wait(); close(done) }()
 		select {
 		case <-done:
-		case <-time.After(10 * time.Second):
+		case <-time.After(60 * time.Second):
 			t.Fatal("concurrent patches on reversed path order deadlocked")
 		}
 		for i := 0; i < 2; i++ {

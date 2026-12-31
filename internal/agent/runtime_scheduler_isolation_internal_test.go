@@ -326,9 +326,10 @@ func TestSchedulerEligibilitySQLDoesNotBlockUnrelatedSessions(t *testing.T) {
 		rt.Wake(ctx, s.ID, ws.ID)
 	}
 
-	// Window (1.5s) stays far below legacy hasRunnable's 5s SQL context
-	// timeout so a blocked global loop cannot release the probe and catch up.
-	otherCtx, cancelOthers := context.WithTimeout(ctx, 1500*time.Millisecond)
+	// Window (3.5s) stays below the probe's 5s SQL context timeout so a blocked
+	// global loop cannot release the probe and catch up, while leaving room
+	// for 7 concurrent turns sharing one SQLite writer on slow Windows -race.
+	otherCtx, cancelOthers := context.WithTimeout(ctx, 3500*time.Millisecond)
 	othersDone := make(chan error, 1)
 	go func() {
 		for i, sub := range subs {
@@ -350,7 +351,7 @@ func TestSchedulerEligibilitySQLDoesNotBlockUnrelatedSessions(t *testing.T) {
 			openGate()
 			t.Fatalf("unrelated sessions were blocked behind one session's in-flight eligibility SQL on the scheduler: %v", err)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(4 * time.Second):
 		openGate()
 		t.Fatal("unrelated sessions were blocked behind one session's in-flight eligibility SQL on the scheduler")
 	}

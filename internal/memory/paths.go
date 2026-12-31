@@ -145,7 +145,7 @@ func IsIndexPath(root, path string) bool {
 	if root == "" || ContainingRoot([]string{root}, path) == "" {
 		return false
 	}
-	return RelativeSlashPath(root, path) == IndexFileName
+	return isIndexRel(RelativeSlashPath(root, path))
 }
 
 // IsFactPath reports whether path is a lowercase .md fact file under root (and
@@ -155,7 +155,16 @@ func IsFactPath(root, path string) bool {
 		return false
 	}
 	rel := RelativeSlashPath(root, path)
-	return strings.HasSuffix(rel, ".md") && rel != IndexFileName
+	return strings.HasSuffix(rel, ".md") && !isIndexRel(rel)
+}
+
+// isIndexRel compares an index basename case-insensitively on Windows, whose
+// case-insensitive filesystem opens MEMORY.md for a lowercase memory.md write.
+func isIndexRel(rel string) bool {
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(rel, IndexFileName)
+	}
+	return rel == IndexFileName
 }
 
 // ScopeLabel describes a root's scope inside a Contents of ... header.
@@ -181,10 +190,9 @@ func cleanAbs(path string) string {
 }
 
 func relativeContainedClean(r, p string) (string, bool) {
-	if runtime.GOOS == "windows" {
-		r = strings.ToLower(r)
-		p = strings.ToLower(p)
-	}
+	// filepath.Rel already compares Windows components with strings.EqualFold
+	// while returning targ's ORIGINAL case: pre-lowering inputs here would turn
+	// "MEMORY.md" into "memory.md" and defeat IsIndexPath's exact-case check.
 	rel, err := filepath.Rel(r, p)
 	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
 		return "", false
