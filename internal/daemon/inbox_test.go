@@ -5,6 +5,7 @@ import (
 	"github.com/ijkzen/artemis/internal/daemon"
 	"github.com/ijkzen/artemis/protocol"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 )
@@ -226,13 +227,33 @@ func TestInboxPromoteReorderAndResume(t *testing.T) {
 	if resp.StatusCode != http.StatusNoContent {
 		t.Fatalf("second resume status = %d, want 204", resp.StatusCode)
 	}
-	_, raw := doJSON(t, testClient(t), http.MethodGet,
-		srv.Endpoint()+"/api/v1/sessions/"+sessionID, srv.LocalToken())
-	var session protocol.Session
-	if err := json.Unmarshal(raw, &session); err != nil {
-		t.Fatalf("decode session: %v", err)
+	// Assert on one consistent durable log snapshot: resume must durably append
+	// inbox.resumed after the warm-up's inbox.paused. Instantaneous
+	// session.InboxPaused is not asserted because a resumed pending item can
+	// legitimately fail again and re-pause (pauseOnError) before any GET lands.
+	_, logRaw := doJSON(t, testClient(t), http.MethodGet,
+		srv.Endpoint()+"/api/v1/sessions/"+sessionID+"/log?after=0&follow=false", srv.LocalToken())
+	firstPause, lastResume, count := -1, -1, 0
+	for _, line := range strings.Split(string(logRaw), "\n") {
+		if !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		var env struct {
+			Type string `json:"type"`
+		}
+		if err := json.Unmarshal([]byte(strings.TrimSpace(strings.TrimPrefix(line, "data:"))), &env); err != nil || env.Type == "" {
+			continue
+		}
+		if env.Type == protocol.EventInboxPaused && firstPause < 0 {
+			firstPause = count
+		}
+		if env.Type == protocol.EventInboxResumed {
+			lastResume = count
+		}
+		count++
 	}
-	if paused, _ := session.InboxPaused.Get(); paused {
-		t.Error("the session reads paused with no pause event in the log")
+	if firstPause < 0 || lastResume <= firstPause {
+		t.Fatalf("durable log lacks inbox.paused followed by inbox.resumed (firstPause=%d lastResume=%d raw=%s)",
+			firstPause, lastResume, logRaw)
 	}
 }
