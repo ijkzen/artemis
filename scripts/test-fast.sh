@@ -49,6 +49,27 @@ if [ "$max_jobs" -lt 1 ]; then
 	max_jobs=1
 fi
 
+# JOB_SHARD="PART/NUM" (default 0/1): this runner executes only candidates whose
+# 0-based global sequence index satisfies seq % NUM == PART. Every matrix part
+# runner builds the identical candidate sequence, so the NUM slices are
+# mathematically disjoint and their union is the whole candidate list.
+part=0
+num=1
+if [ -n "${JOB_SHARD:-}" ]; then
+	part=${JOB_SHARD%%/*}
+	num=${JOB_SHARD##*/}
+	case "$part:$num" in
+		*[!0-9:]*|*:)
+			echo "JOB_SHARD must be PART/NUM integers, got '$JOB_SHARD'" >&2
+			exit 2
+			;;
+	esac
+	if [ "$num" -lt 1 ] || [ "$part" -ge "$num" ]; then
+		echo "JOB_SHARD out of range (need 0 <= PART < NUM), got '$JOB_SHARD'" >&2
+		exit 2
+	fi
+fi
+
 tmp=$(mktemp -d)
 cleanup() { rm -rf "$tmp"; }
 trap cleanup EXIT
@@ -59,10 +80,16 @@ total=0
 queue_file="$tmp/queue"
 : > "$queue_file"
 
+job_seq=0
 add_job() {
 	job_label=$1
 	job_pkg=$2
 	job_re=$3
+	seq_idx=$job_seq
+	job_seq=$((job_seq + 1))
+	if [ "$num" -gt 1 ] && [ "$((seq_idx % num))" -ne "$part" ]; then
+		return 0
+	fi
 	total=$((total + 1))
 	printf '%s\n' "$total" >> "$queue_file"
 	printf '%s' "$job_label" > "$tmp/jobs/$total.label"
@@ -94,14 +121,9 @@ for spec in $sharded; do
 	imp=$($go_bin list "$pkg") || { echo "go list failed for $pkg" >&2; exit 1; }
 	printf '%s\n' "$imp" >> "$exclude_file"
 
-	# Compile+link the test binary once before listing or running shards so
-	# per-shard `go test` calls reuse the cached link and never queue on it.
+	# -list compiles+links the test binary once into the Go build cache (and
+	# fails hard on build errors), so per-shard `go test` runs reuse that link.
 	sharded_pkg_num=$((sharded_pkg_num + 1))
-	if ! $go_bin test $flags -c -o "$tmp/prebuilt.$sharded_pkg_num.test" "$imp" > "$tmp/prebuilt.$sharded_pkg_num.log" 2>&1; then
-		echo "FAIL prebuild $imp" >&2
-		cat "$tmp/prebuilt.$sharded_pkg_num.log" >&2
-		exit 1
-	fi
 
 	if ! $go_bin test $flags -timeout "$timeout" -list '^(Test|Example|Fuzz)' "$imp" > "$tmp/list.$sharded_pkg_num.raw" 2> "$tmp/list.$sharded_pkg_num.err"; then
 		echo "FAIL list tests for $imp" >&2
@@ -222,5 +244,5 @@ while [ "$idx" -le "$total" ]; do
 done
 
 wall_end=$(date +%s)
-printf 'test-fast: %s jobs, SHARD_JOBS=%s, wall=%ss\n' "$total" "$max_jobs" "$((wall_end - wall_start))"
+printf 'test-fast: %s jobs (JOB_SHARD=%s/%s), SHARD_JOBS=%s, wall=%ss\n' "$total" "$part" "$num" "$max_jobs" "$((wall_end - wall_start))"
 exit "$fail"

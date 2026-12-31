@@ -56,9 +56,12 @@ jobs:
           version: v2.15.0
           args: ./cmd/... ./internal/... ./protocol/... ./sdk/... ./examples/...
 
-  # Full gate: tag pushes (refs/tags/v*) and manual full runs.
+  # Full gate: tag pushes (refs/tags/v*) and manual full runs. Each OS is
+  # fanned out across 4 parallel GitHub-hosted runners via JOB_SHARD so a
+  # single 4-vCPU runner's CPU throughput is not the wall-clock ceiling
+  # (4 macOS runners also stay under GitHub's macOS concurrency cap).
   test:
-    name: Test (${{ matrix.os }})
+    name: Test (${{ matrix.os }}, part ${{ matrix.part }})
     if: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) || (github.event_name == 'workflow_dispatch' && inputs.full) }}
     strategy:
       fail-fast: false
@@ -67,8 +70,9 @@ jobs:
           - ubuntu-latest
           - macos-latest
           - windows-latest
+        part: [0, 1, 2, 3]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -92,6 +96,7 @@ jobs:
         shell: bash
         env:
           GODEBUG: goindex=0
+          JOB_SHARD: ${{ matrix.part }}/4
           TEST_FLAGS: -race -shuffle=on -count=1
           TEST_TIMEOUT: 600s
           SHARD_JOBS: "4"
@@ -135,19 +140,29 @@ jobs:
         run: sh scripts/test-fast.sh
 
   build:
-    name: Cross-build binaries
+    name: Cross-build (${{ matrix.target }})
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - linux/amd64
+          - linux/arm64
+          - darwin/amd64
+          - darwin/arm64
+          - windows/amd64
+          - windows/arm64
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version: "1.27.5"
           cache: true
-      - name: Build artemisd, artemis, and artemis-relay for every target
+      - name: Build artemisd, artemis, and artemis-relay for ${{ matrix.target }}
         shell: bash
         run: |
           set -euo pipefail
-          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
-            GOOS="${target%/*}" GOARCH="${target#*/}" CGO_ENABLED=0 \
-              make build BIN="dist/${target//\//-}"
-          done
+          target="${{ matrix.target }}"
+          GOOS="${target%/*}" GOARCH="${target#*/}" CGO_ENABLED=0 \
+            make build BIN="dist/${target//\//-}"
