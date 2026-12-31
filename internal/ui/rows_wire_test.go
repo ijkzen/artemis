@@ -408,23 +408,27 @@ func (f *wireServer) requestOrder(methodPath string) int {
 }
 
 func (f *wireServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	var bodyData []byte
+	if r.Method != http.MethodGet {
+		bodyData, _ = io.ReadAll(r.Body)
+	}
 	f.mu.Lock()
+	// Publish request list, POST bodies and hit counters in one lock critical
+	// section: previously f.requests was appended before io.ReadAll and f.posts
+	// in a second lock block, so an awaiter seeing the request count increment
+	// could immediately read postBodies() and miss the body.
 	f.requests = append(f.requests, r.Method+" "+r.URL.Path)
 	if r.Method == http.MethodGet {
 		f.gets[r.URL.Path]++
+	} else {
+		f.posts[pathSuffixOf(r.URL.Path)] = append(f.posts[pathSuffixOf(r.URL.Path)], string(bodyData))
+		if r.Method == http.MethodDelete {
+			f.deletes[pathSuffixOf(r.URL.Path)]++
+		}
 	}
 	failCommands := f.failCommands
 	failModels := f.failModels
 	f.mu.Unlock()
-	if r.Method != http.MethodGet {
-		data, _ := io.ReadAll(r.Body)
-		f.mu.Lock()
-		f.posts[pathSuffixOf(r.URL.Path)] = append(f.posts[pathSuffixOf(r.URL.Path)], string(data))
-		if r.Method == http.MethodDelete {
-			f.deletes[pathSuffixOf(r.URL.Path)]++
-		}
-		f.mu.Unlock()
-	}
 	f.mu.Lock()
 	serve, scripted := f.routeFuncs[r.Method+" "+r.URL.Path]
 	if scripted {
