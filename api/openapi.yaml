@@ -7267,6 +7267,11 @@ components:
         name:
           type: string
           description: Human-readable device name.
+        nameCustom:
+          type: boolean
+          description: |
+            True when `name` was set by a manual rename rather than the
+            automatic pairing fallback. Clients prefer a custom name first.
         createdAt:
           type: integer
           format: int64
@@ -7301,6 +7306,12 @@ components:
           type: string
           maxLength: 255
           description: The device hostname.
+        model:
+          type: string
+          maxLength: 128
+          description: |
+            The client-reported device model or marketing name (for example
+            `Xiaomi 17`); display-only, never authority.
         appVersion:
           type: string
           maxLength: 64

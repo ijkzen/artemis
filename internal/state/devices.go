@@ -34,6 +34,7 @@ const pairingCodeSweepWindow = 60 * 60 * 1000 // 1 hour in ms
 type Device struct {
 	ID              string
 	Name            string
+	NameCustom      bool
 	TokenHash       string
 	RelayTicketHash string
 	CreatedMs       int64
@@ -51,13 +52,14 @@ type DeviceMetadata struct {
 	OsVersion  string
 	Arch       string
 	Hostname   string
+	Model      string
 	AppVersion string
 	ClientKind string
 }
 
 const deviceSelect = `
 	SELECT id, name, token_hash, relay_ticket_hash, created_ms, COALESCE(revoked_ms, 0),
-		os, os_version, arch, hostname, app_version, client_kind
+		os, os_version, arch, hostname, app_version, client_kind, model, name_custom
 	FROM devices`
 
 // CreateDevice enrolls one device with the hash of its token. The caller
@@ -275,11 +277,12 @@ func (s *Store) ClaimPairing(ctx context.Context, codeHash, name, tokenHash, rel
 		}
 		if _, err := w.tx.ExecContext(ctx, `
 			INSERT INTO devices (id, name, token_hash, relay_ticket_hash, created_ms,
-				os, os_version, arch, hostname, app_version, client_kind)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				os, os_version, arch, hostname, app_version, client_kind, model)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			device.ID, device.Name, device.TokenHash, device.RelayTicketHash, device.CreatedMs,
 			device.Metadata.Os, device.Metadata.OsVersion, device.Metadata.Arch,
-			device.Metadata.Hostname, device.Metadata.AppVersion, device.Metadata.ClientKind); err != nil {
+			device.Metadata.Hostname, device.Metadata.AppVersion, device.Metadata.ClientKind,
+			device.Metadata.Model); err != nil {
 			return fmt.Errorf("state: enroll device: %w", err)
 		}
 		return nil
@@ -290,13 +293,13 @@ func (s *Store) ClaimPairing(ctx context.Context, codeHash, name, tokenHash, rel
 	return device, nil
 }
 
-// RenameDevice sets one device's display name. It reports whether the device
-// existed; renaming a revoked device still succeeds, so its list row reads
-// the new name.
+// RenameDevice sets one device's display name and marks it manually named.
+// It reports whether the device existed; renaming a revoked device still
+// succeeds, so its list row reads the new name.
 func (s *Store) RenameDevice(ctx context.Context, id, name string) (bool, error) {
 	found := false
 	err := s.write(ctx, func(ctx context.Context, w *writeTx) error {
-		result, err := w.tx.ExecContext(ctx, `UPDATE devices SET name = ? WHERE id = ?`, name, id)
+		result, err := w.tx.ExecContext(ctx, `UPDATE devices SET name = ?, name_custom = 1 WHERE id = ?`, name, id)
 		if err != nil {
 			return fmt.Errorf("state: rename device: %w", err)
 		}
@@ -322,10 +325,10 @@ func (s *Store) UpdateDeviceMetadata(ctx context.Context, id string, metadata De
 	err := s.write(ctx, func(ctx context.Context, w *writeTx) error {
 		result, err := w.tx.ExecContext(ctx, `
 			UPDATE devices
-			SET os = ?, os_version = ?, arch = ?, hostname = ?, app_version = ?, client_kind = ?
+			SET os = ?, os_version = ?, arch = ?, hostname = ?, app_version = ?, client_kind = ?, model = ?
 			WHERE id = ?`,
 			metadata.Os, metadata.OsVersion, metadata.Arch,
-			metadata.Hostname, metadata.AppVersion, metadata.ClientKind, id)
+			metadata.Hostname, metadata.AppVersion, metadata.ClientKind, metadata.Model, id)
 		if err != nil {
 			return fmt.Errorf("state: update device metadata: %w", err)
 		}
@@ -347,7 +350,8 @@ func scanDevice(row scanner) (*Device, error) {
 	err := row.Scan(&device.ID, &device.Name, &device.TokenHash, &device.RelayTicketHash,
 		&device.CreatedMs, &device.RevokedMs,
 		&device.Metadata.Os, &device.Metadata.OsVersion, &device.Metadata.Arch,
-		&device.Metadata.Hostname, &device.Metadata.AppVersion, &device.Metadata.ClientKind)
+		&device.Metadata.Hostname, &device.Metadata.AppVersion, &device.Metadata.ClientKind,
+		&device.Metadata.Model, &device.NameCustom)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("%w: device", ErrNotFound)
 	}

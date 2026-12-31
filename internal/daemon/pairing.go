@@ -294,6 +294,7 @@ func wireMetadataToState(value protocol.DeviceMetadata) state.DeviceMetadata {
 		OsVersion:  value.OsVersion.Or(""),
 		Arch:       value.Arch.Or(""),
 		Hostname:   value.Hostname.Or(""),
+		Model:      value.Model.Or(""),
 		AppVersion: value.AppVersion.Or(""),
 		ClientKind: string(value.ClientKind.Or("")),
 	}
@@ -306,6 +307,7 @@ func stateMetadataToWire(value state.DeviceMetadata) protocol.DeviceMetadata {
 		OsVersion:  protocol.NewOptString(value.OsVersion),
 		Arch:       protocol.NewOptString(value.Arch),
 		Hostname:   protocol.NewOptString(value.Hostname),
+		Model:      protocol.NewOptString(value.Model),
 		AppVersion: protocol.NewOptString(value.AppVersion),
 		ClientKind: protocol.NewOptDeviceMetadataClientKind(protocol.DeviceMetadataClientKind(value.ClientKind)),
 	}
@@ -315,9 +317,10 @@ func stateMetadataToWire(value state.DeviceMetadata) protocol.DeviceMetadata {
 // exposed.
 func toDevice(device *state.Device) protocol.Device {
 	out := protocol.Device{
-		ID:        protocol.ID(device.ID),
-		Name:      device.Name,
-		CreatedAt: device.CreatedMs,
+		ID:         protocol.ID(device.ID),
+		Name:       device.Name,
+		NameCustom: protocol.NewOptBool(device.NameCustom),
+		CreatedAt:  device.CreatedMs,
 	}
 	if device.RevokedMs != 0 {
 		out.RevokedAt = protocol.NewOptInt64(device.RevokedMs)

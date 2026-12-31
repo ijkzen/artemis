@@ -4168,6 +4168,9 @@ type Device struct {
 	ID ID `json:"id"`
 	// Human-readable device name.
 	Name string `json:"name"`
+	// True when `name` was set by a manual rename rather than the automatic pairing fallback. Clients
+	// prefer a custom name first.
+	NameCustom OptBool `json:"nameCustom"`
 	// Unix milliseconds of the pairing.
 	CreatedAt int64 `json:"createdAt"`
 	// Unix milliseconds of the revocation, when the device is revoked.
@@ -4184,6 +4187,11 @@ func (s *Device) GetID() ID {
 // GetName returns the value of Name.
 func (s *Device) GetName() string {
 	return s.Name
+}
+
+// GetNameCustom returns the value of NameCustom.
+func (s *Device) GetNameCustom() OptBool {
+	return s.NameCustom
 }
 
 // GetCreatedAt returns the value of CreatedAt.
@@ -4214,6 +4222,11 @@ func (s *Device) SetID(val ID) {
 // SetName sets the value of Name.
 func (s *Device) SetName(val string) {
 	s.Name = val
+}
+
+// SetNameCustom sets the value of NameCustom.
+func (s *Device) SetNameCustom(val OptBool) {
+	s.NameCustom = val
 }
 
 // SetCreatedAt sets the value of CreatedAt.
@@ -4296,6 +4309,9 @@ type DeviceMetadata struct {
 	Arch OptString `json:"arch"`
 	// The device hostname.
 	Hostname OptString `json:"hostname"`
+	// The client-reported device model or marketing name (for example `Xiaomi 17`); display-only, never
+	// authority.
+	Model OptString `json:"model"`
 	// The client build version.
 	AppVersion OptString `json:"appVersion"`
 	// Which kind of client reported the metadata.
@@ -4321,6 +4337,11 @@ func (s *DeviceMetadata) GetArch() OptString {
 // GetHostname returns the value of Hostname.
 func (s *DeviceMetadata) GetHostname() OptString {
 	return s.Hostname
+}
+
+// GetModel returns the value of Model.
+func (s *DeviceMetadata) GetModel() OptString {
+	return s.Model
 }
 
 // GetAppVersion returns the value of AppVersion.
@@ -4356,6 +4377,11 @@ func (s *DeviceMetadata) SetArch(val OptString) {
 // SetHostname sets the value of Hostname.
 func (s *DeviceMetadata) SetHostname(val OptString) {
 	s.Hostname = val
+}
+
+// SetModel sets the value of Model.
+func (s *DeviceMetadata) SetModel(val OptString) {
+	s.Model = val
 }
 
 // SetAppVersion sets the value of AppVersion.

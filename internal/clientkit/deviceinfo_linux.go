@@ -1,4 +1,4 @@
-//go:build linux
+//go:build linux && !android
 
 package clientkit
 
@@ -23,4 +23,14 @@ func platformOSVersion() string {
 		return strings.Trim(strings.TrimSpace(value), `"`)
 	}
 	return ""
+}
+
+// platformModel reads the board's public DMI product name (world-readable in
+// sysfs; serial numbers are not read and stay root-only).
+func platformModel() string {
+	data, err := os.ReadFile("/sys/class/dmi/id/product_name")
+	if err != nil {
+		return ""
+	}
+	return cleanHardwareModel(string(data))
 }

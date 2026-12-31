@@ -1,0 +1,14 @@
+{
+  "mobile": {
+    "id": "artemis_device_facts",
+    "android": {
+      "sources": ["android/*.kt"],
+      "class": "DeviceFactsPlugin"
+    },
+    "ios": {
+      "sources": ["ios/*.swift"],
+      "class": "DeviceFactsPlugin",
+      "frameworks": ["UIKit"]
+    }
+  }
+}

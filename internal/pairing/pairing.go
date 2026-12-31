@@ -509,10 +509,10 @@ func (s *Service) Revoke(ctx context.Context, id string) (bool, error) {
 	return found, nil
 }
 
-// RenameDevice sets one device's display name. It reports whether the device
-// existed. Renaming is the one device-list mutation any paired device may
-// perform, matching the revoke trust model; the daemon decides who may call
-// it. A revoked device still takes the name, so its list row reads it.
+// RenameDevice sets one device's display name and marks it manually named.
+// It reports whether the device existed. Renaming is the one device-list
+// mutation any paired device may perform, matching the revoke trust model; the
+// daemon decides who may call it. A revoked device still takes the name.
 func (s *Service) RenameDevice(ctx context.Context, id, name string) (bool, error) {
 	deviceName, err := normalizeName(name, s.limits.NameLimit)
 	if err != nil {
@@ -612,6 +612,7 @@ const (
 	metadataVersionCap = 32
 	metadataArchCap    = 16
 	metadataHostCap    = 255
+	metadataModelCap   = 128
 	metadataAppCap     = 64
 )
 
@@ -627,6 +628,7 @@ func normalizeMetadata(metadata state.DeviceMetadata) state.DeviceMetadata {
 	metadata.OsVersion = capField(metadata.OsVersion, metadataVersionCap)
 	metadata.Arch = capField(metadata.Arch, metadataArchCap)
 	metadata.Hostname = capField(metadata.Hostname, metadataHostCap)
+	metadata.Model = capField(metadata.Model, metadataModelCap)
 	metadata.AppVersion = capField(metadata.AppVersion, metadataAppCap)
 	if !knownClientKinds[metadata.ClientKind] {
 		metadata.ClientKind = ""

@@ -141,10 +141,42 @@ func TestClaimPairOmitsTheNameWithoutAHostname(t *testing.T) {
 	}
 }
 
-// TestClaimPairNamesTheAndroidDeviceWithoutItsLocalhost proves a hostname
-// of the bare "localhost" Android reports names the device after its
-// platform instead, while the metadata keeps the honest hostname.
-func TestClaimPairNamesTheAndroidDeviceWithoutItsLocalhost(t *testing.T) {
+// TestClaimPairNamesTheAndroidDeviceByModelBeforeHostname proves a reported
+// marketing model names the claim ahead of localhost while keeping raw facts.
+func TestClaimPairNamesTheAndroidDeviceByModelBeforeHostname(t *testing.T) {
+	fixture, ts := newClaimServer(t)
+	payload := protocol.PairingPayload{
+		Version:       protocol.PairLinkVersion,
+		Endpoint:      ts.URL,
+		Code:          claimTestCode,
+		Fingerprint:   fixture.identity.Fingerprint(),
+		ProtocolMajor: 1,
+	}
+	info := clientkit.DeviceInfo{
+		Os: "android", OsVersion: "17", Model: "Xiaomi 17", Arch: "arm64",
+		Hostname: "localhost", AppVersion: "0.1.13", ClientKind: clientkit.KindMobile,
+	}
+	if _, err := clientkit.ClaimPair(payload, info); err != nil {
+		t.Fatalf("ClaimPair: %v", err)
+	}
+	if name := fixture.claimed.Name.Or(""); name != "Xiaomi 17" {
+		t.Errorf("claim name = %q, want the marketing model when hostname is localhost", name)
+	}
+	device, ok := fixture.claimed.Device.Get()
+	if !ok {
+		t.Fatalf("the claim carried no device metadata")
+	}
+	if device.Model.Or("") != "Xiaomi 17" || device.OsVersion.Or("") != "17" {
+		t.Errorf("claim metadata model/version = %q/%q, want Xiaomi 17 / 17", device.Model.Or(""), device.OsVersion.Or(""))
+	}
+	if device.Hostname.Or("") != "localhost" {
+		t.Errorf("the metadata hostname = %q, want the honest localhost", device.Hostname.Or(""))
+	}
+}
+
+// TestClaimPairFallsBackToPlatformWithoutModelOrHostname proves an Android
+// claim with neither a model nor a real hostname keeps the platform label.
+func TestClaimPairFallsBackToPlatformWithoutModelOrHostname(t *testing.T) {
 	fixture, ts := newClaimServer(t)
 	payload := protocol.PairingPayload{
 		Version:       protocol.PairLinkVersion,
@@ -161,14 +193,7 @@ func TestClaimPairNamesTheAndroidDeviceWithoutItsLocalhost(t *testing.T) {
 		t.Fatalf("ClaimPair: %v", err)
 	}
 	if name := fixture.claimed.Name.Or(""); name != "Android" {
-		t.Errorf("claim name = %q, want the platform's name for a localhost host", name)
-	}
-	device, ok := fixture.claimed.Device.Get()
-	if !ok {
-		t.Fatalf("the claim carried no device metadata")
-	}
-	if device.Hostname.Or("") != "localhost" {
-		t.Errorf("the metadata hostname = %q, want the honest localhost", device.Hostname.Or(""))
+		t.Errorf("claim name = %q, want the platform's name when model and hostname are absent", name)
 	}
 }
 
