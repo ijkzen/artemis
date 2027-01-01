@@ -922,8 +922,9 @@ func deviceIdentityFor(entry clientcore.ServerEntry, kind string) clientcore.Dev
 	}
 }
 
-// finishRemoveServer is the removal's UI half. It runs on the main thread,
-// and nothing in it waits on the file system.
+// finishRemoveServer is the removal's UI half. It runs on the main thread;
+// popToWorkspaces persists the navigation state synchronously once, leaving no
+// background writer racing a closing shell (or a test's TempDir cleanup).
 func (m *Mobile) finishRemoveServer(serverID string) {
 	m.mu.Lock()
 	removingActive := m.activeServerID == serverID
@@ -940,7 +941,6 @@ func (m *Mobile) finishRemoveServer(serverID string) {
 	m.popToWorkspaces()
 	m.clearMenu()
 	m.panelOpen = false
-	go m.saveNavigation()
 }
 
 // setServerName records an attached server's display name.
