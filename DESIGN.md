@@ -375,6 +375,18 @@ Composer 是完整控制面，但视觉上只有一个主操作。
 - **NOT-03（MUST）** 后台任务列出名称、状态、耗时、停止和查看输出。
 - **NOT-04（SHOULD）** 通知点击直达对应会话或审批，而不是只打开应用。
 
+
+### 5.10 项目看板（Kanban）
+
+- **KANBAN-01（MUST）** 看板入口只在右侧栏 `+` 启动页（共享 `PaneLauncher`）的 Open 工具区，排在 `Files`、`Review` 之后（无活动会话时排在 `Files` 后）。图标用 vendored Lucide `SquareKanban`，文案 `Kanban` / `看板`；仅对非 loose-task 且服务端声明 `kanban` capability 的项目显示。不加顶栏图标、不加左侧会话侧栏图标、不加项目右键菜单项。桌面、手机 `MobileSheet` 面板、平板右侧栏一致接入。
+- **KANBAN-02（MUST）** 看板标签 kind 为 `kanban`，每项目单例（`openPaneWith` / `openMobilePanelTab` 去重并聚焦），标签文字固定 `Kanban` / `看板`、不随当前看板名跳动；按 workspace 内存隔离，与其他面板标签一样不持久化打开的标签集。标签标题栏上方保留 40（touch 外层 44）工具栏：看板选择器 + `Show archived` 直接切换过滤钮（选中态 `SurfacePressed`）/ `Search cards` / `Board actions` 三个图标钮（28 视觉桌面 / 44 触控外盒、间距 8、Label+Tooltip），`New board` 放选择器弹层底部与无看板空态主按钮。
+- **KANBAN-03（MUST）** 每个看板固定 `todo` → `doing` → `done` 三栏（`Todo`/`Doing`/`Done`、`待办`/`进行中`/`已完成`），看板名称是普通 `name`（非唯一、无版本含义），界面不显示“版本”属性或版本徽标。列容器 `t.Surface`、圆角 8、`Padding(8)`、`Gap(8)`；卡片使用高对比卡面 `InputSurface(t)`（浅色 `#ffffff`、深色 `#2b2b2b`，对应 ZCode `bg-card`）、常驻 1px `t.Border` 细边框（对应 ZCode `border-card-border`）、`Radius(8)`、无阴影、无卡内嵌套按钮；桌面卡片 `Padding(Space6, Space8)`（纵 6 横 8）、卡间距 `Space6`（6）、标题 `13/500` `SingleLine()` 单行省略 + 备注 `12` `SingleLine()` 单行省略（TYP-06 桌面正文 ≥13、辅助 ≥11），触屏卡片保留 `Padding(8)`、卡间距 `8`、标题 `16/500` 与备注各最多 `MaxLines(2)`（2027-01-02 用户对桌面卡片选定方案 A）。完整标题与备注在 hover Tooltip 与卡片详情浮层提供。空看板也渲染三栏，空列只显示一行 muted `暂无卡片` 和列头 `+`，不覆盖拖拽落点。
+- **KANBAN-04（MUST）** 窄栏横向滚动规则：桌面与平板列 `MinWidth(176)` + `Grow(1)` 等分（三列横向 `ui.Scroll` 内部滚动，页面本身不横滚）；手机 sheet 每列宽 `max(176, 内容宽 - 8)` 让右邻列只露出 8 DIP 无交互背景（右邻列内边距后的卡片恰好从裁剪右缘开始，不出现被截断的窄交互按钮），卡片与搜索结果行使用 `RoleListItem`（允许同名卡片且不污染按钮命中/重名审计）。每列内卡片使用独立垂直 `Scroll`。三列横滑容器横向边界附近 MyGo 不自动横滚，跨列移动始终可通过卡片菜单/表单状态选择器完成。
+- **KANBAN-05（MUST）** 拖拽与触控：桌面活跃卡片整体使用 MyGo `Drag`（4 DIP 阈值内松手是点击打开编辑；`Esc` 取消）；触屏只在卡片左缘 `44×44` 抓握手柄（`icons.GripVertical`，纯手势手柄 `AccessHidden` 不进无障碍树）挂 `.Drag`，卡片本体不设 `Drag`/`flagTrackPointer`（实测 MyGo `touch.go` `overScroller` 会在卡上出现 `flagDraggable|flagTrackPointer` 时把手指滑劫给拖拽，导致一滑就拖卡）。因此手指按卡体任意处滑动都是滚当前列的垂直 `Scroll`（所有 `ui.Scroll` 与外层容器必须 `MinHeight(0)` 保证 flex 不撑成内容全高），按手柄滑动才搬卡片。落点用 `ui.Drop`/`ui.DragOver`（不设 `flagTrackPointer`），卡内局部 `y` 用板级 `IgnoreInput + AccessHidden` 探针的 `PointerPosition()` 相对偏移统一计算，卡中点分 before/after，列主体 Drop 追加列尾。插入反馈用 `DrawOver` 2-DIP 线（不动布局高度、MOT-01）。已归档看板不渲染手柄、不启用 `Drag`/`Drop`、不显示列头 `+`。
+- **KANBAN-06（MUST）** 归档只针对看板：`Show archived` / `显示已归档` 过滤（`clientui.Switch` / 工具栏过滤钮，默认关，workspace 内存状态）同时控制看板选择器列表与卡片搜索。显式打开的已归档看板（含从搜索命中进入）在当前标签原地只读，不强行修改 `includeArchived`；**已归档状态只以一个小胶囊显示在工具栏看板选择器内看板名右侧（高 20、字号 12、`t.SurfaceHover` 底），选择器 a11y 标签带 `· 已归档` 后缀；工具栏下方不再额外渲染「已归档徽标 + 取消归档」横幅行**，避免与 `···` 菜单重复。`取消归档` 唯一入口是看板操作 `···` 菜单里的 `Unarchive board`（归档态菜单只有取消归档与删除，不放重命名）；归档与取消归档成功后原地刷新为只读态或可编辑态（状态胶囊与列头 `+` 即时变化即反馈，不加浮层 toast 遮挡移动端底部按钮）。删除看板与删除卡片必须确认并写明对象与永久删除后果（CPY-05）。
+- **KANBAN-07（MUST）** 卡片搜索在看板工具栏触发的对话框（桌面 `Modal`）/ sheet（移动 `MobileSheet`）里进行，复用 `SearchField`（200 ms 防抖、取消旧请求、忽略迟到响应），结果行显示卡片标题、状态文字 chip、所属看板名与必要的 `已归档` 徽标，支持键盘 `Up`/`Down`/`Enter`/`Esc` 与游标 `Load more`。点击结果关闭搜索浮层、在当前看板标签进入目标看板，把目标卡滚入视口（每个跳转序号只滚一次、不抢后续滚动）并移入焦点，静态高亮 `t.SurfacePressed`（最高背景优先级，不被 hover 覆盖）持续 `clientui.KanbanHighlightWindow`（2200 ms）后恢复当时普通底色；用 `c.Now()` 与 `c.After(remaining)` 帧时钟计时，不闪动、不做循环动画（A11Y-10、MOT-03），减少动态效果下行为一致。
+- **KANBAN-08（MUST）** 状态矩阵与异步纪律遵循 §6、STA-01..05 与 ADR-0026：看板列表和当前打开看板详情通过 `FetchGate` + `clientcore.KanbanStamp()`（含重连 bump）静默重取；只重拉当前活跃视图，不用 `Tried` 一次标记。草稿文本与列表状态分离，重取永不覆盖正在输入的草稿；乐观移动失败或 `409` 冲突回滚到 canonical 状态并短 toast（`CPY-04` 一行短语），表单冲突保留草稿并提供 `Load latest`。所有新文案进 `clienttext` 双 catalog；新表面进 `clientui/audit` 重叠/裁切/命中区/对比度机器检查并通过 `make designlint`。
+
 ## 6. 状态矩阵
 
 每个异步组件都必须明确处理它可能进入的状态。

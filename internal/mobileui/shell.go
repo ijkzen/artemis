@@ -573,6 +573,9 @@ type Mobile struct {
 	panelOverviewFocus    bool
 	panelOpenedAt         map[string]map[string]int64       // ws -> tab kind -> unix ms, mu-guarded
 	panelRecentClosedTabs map[string][]mobileClosedPanelTab // ws -> newest first, mu-guarded
+	// kanbanByWS holds each workspace's Kanban tab controller state (mu-guarded).
+	kanbanByWS   map[string]*mobileKanbanState
+	kanbanLastWS string
 	// subagentTitles remembers the titles the activity capsule's rows
 	// carried when their children opened, the summaries' titles otherwise.
 	subagentTitles map[string]string
@@ -676,6 +679,7 @@ func NewMobile(cfg MobileConfig) (*Mobile, error) {
 		openFileDialog: mygo.Dialog.Open,
 		sshKnownHosts:  sshKnownHosts,
 		scannerBackend: defaultScannerBackend(),
+		kanbanByWS:     make(map[string]*mobileKanbanState),
 	}
 	m.prefsPath = cfg.PrefsPath
 	m.prefs = loadPrefs(cfg.PrefsPath)

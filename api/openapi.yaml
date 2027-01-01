@@ -12,7 +12,8 @@ info:
     - Timestamps are Unix milliseconds in a signed 64-bit integer.
     - Identifiers are prefixed UUIDv7 strings (`ws_`, `ses_`, `msg_`, `evt_`,
       `per_`, `call_`, `qst_`, `job_`, `pty_`, `att_`, `dev_`, `rule_`,
-      `todo_`, `cmp_`, `aut_`, `run_`). Identifiers are not secrets.
+      `todo_`, `cmp_`, `aut_`, `run_`,
+      `kbd_`, `kdc_`). Identifiers are not secrets.
     - `GET /health` and `GET /meta` are the only routes outside `/api/v1`, and
       `GET /health`, `GET /meta`, and `POST /api/v1/pair/claim` are the only
       unauthenticated routes.
@@ -3303,6 +3304,308 @@ paths:
                 $ref: "#/components/schemas/MCPResourceContents"
         default:
           $ref: "#/components/responses/Error"
+  /api/v1/workspaces/{id}/kanban/boards:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceID"
+    get:
+      operationId: listKanbanBoards
+      summary: List a project's kanban boards
+      description: |
+        Lists boards owned by the project in stable creation order
+        (`created` ascending, `id` ascending). By default archived boards are
+        omitted; `includeArchived=true` includes them. Rows carry only board
+        metadata; fetch a board's cards through `getKanbanBoard`. Errors:
+        `400 invalid_params` (invalid cursor or limit), `404 workspace_not_found`.
+      parameters:
+        - name: includeArchived
+          in: query
+          description: Include archived boards in the listing.
+          schema:
+            type: boolean
+            default: false
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: One page of boards.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KanbanBoardList"
+        default:
+          $ref: "#/components/responses/Error"
+    post:
+      operationId: createKanbanBoard
+      summary: Create a kanban board
+      description: |
+        Creates a board with a display name. Names need not be unique: a board
+        is identified by its `id`, and `name` is a plain label (there is no
+        version attribute). Errors: `400 invalid_body` (schema failure),
+        `400 invalid_params` (blank name after trimming or >120 runes),
+        `404 workspace_not_found`, `409 workspace_managed` (built-in loose-task
+        workspace).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateKanbanBoardRequest"
+      responses:
+        "201":
+          description: The created board.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KanbanBoard"
+        default:
+          $ref: "#/components/responses/Error"
+  /api/v1/workspaces/{id}/kanban/boards/{boardID}:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceID"
+      - name: boardID
+        in: path
+        required: true
+        description: The kanban board ID.
+        schema:
+          $ref: "#/components/schemas/ID"
+    get:
+      operationId: getKanbanBoard
+      summary: Read a kanban board and its cards
+      description: |
+        Returns one board and all its cards. `cards` is ordered by column
+        (`todo`, `doing`, `done`) and then `position` ascending (`id` tie-break).
+        Archived boards can be read directly by ID even when omitted from the
+        default list. Errors: `404 workspace_not_found`,
+        `404 kanban_board_not_found` (missing or owned by another project).
+      responses:
+        "200":
+          description: The board and its cards.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KanbanBoardDetail"
+        default:
+          $ref: "#/components/responses/Error"
+    patch:
+      operationId: updateKanbanBoard
+      summary: Rename, archive, or unarchive a kanban board
+      description: |
+        Applies a `baseRevision` compare-and-swap update. At least one of `name`
+        or `archived` is required. Archiving sets `archivedAt`; setting
+        `archived=false` clears it. A no-op change does not bump `revision`.
+        An already-archived board refuses a name change unless the same request
+        also sets `archived=false`. Errors: `400 invalid_body`,
+        `400 invalid_params` (neither field supplied or invalid name),
+        `404 kanban_board_not_found`, `409 kanban_board_conflict`,
+        `409 kanban_board_archived`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateKanbanBoardRequest"
+      responses:
+        "200":
+          description: The updated board.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KanbanBoard"
+        default:
+          $ref: "#/components/responses/Error"
+    delete:
+      operationId: deleteKanbanBoard
+      summary: Permanently delete a kanban board
+      description: |
+        Hard-deletes a board (active or archived) and all of its cards in one
+        transaction. Unrecoverable. Errors: `404 kanban_board_not_found`.
+      responses:
+        "204":
+          description: The board and its cards were deleted.
+        default:
+          $ref: "#/components/responses/Error"
+  /api/v1/workspaces/{id}/kanban/boards/{boardID}/cards:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceID"
+      - name: boardID
+        in: path
+        required: true
+        description: The kanban board ID.
+        schema:
+          $ref: "#/components/schemas/ID"
+    post:
+      operationId: createKanbanCard
+      summary: Create a kanban card
+      description: |
+        Creates a card at the top of the requested status column and increments
+        the board's `cardsRevision`. Refused while the board is archived. Errors:
+        `400 invalid_body` (schema failure), `400 invalid_params` (blank title
+        after trimming or overlong field), `404 kanban_board_not_found`,
+        `409 kanban_board_archived`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateKanbanCardRequest"
+      responses:
+        "201":
+          description: The created card and the new `cardsRevision`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KanbanCardMutationResponse"
+        default:
+          $ref: "#/components/responses/Error"
+  /api/v1/workspaces/{id}/kanban/boards/{boardID}/cards/{cardID}:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceID"
+      - name: boardID
+        in: path
+        required: true
+        description: The kanban board ID.
+        schema:
+          $ref: "#/components/schemas/ID"
+      - name: cardID
+        in: path
+        required: true
+        description: The kanban card ID.
+        schema:
+          $ref: "#/components/schemas/ID"
+    patch:
+      operationId: updateKanbanCard
+      summary: Edit a kanban card
+      description: |
+        Updates `title`, `notes`, and/or `status` atomically under `baseRevision`
+        CAS. At least one of the three fields is required. Changing `status`
+        moves the card to the end of the target column and increments the
+        board's `cardsRevision`; text-only edits do not change `cardsRevision`.
+        Errors: `400 invalid_body`, `400 invalid_params`,
+        `404 kanban_card_not_found`, `409 kanban_card_conflict`,
+        `409 kanban_board_archived`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateKanbanCardRequest"
+      responses:
+        "200":
+          description: The updated card and current `cardsRevision`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KanbanCardMutationResponse"
+        default:
+          $ref: "#/components/responses/Error"
+    delete:
+      operationId: deleteKanbanCard
+      summary: Delete a kanban card
+      description: |
+        Deletes a card after checking `baseRevision` CAS (passed as a query
+        parameter so DELETE needs no JSON body) and increments `cardsRevision`.
+        Deleting an already-deleted card answers `404` (clients treat as
+        idempotently gone). Errors: `400 invalid_params`,
+        `404 kanban_card_not_found`, `409 kanban_card_conflict`,
+        `409 kanban_board_archived`.
+      parameters:
+        - name: baseRevision
+          in: query
+          required: true
+          description: The card revision the caller read.
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
+      responses:
+        "204":
+          description: The card was deleted.
+        default:
+          $ref: "#/components/responses/Error"
+  /api/v1/workspaces/{id}/kanban/boards/{boardID}/cards/{cardID}/move:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceID"
+      - name: boardID
+        in: path
+        required: true
+        description: The kanban board ID.
+        schema:
+          $ref: "#/components/schemas/ID"
+      - name: cardID
+        in: path
+        required: true
+        description: The kanban card ID.
+        schema:
+          $ref: "#/components/schemas/ID"
+    post:
+      operationId: moveKanbanCard
+      summary: Move or reorder a kanban card
+      description: |
+        Moves a card to `status` and inserts it immediately before
+        `beforeCardID` within that column, or at the column end when
+        `beforeCardID` is omitted. `beforeCardID` must name another card already
+        in the target status of this board. Validates `baseCardsRevision`
+        against the board's `cardsRevision` and returns the canonical
+        fractional `position` computed in the write transaction. A no-op move
+        does not bump revisions or emit an event. Errors: `400 invalid_body`,
+        `404 kanban_card_not_found`, `409 kanban_order_conflict`,
+        `409 kanban_board_archived`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MoveKanbanCardRequest"
+      responses:
+        "200":
+          description: The moved card and current `cardsRevision`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KanbanCardMutationResponse"
+        default:
+          $ref: "#/components/responses/Error"
+  /api/v1/workspaces/{id}/kanban/cards/search:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceID"
+    get:
+      operationId: searchKanbanCards
+      summary: Search kanban cards in a project
+      description: |
+        Searches card titles and notes across boards of this project, scoped by
+        the same `includeArchived` filter as the board list. Matching is
+        substring, case-insensitive for ASCII and exact for non-ASCII bytes
+        (including Chinese). Rank order: exact title match (ignoring case) <
+        title prefix < title substring < notes-only match, then `updated`
+        descending and `id` descending. Errors: `400 invalid_params` (empty
+        `q`, `q` over 200 runes, or cursor not matching `q`/`includeArchived`),
+        `404 workspace_not_found`.
+      parameters:
+        - name: q
+          in: query
+          required: true
+          description: Search query (1..200 runes after trimming).
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 200
+        - name: includeArchived
+          in: query
+          description: Include cards belonging to archived boards.
+          schema:
+            type: boolean
+            default: false
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: One ranked page of matching cards.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/KanbanCardSearchResponse"
+        default:
+          $ref: "#/components/responses/Error"
 components:
   parameters:
     Cursor:
@@ -3504,7 +3807,7 @@ components:
       description: |
         Prefixed UUIDv7 identifier. The prefix names the aggregate; the UUID
         carries a 48-bit Unix millisecond timestamp and version 7.
-      pattern: "^(ws|ses|msg|evt|per|call|qst|job|pty|att|dev|rule|todo|cmp|snp|wt|aut|run)_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+      pattern: "^(ws|ses|msg|evt|per|call|qst|job|pty|att|dev|rule|todo|cmp|snp|wt|aut|run|kbd|kdc)_[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
     ErrorBody:
       type: object
       additionalProperties: true
@@ -7868,3 +8171,234 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/Device"
+    KanbanCardStatus:
+      type: string
+      enum:
+        - todo
+        - doing
+        - done
+      description: Fixed status column of a card on its board.
+    KanbanBoard:
+      type: object
+      additionalProperties: true
+      required:
+        - id
+        - workspaceID
+        - name
+        - revision
+        - cardsRevision
+        - created
+        - updated
+      properties:
+        id:
+          $ref: "#/components/schemas/ID"
+        workspaceID:
+          $ref: "#/components/schemas/ID"
+        name:
+          type: string
+          description: Display name only (no version semantics; names are not unique).
+        archivedAt:
+          type: integer
+          format: int64
+          description: Unix milliseconds when archived; absent when active.
+        revision:
+          type: integer
+          format: int64
+          minimum: 1
+          description: CAS token for name/archival updates only.
+        cardsRevision:
+          type: integer
+          format: int64
+          minimum: 1
+          description: CAS token for the card set, order, and status collection.
+        created:
+          type: integer
+          format: int64
+          description: Unix milliseconds.
+        updated:
+          type: integer
+          format: int64
+          description: Unix milliseconds of the latest board or card write on this board.
+    KanbanCard:
+      type: object
+      additionalProperties: true
+      required:
+        - id
+        - boardID
+        - status
+        - title
+        - notes
+        - position
+        - revision
+        - created
+        - updated
+      properties:
+        id:
+          $ref: "#/components/schemas/ID"
+        boardID:
+          $ref: "#/components/schemas/ID"
+        status:
+          $ref: "#/components/schemas/KanbanCardStatus"
+        title:
+          type: string
+        notes:
+          type: string
+          description: Optional free-text note; always serialized (empty string when unset).
+        position:
+          type: string
+          description: Server-owned fractional order key within the status column.
+        revision:
+          type: integer
+          format: int64
+          minimum: 1
+        created:
+          type: integer
+          format: int64
+        updated:
+          type: integer
+          format: int64
+    KanbanBoardList:
+      type: object
+      additionalProperties: true
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/KanbanBoard"
+        nextCursor:
+          type: string
+          description: Opaque cursor for the next page; absent when this is the last page.
+    KanbanBoardDetail:
+      type: object
+      additionalProperties: true
+      required:
+        - board
+        - cards
+      properties:
+        board:
+          $ref: "#/components/schemas/KanbanBoard"
+        cards:
+          type: array
+          items:
+            $ref: "#/components/schemas/KanbanCard"
+    KanbanCardMutationResponse:
+      type: object
+      additionalProperties: true
+      required:
+        - card
+        - cardsRevision
+      properties:
+        card:
+          $ref: "#/components/schemas/KanbanCard"
+        cardsRevision:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Current board cardsRevision after this mutation.
+    KanbanCardSearchHit:
+      type: object
+      additionalProperties: true
+      required:
+        - card
+        - boardName
+      properties:
+        card:
+          $ref: "#/components/schemas/KanbanCard"
+        boardName:
+          type: string
+          description: Display name of the board that owns this card.
+        boardArchivedAt:
+          type: integer
+          format: int64
+          description: Unix milliseconds when the owning board was archived; absent when active.
+    KanbanCardSearchResponse:
+      type: object
+      additionalProperties: true
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/KanbanCardSearchHit"
+        nextCursor:
+          type: string
+          description: Opaque cursor bound to the same q and includeArchived values.
+    CreateKanbanBoardRequest:
+      type: object
+      additionalProperties: true
+      required:
+        - name
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+    UpdateKanbanBoardRequest:
+      type: object
+      additionalProperties: true
+      required:
+        - baseRevision
+      properties:
+        baseRevision:
+          type: integer
+          format: int64
+          minimum: 1
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        archived:
+          type: boolean
+    CreateKanbanCardRequest:
+      type: object
+      additionalProperties: true
+      required:
+        - status
+        - title
+      properties:
+        status:
+          $ref: "#/components/schemas/KanbanCardStatus"
+        title:
+          type: string
+          minLength: 1
+          maxLength: 200
+        notes:
+          type: string
+          maxLength: 4000
+    UpdateKanbanCardRequest:
+      type: object
+      additionalProperties: true
+      required:
+        - baseRevision
+      properties:
+        baseRevision:
+          type: integer
+          format: int64
+          minimum: 1
+        title:
+          type: string
+          minLength: 1
+          maxLength: 200
+        notes:
+          type: string
+          maxLength: 4000
+        status:
+          $ref: "#/components/schemas/KanbanCardStatus"
+    MoveKanbanCardRequest:
+      type: object
+      additionalProperties: true
+      required:
+        - baseCardsRevision
+        - status
+      properties:
+        baseCardsRevision:
+          type: integer
+          format: int64
+          minimum: 1
+        status:
+          $ref: "#/components/schemas/KanbanCardStatus"
+        beforeCardID:
+          $ref: "#/components/schemas/ID"

@@ -140,6 +140,24 @@ type Handler interface {
 	//
 	// POST /api/v1/workspaces/{id}/command-definitions
 	CreateCommandDefinition(ctx context.Context, req *CommandDefinitionWriteRequest, params CreateCommandDefinitionParams) (*CommandDefinition, error)
+	// CreateKanbanBoard implements createKanbanBoard operation.
+	//
+	// Creates a board with a display name. Names need not be unique: a board is identified by its `id`,
+	// and `name` is a plain label (there is no version attribute). Errors: `400 invalid_body` (schema
+	// failure), `400 invalid_params` (blank name after trimming or >120 runes), `404 workspace_not_found`,
+	// `409 workspace_managed` (built-in loose-task workspace).
+	//
+	// POST /api/v1/workspaces/{id}/kanban/boards
+	CreateKanbanBoard(ctx context.Context, req *CreateKanbanBoardRequest, params CreateKanbanBoardParams) (*KanbanBoard, error)
+	// CreateKanbanCard implements createKanbanCard operation.
+	//
+	// Creates a card at the top of the requested status column and increments the board's `cardsRevision`.
+	// Refused while the board is archived. Errors: `400 invalid_body` (schema failure),
+	// `400 invalid_params` (blank title after trimming or overlong field), `404 kanban_board_not_found`,
+	// `409 kanban_board_archived`.
+	//
+	// POST /api/v1/workspaces/{id}/kanban/boards/{boardID}/cards
+	CreateKanbanCard(ctx context.Context, req *CreateKanbanCardRequest, params CreateKanbanCardParams) (*KanbanCardMutationResponse, error)
 	// CreateMCPServer implements createMCPServer operation.
 	//
 	// Writes one global server declaration atomically and hot-reloads it. A project-declared entry of the
@@ -298,6 +316,22 @@ type Handler interface {
 	//
 	// DELETE /api/v1/credentials/{scope}/{id}
 	DeleteCredential(ctx context.Context, params DeleteCredentialParams) error
+	// DeleteKanbanBoard implements deleteKanbanBoard operation.
+	//
+	// Hard-deletes a board (active or archived) and all of its cards in one transaction. Unrecoverable.
+	// Errors: `404 kanban_board_not_found`.
+	//
+	// DELETE /api/v1/workspaces/{id}/kanban/boards/{boardID}
+	DeleteKanbanBoard(ctx context.Context, params DeleteKanbanBoardParams) error
+	// DeleteKanbanCard implements deleteKanbanCard operation.
+	//
+	// Deletes a card after checking `baseRevision` CAS (passed as a query parameter so DELETE needs no
+	// JSON body) and increments `cardsRevision`. Deleting an already-deleted card answers `404` (clients
+	// treat as idempotently gone). Errors: `400 invalid_params`, `404 kanban_card_not_found`,
+	// `409 kanban_card_conflict`, `409 kanban_board_archived`.
+	//
+	// DELETE /api/v1/workspaces/{id}/kanban/boards/{boardID}/cards/{cardID}
+	DeleteKanbanCard(ctx context.Context, params DeleteKanbanCardParams) error
 	// DeleteMCPServer implements deleteMCPServer operation.
 	//
 	// A project-declared server disconnects, loses its legacy recorded enable, tool pins, and saved
@@ -475,6 +509,15 @@ type Handler interface {
 	//
 	// GET /api/v1/sessions/{id}/jobs/{jobID}
 	GetJob(ctx context.Context, params GetJobParams) (*JobDetail, error)
+	// GetKanbanBoard implements getKanbanBoard operation.
+	//
+	// Returns one board and all its cards. `cards` is ordered by column (`todo`, `doing`, `done`) and then
+	// `position` ascending (`id` tie-break). Archived boards can be read directly by ID even when omitted
+	// from the default list. Errors: `404 workspace_not_found`, `404 kanban_board_not_found` (missing or
+	// owned by another project).
+	//
+	// GET /api/v1/workspaces/{id}/kanban/boards/{boardID}
+	GetKanbanBoard(ctx context.Context, params GetKanbanBoardParams) (*KanbanBoardDetail, error)
 	// GetMeta implements getMeta operation.
 	//
 	// Unauthenticated. Clients read this before any authenticated call to check the protocol major and the
@@ -671,6 +714,15 @@ type Handler interface {
 	//
 	// GET /api/v1/sessions/{id}/jobs
 	ListJobs(ctx context.Context, params ListJobsParams) (*JobList, error)
+	// ListKanbanBoards implements listKanbanBoards operation.
+	//
+	// Lists boards owned by the project in stable creation order (`created` ascending, `id` ascending). By
+	// default archived boards are omitted; `includeArchived=true` includes them. Rows carry only board
+	// metadata; fetch a board's cards through `getKanbanBoard`. Errors: `400 invalid_params` (invalid
+	// cursor or limit), `404 workspace_not_found`.
+	//
+	// GET /api/v1/workspaces/{id}/kanban/boards
+	ListKanbanBoards(ctx context.Context, params ListKanbanBoardsParams) (*KanbanBoardList, error)
 	// ListMCPResources implements listMCPResources operation.
 	//
 	// Returns the resources and resource templates a ready server exposes, capped at 200 entries. A server
@@ -877,6 +929,17 @@ type Handler interface {
 	//
 	// POST /api/v1/sessions/{id}/unread
 	MarkSessionUnread(ctx context.Context, req *SessionUnreadRequest, params MarkSessionUnreadParams) (*Session, error)
+	// MoveKanbanCard implements moveKanbanCard operation.
+	//
+	// Moves a card to `status` and inserts it immediately before `beforeCardID` within that column, or at
+	// the column end when `beforeCardID` is omitted. `beforeCardID` must name another card already in the
+	// target status of this board. Validates `baseCardsRevision` against the board's `cardsRevision` and
+	// returns the canonical fractional `position` computed in the write transaction. A no-op move does not
+	// bump revisions or emit an event. Errors: `400 invalid_body`, `404 kanban_card_not_found`,
+	// `409 kanban_order_conflict`, `409 kanban_board_archived`.
+	//
+	// POST /api/v1/workspaces/{id}/kanban/boards/{boardID}/cards/{cardID}/move
+	MoveKanbanCard(ctx context.Context, req *MoveKanbanCardRequest, params MoveKanbanCardParams) (*KanbanCardMutationResponse, error)
 	// MoveSession implements moveSession operation.
 	//
 	// Moves a session to another working directory, either `directory` (canonicalized, must be an existing
@@ -1124,6 +1187,17 @@ type Handler interface {
 	//
 	// POST /api/v1/maintenance/projections
 	RunProjectionMaintenance(ctx context.Context, req *ProjectionMaintenanceRequest) (*ProjectionMaintenanceReport, error)
+	// SearchKanbanCards implements searchKanbanCards operation.
+	//
+	// Searches card titles and notes across boards of this project, scoped by the same `includeArchived`
+	// filter as the board list. Matching is substring, case-insensitive for ASCII and exact for non-ASCII
+	// bytes (including Chinese). Rank order: exact title match (ignoring case) < title prefix < title
+	// substring < notes-only match, then `updated` descending and `id` descending. Errors:
+	// `400 invalid_params` (empty `q`, `q` over 200 runes, or cursor not matching `q`/`includeArchived`),
+	// `404 workspace_not_found`.
+	//
+	// GET /api/v1/workspaces/{id}/kanban/cards/search
+	SearchKanbanCards(ctx context.Context, params SearchKanbanCardsParams) (*KanbanCardSearchResponse, error)
 	// SearchWorkspaceFiles implements searchWorkspaceFiles operation.
 	//
 	// Fuzzy/substring search over files inside one project root (`root` query parameter, default primary
@@ -1203,6 +1277,27 @@ type Handler interface {
 	//
 	// PATCH /api/v1/devices/{id}
 	UpdateDevice(ctx context.Context, req *UpdateDeviceRequest, params UpdateDeviceParams) (*Device, error)
+	// UpdateKanbanBoard implements updateKanbanBoard operation.
+	//
+	// Applies a `baseRevision` compare-and-swap update. At least one of `name` or `archived` is required.
+	// Archiving sets `archivedAt`; setting `archived=false` clears it. A no-op change does not bump
+	// `revision`. An already-archived board refuses a name change unless the same request also sets
+	// `archived=false`. Errors: `400 invalid_body`, `400 invalid_params` (neither field supplied or
+	// invalid name), `404 kanban_board_not_found`, `409 kanban_board_conflict`,
+	// `409 kanban_board_archived`.
+	//
+	// PATCH /api/v1/workspaces/{id}/kanban/boards/{boardID}
+	UpdateKanbanBoard(ctx context.Context, req *UpdateKanbanBoardRequest, params UpdateKanbanBoardParams) (*KanbanBoard, error)
+	// UpdateKanbanCard implements updateKanbanCard operation.
+	//
+	// Updates `title`, `notes`, and/or `status` atomically under `baseRevision` CAS. At least one of the
+	// three fields is required. Changing `status` moves the card to the end of the target column and
+	// increments the board's `cardsRevision`; text-only edits do not change `cardsRevision`. Errors:
+	// `400 invalid_body`, `400 invalid_params`, `404 kanban_card_not_found`, `409 kanban_card_conflict`,
+	// `409 kanban_board_archived`.
+	//
+	// PATCH /api/v1/workspaces/{id}/kanban/boards/{boardID}/cards/{cardID}
+	UpdateKanbanCard(ctx context.Context, req *UpdateKanbanCardRequest, params UpdateKanbanCardParams) (*KanbanCardMutationResponse, error)
 	// UpdateRelay implements updateRelay operation.
 	//
 	// Writes the server's relay stanza into the global configuration and swaps the server's relay leg so

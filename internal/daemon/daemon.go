@@ -943,6 +943,7 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 		protocol.CapabilitySessionImport,
 		protocol.CapabilityPairing,
 		protocol.CapabilityAutomations,
+		protocol.CapabilityKanban,
 	}
 	if snapshots != nil {
 		capabilities = append(capabilities, protocol.CapabilitySnapshots)

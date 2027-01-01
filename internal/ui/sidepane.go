@@ -25,6 +25,7 @@ const (
 	paneTabLauncher = "launcher"
 	paneTabFiles    = "files"
 	paneTabReview   = "review"
+	paneTabKanban   = "kanban"
 )
 
 const (
@@ -465,6 +466,10 @@ func (d *Desktop) paneInner(c *ui.Context, width float32) {
 		d.filesPane(c, width)
 		return
 	}
+	if kind == paneTabKanban {
+		d.kanbanPaneView(c, width)
+		return
+	}
 	if childID, ok := paneTabSubagentChild(kind); ok {
 		d.subagentSessionPane(c, childID, width)
 		return
@@ -549,6 +554,12 @@ func (d *Desktop) paneTabViews(c *ui.Context) []clientui.PaneTab {
 				Icon:  icons.FileDiff,
 				Title: msg(c, "sidepane.review", nil),
 				Badge: d.reviewBadge(),
+			})
+		case paneTabKanban:
+			tabs = append(tabs, clientui.PaneTab{
+				Key:   paneTabKanban,
+				Icon:  icons.SquareKanban,
+				Title: msg(c, "sidepane.kanban", nil),
 			})
 		}
 	}
@@ -661,6 +672,8 @@ func paneKindLabel(c *ui.Context, kind string) string {
 		return msg(c, "sidepane.files", nil)
 	case paneTabReview:
 		return msg(c, "sidepane.review", nil)
+	case paneTabKanban:
+		return msg(c, "sidepane.kanban", nil)
 	default:
 		return msg(c, "sidepane.newTab", nil)
 	}
@@ -679,13 +692,16 @@ func (d *Desktop) closedPaneTabIconTitle(c *ui.Context, kind string) (*ui.SVG, s
 		return icons.FolderOpen, msg(c, "sidepane.files", nil)
 	case paneTabReview:
 		return icons.FileDiff, msg(c, "sidepane.review", nil)
+	case paneTabKanban:
+		return icons.SquareKanban, msg(c, "sidepane.kanban", nil)
 	default:
 		return icons.File, msg(c, "sidepane.newTab", nil)
 	}
 }
 
-// paneTools is the launcher's tool rows: the workspace's files, and the
-// review when a session is open. The draft page offers only files.
+// paneTools is the launcher's tool rows: the workspace's files, the review
+// when a session is open, and Kanban for a non-loose project whose server
+// advertises the kanban capability.
 func (d *Desktop) paneTools(c *ui.Context) []clientui.PaneTool {
 	tools := []clientui.PaneTool{{
 		Key:    paneTabFiles,
@@ -700,6 +716,17 @@ func (d *Desktop) paneTools(c *ui.Context) []clientui.PaneTool {
 			Label:  msg(c, "sidepane.review", nil),
 			OnOpen: func() { d.openPaneWith(paneTabReview) },
 		})
+	}
+	wsID := d.paneWorkspaceID()
+	if wsID != "" && !clientcore.IsLooseWorkspace(clientcore.ParseID(wsID)) {
+		if server, _, ok := d.activeServer(); ok && server != nil && server.SupportsKanban() {
+			tools = append(tools, clientui.PaneTool{
+				Key:    paneTabKanban,
+				Icon:   icons.SquareKanban,
+				Label:  msg(c, "sidepane.kanban", nil),
+				OnOpen: func() { d.openPaneWith(paneTabKanban) },
+			})
+		}
 	}
 	return tools
 }

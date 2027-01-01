@@ -90,6 +90,10 @@ var (
 	Search = mustIcon("search.svg")
 	// ListChecks is the todo list.
 	ListChecks = mustIcon("list-checks.svg")
+	// SquareKanban is the Kanban pane tool icon.
+	SquareKanban = mustIcon("square-kanban.svg")
+	// ListFilter is the board archive filter action icon.
+	ListFilter = mustIcon("list-filter.svg")
 	// GitBranch is the changes list.
 	GitBranch = mustIcon("git-branch.svg")
 	// FileDiff is the review changes action.

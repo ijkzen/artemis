@@ -163,6 +163,34 @@ func encodeCreateCommandDefinitionRequest(
 	return nil
 }
 
+func encodeCreateKanbanBoardRequest(
+	req *CreateKanbanBoardRequest,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
+func encodeCreateKanbanCardRequest(
+	req *CreateKanbanCardRequest,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
 func encodeCreateMCPServerRequest(
 	req *MCPServerWriteRequest,
 	r *http.Request,
@@ -417,6 +445,20 @@ func encodeMarkSessionReadRequest(
 
 func encodeMarkSessionUnreadRequest(
 	req *SessionUnreadRequest,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
+func encodeMoveKanbanCardRequest(
+	req *MoveKanbanCardRequest,
 	r *http.Request,
 ) error {
 	const contentType = "application/json"
@@ -711,6 +753,34 @@ func encodeUpdateCommandDefinitionRequest(
 
 func encodeUpdateDeviceRequest(
 	req *UpdateDeviceRequest,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
+func encodeUpdateKanbanBoardRequest(
+	req *UpdateKanbanBoardRequest,
+	r *http.Request,
+) error {
+	const contentType = "application/json"
+	e := new(jx.Encoder)
+	{
+		req.Encode(e)
+	}
+	encoded := e.Bytes()
+	ht.SetBody(r, bytes.NewReader(encoded), contentType)
+	return nil
+}
+
+func encodeUpdateKanbanCardRequest(
+	req *UpdateKanbanCardRequest,
 	r *http.Request,
 ) error {
 	const contentType = "application/json"

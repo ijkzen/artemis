@@ -320,6 +320,24 @@ type Invoker interface {
 	//
 	// POST /api/v1/workspaces/{id}/command-definitions
 	CreateCommandDefinition(ctx context.Context, request *CommandDefinitionWriteRequest, params CreateCommandDefinitionParams) (*CommandDefinition, error)
+	// CreateKanbanBoard invokes createKanbanBoard operation.
+	//
+	// Creates a board with a display name. Names need not be unique: a board is identified by its `id`,
+	// and `name` is a plain label (there is no version attribute). Errors: `400 invalid_body` (schema
+	// failure), `400 invalid_params` (blank name after trimming or >120 runes), `404 workspace_not_found`,
+	// `409 workspace_managed` (built-in loose-task workspace).
+	//
+	// POST /api/v1/workspaces/{id}/kanban/boards
+	CreateKanbanBoard(ctx context.Context, request *CreateKanbanBoardRequest, params CreateKanbanBoardParams) (*KanbanBoard, error)
+	// CreateKanbanCard invokes createKanbanCard operation.
+	//
+	// Creates a card at the top of the requested status column and increments the board's `cardsRevision`.
+	// Refused while the board is archived. Errors: `400 invalid_body` (schema failure),
+	// `400 invalid_params` (blank title after trimming or overlong field), `404 kanban_board_not_found`,
+	// `409 kanban_board_archived`.
+	//
+	// POST /api/v1/workspaces/{id}/kanban/boards/{boardID}/cards
+	CreateKanbanCard(ctx context.Context, request *CreateKanbanCardRequest, params CreateKanbanCardParams) (*KanbanCardMutationResponse, error)
 	// CreateMCPServer invokes createMCPServer operation.
 	//
 	// Writes one global server declaration atomically and hot-reloads it. A project-declared entry of the
@@ -478,6 +496,22 @@ type Invoker interface {
 	//
 	// DELETE /api/v1/credentials/{scope}/{id}
 	DeleteCredential(ctx context.Context, params DeleteCredentialParams) error
+	// DeleteKanbanBoard invokes deleteKanbanBoard operation.
+	//
+	// Hard-deletes a board (active or archived) and all of its cards in one transaction. Unrecoverable.
+	// Errors: `404 kanban_board_not_found`.
+	//
+	// DELETE /api/v1/workspaces/{id}/kanban/boards/{boardID}
+	DeleteKanbanBoard(ctx context.Context, params DeleteKanbanBoardParams) error
+	// DeleteKanbanCard invokes deleteKanbanCard operation.
+	//
+	// Deletes a card after checking `baseRevision` CAS (passed as a query parameter so DELETE needs no
+	// JSON body) and increments `cardsRevision`. Deleting an already-deleted card answers `404` (clients
+	// treat as idempotently gone). Errors: `400 invalid_params`, `404 kanban_card_not_found`,
+	// `409 kanban_card_conflict`, `409 kanban_board_archived`.
+	//
+	// DELETE /api/v1/workspaces/{id}/kanban/boards/{boardID}/cards/{cardID}
+	DeleteKanbanCard(ctx context.Context, params DeleteKanbanCardParams) error
 	// DeleteMCPServer invokes deleteMCPServer operation.
 	//
 	// A project-declared server disconnects, loses its legacy recorded enable, tool pins, and saved
@@ -655,6 +689,15 @@ type Invoker interface {
 	//
 	// GET /api/v1/sessions/{id}/jobs/{jobID}
 	GetJob(ctx context.Context, params GetJobParams) (*JobDetail, error)
+	// GetKanbanBoard invokes getKanbanBoard operation.
+	//
+	// Returns one board and all its cards. `cards` is ordered by column (`todo`, `doing`, `done`) and then
+	// `position` ascending (`id` tie-break). Archived boards can be read directly by ID even when omitted
+	// from the default list. Errors: `404 workspace_not_found`, `404 kanban_board_not_found` (missing or
+	// owned by another project).
+	//
+	// GET /api/v1/workspaces/{id}/kanban/boards/{boardID}
+	GetKanbanBoard(ctx context.Context, params GetKanbanBoardParams) (*KanbanBoardDetail, error)
 	// GetMeta invokes getMeta operation.
 	//
 	// Unauthenticated. Clients read this before any authenticated call to check the protocol major and the
@@ -851,6 +894,15 @@ type Invoker interface {
 	//
 	// GET /api/v1/sessions/{id}/jobs
 	ListJobs(ctx context.Context, params ListJobsParams) (*JobList, error)
+	// ListKanbanBoards invokes listKanbanBoards operation.
+	//
+	// Lists boards owned by the project in stable creation order (`created` ascending, `id` ascending). By
+	// default archived boards are omitted; `includeArchived=true` includes them. Rows carry only board
+	// metadata; fetch a board's cards through `getKanbanBoard`. Errors: `400 invalid_params` (invalid
+	// cursor or limit), `404 workspace_not_found`.
+	//
+	// GET /api/v1/workspaces/{id}/kanban/boards
+	ListKanbanBoards(ctx context.Context, params ListKanbanBoardsParams) (*KanbanBoardList, error)
 	// ListMCPResources invokes listMCPResources operation.
 	//
 	// Returns the resources and resource templates a ready server exposes, capped at 200 entries. A server
@@ -1057,6 +1109,17 @@ type Invoker interface {
 	//
 	// POST /api/v1/sessions/{id}/unread
 	MarkSessionUnread(ctx context.Context, request *SessionUnreadRequest, params MarkSessionUnreadParams) (*Session, error)
+	// MoveKanbanCard invokes moveKanbanCard operation.
+	//
+	// Moves a card to `status` and inserts it immediately before `beforeCardID` within that column, or at
+	// the column end when `beforeCardID` is omitted. `beforeCardID` must name another card already in the
+	// target status of this board. Validates `baseCardsRevision` against the board's `cardsRevision` and
+	// returns the canonical fractional `position` computed in the write transaction. A no-op move does not
+	// bump revisions or emit an event. Errors: `400 invalid_body`, `404 kanban_card_not_found`,
+	// `409 kanban_order_conflict`, `409 kanban_board_archived`.
+	//
+	// POST /api/v1/workspaces/{id}/kanban/boards/{boardID}/cards/{cardID}/move
+	MoveKanbanCard(ctx context.Context, request *MoveKanbanCardRequest, params MoveKanbanCardParams) (*KanbanCardMutationResponse, error)
 	// MoveSession invokes moveSession operation.
 	//
 	// Moves a session to another working directory, either `directory` (canonicalized, must be an existing
@@ -1304,6 +1367,17 @@ type Invoker interface {
 	//
 	// POST /api/v1/maintenance/projections
 	RunProjectionMaintenance(ctx context.Context, request *ProjectionMaintenanceRequest) (*ProjectionMaintenanceReport, error)
+	// SearchKanbanCards invokes searchKanbanCards operation.
+	//
+	// Searches card titles and notes across boards of this project, scoped by the same `includeArchived`
+	// filter as the board list. Matching is substring, case-insensitive for ASCII and exact for non-ASCII
+	// bytes (including Chinese). Rank order: exact title match (ignoring case) < title prefix < title
+	// substring < notes-only match, then `updated` descending and `id` descending. Errors:
+	// `400 invalid_params` (empty `q`, `q` over 200 runes, or cursor not matching `q`/`includeArchived`),
+	// `404 workspace_not_found`.
+	//
+	// GET /api/v1/workspaces/{id}/kanban/cards/search
+	SearchKanbanCards(ctx context.Context, params SearchKanbanCardsParams) (*KanbanCardSearchResponse, error)
 	// SearchWorkspaceFiles invokes searchWorkspaceFiles operation.
 	//
 	// Fuzzy/substring search over files inside one project root (`root` query parameter, default primary
@@ -1383,6 +1457,27 @@ type Invoker interface {
 	//
 	// PATCH /api/v1/devices/{id}
 	UpdateDevice(ctx context.Context, request *UpdateDeviceRequest, params UpdateDeviceParams) (*Device, error)
+	// UpdateKanbanBoard invokes updateKanbanBoard operation.
+	//
+	// Applies a `baseRevision` compare-and-swap update. At least one of `name` or `archived` is required.
+	// Archiving sets `archivedAt`; setting `archived=false` clears it. A no-op change does not bump
+	// `revision`. An already-archived board refuses a name change unless the same request also sets
+	// `archived=false`. Errors: `400 invalid_body`, `400 invalid_params` (neither field supplied or
+	// invalid name), `404 kanban_board_not_found`, `409 kanban_board_conflict`,
+	// `409 kanban_board_archived`.
+	//
+	// PATCH /api/v1/workspaces/{id}/kanban/boards/{boardID}
+	UpdateKanbanBoard(ctx context.Context, request *UpdateKanbanBoardRequest, params UpdateKanbanBoardParams) (*KanbanBoard, error)
+	// UpdateKanbanCard invokes updateKanbanCard operation.
+	//
+	// Updates `title`, `notes`, and/or `status` atomically under `baseRevision` CAS. At least one of the
+	// three fields is required. Changing `status` moves the card to the end of the target column and
+	// increments the board's `cardsRevision`; text-only edits do not change `cardsRevision`. Errors:
+	// `400 invalid_body`, `400 invalid_params`, `404 kanban_card_not_found`, `409 kanban_card_conflict`,
+	// `409 kanban_board_archived`.
+	//
+	// PATCH /api/v1/workspaces/{id}/kanban/boards/{boardID}/cards/{cardID}
+	UpdateKanbanCard(ctx context.Context, request *UpdateKanbanCardRequest, params UpdateKanbanCardParams) (*KanbanCardMutationResponse, error)
 	// UpdateRelay invokes updateRelay operation.
 	//
 	// Writes the server's relay stanza into the global configuration and swaps the server's relay leg so
@@ -2776,6 +2871,244 @@ func (c *Client) sendCreateCommandDefinition(ctx context.Context, request *Comma
 
 	stage = "DecodeResponse"
 	result, err := decodeCreateCommandDefinitionResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// CreateKanbanBoard invokes createKanbanBoard operation.
+//
+// Creates a board with a display name. Names need not be unique: a board is identified by its `id`,
+// and `name` is a plain label (there is no version attribute). Errors: `400 invalid_body` (schema
+// failure), `400 invalid_params` (blank name after trimming or >120 runes), `404 workspace_not_found`,
+// `409 workspace_managed` (built-in loose-task workspace).
+//
+// POST /api/v1/workspaces/{id}/kanban/boards
+func (c *Client) CreateKanbanBoard(ctx context.Context, request *CreateKanbanBoardRequest, params CreateKanbanBoardParams) (*KanbanBoard, error) {
+	res, err := c.sendCreateKanbanBoard(ctx, request, params)
+	return res, err
+}
+
+func (c *Client) sendCreateKanbanBoard(ctx context.Context, request *CreateKanbanBoardRequest, params CreateKanbanBoardParams) (res *KanbanBoard, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("createKanbanBoard"),
+		semconv.HTTPRequestMethodKey.String("POST"),
+		semconv.URLTemplateKey.String("/api/v1/workspaces/{id}/kanban/boards"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, CreateKanbanBoardOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/api/v1/workspaces/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/kanban/boards"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeCreateKanbanBoardRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeCreateKanbanBoardResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// CreateKanbanCard invokes createKanbanCard operation.
+//
+// Creates a card at the top of the requested status column and increments the board's `cardsRevision`.
+// Refused while the board is archived. Errors: `400 invalid_body` (schema failure),
+// `400 invalid_params` (blank title after trimming or overlong field), `404 kanban_board_not_found`,
+// `409 kanban_board_archived`.
+//
+// POST /api/v1/workspaces/{id}/kanban/boards/{boardID}/cards
+func (c *Client) CreateKanbanCard(ctx context.Context, request *CreateKanbanCardRequest, params CreateKanbanCardParams) (*KanbanCardMutationResponse, error) {
+	res, err := c.sendCreateKanbanCard(ctx, request, params)
+	return res, err
+}
+
+func (c *Client) sendCreateKanbanCard(ctx context.Context, request *CreateKanbanCardRequest, params CreateKanbanCardParams) (res *KanbanCardMutationResponse, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("createKanbanCard"),
+		semconv.HTTPRequestMethodKey.String("POST"),
+		semconv.URLTemplateKey.String("/api/v1/workspaces/{id}/kanban/boards/{boardID}/cards"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, CreateKanbanCardOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [5]string
+	pathParts[0] = "/api/v1/workspaces/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/kanban/boards/"
+	{
+		// Encode "boardID" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "boardID",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.BoardID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[3] = encoded
+	}
+	pathParts[4] = "/cards"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeCreateKanbanCardRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeCreateKanbanCardResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}
@@ -4442,6 +4775,296 @@ func (c *Client) sendDeleteCredential(ctx context.Context, params DeleteCredenti
 
 	stage = "DecodeResponse"
 	result, err := decodeDeleteCredentialResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// DeleteKanbanBoard invokes deleteKanbanBoard operation.
+//
+// Hard-deletes a board (active or archived) and all of its cards in one transaction. Unrecoverable.
+// Errors: `404 kanban_board_not_found`.
+//
+// DELETE /api/v1/workspaces/{id}/kanban/boards/{boardID}
+func (c *Client) DeleteKanbanBoard(ctx context.Context, params DeleteKanbanBoardParams) error {
+	_, err := c.sendDeleteKanbanBoard(ctx, params)
+	return err
+}
+
+func (c *Client) sendDeleteKanbanBoard(ctx context.Context, params DeleteKanbanBoardParams) (res *DeleteKanbanBoardNoContent, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("deleteKanbanBoard"),
+		semconv.HTTPRequestMethodKey.String("DELETE"),
+		semconv.URLTemplateKey.String("/api/v1/workspaces/{id}/kanban/boards/{boardID}"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, DeleteKanbanBoardOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [4]string
+	pathParts[0] = "/api/v1/workspaces/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/kanban/boards/"
+	{
+		// Encode "boardID" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "boardID",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.BoardID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[3] = encoded
+	}
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "DELETE", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeDeleteKanbanBoardResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// DeleteKanbanCard invokes deleteKanbanCard operation.
+//
+// Deletes a card after checking `baseRevision` CAS (passed as a query parameter so DELETE needs no
+// JSON body) and increments `cardsRevision`. Deleting an already-deleted card answers `404` (clients
+// treat as idempotently gone). Errors: `400 invalid_params`, `404 kanban_card_not_found`,
+// `409 kanban_card_conflict`, `409 kanban_board_archived`.
+//
+// DELETE /api/v1/workspaces/{id}/kanban/boards/{boardID}/cards/{cardID}
+func (c *Client) DeleteKanbanCard(ctx context.Context, params DeleteKanbanCardParams) error {
+	_, err := c.sendDeleteKanbanCard(ctx, params)
+	return err
+}
+
+func (c *Client) sendDeleteKanbanCard(ctx context.Context, params DeleteKanbanCardParams) (res *DeleteKanbanCardNoContent, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("deleteKanbanCard"),
+		semconv.HTTPRequestMethodKey.String("DELETE"),
+		semconv.URLTemplateKey.String("/api/v1/workspaces/{id}/kanban/boards/{boardID}/cards/{cardID}"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, DeleteKanbanCardOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [6]string
+	pathParts[0] = "/api/v1/workspaces/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/kanban/boards/"
+	{
+		// Encode "boardID" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "boardID",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.BoardID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[3] = encoded
+	}
+	pathParts[4] = "/cards/"
+	{
+		// Encode "cardID" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "cardID",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.CardID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[5] = encoded
+	}
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeQueryParams"
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "baseRevision" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "baseRevision",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			return e.EncodeValue(conv.Int64ToString(params.BaseRevision))
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "DELETE", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeDeleteKanbanCardResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}
@@ -6816,6 +7439,132 @@ func (c *Client) sendGetJob(ctx context.Context, params GetJobParams) (res *JobD
 	return result, nil
 }
 
+// GetKanbanBoard invokes getKanbanBoard operation.
+//
+// Returns one board and all its cards. `cards` is ordered by column (`todo`, `doing`, `done`) and then
+// `position` ascending (`id` tie-break). Archived boards can be read directly by ID even when omitted
+// from the default list. Errors: `404 workspace_not_found`, `404 kanban_board_not_found` (missing or
+// owned by another project).
+//
+// GET /api/v1/workspaces/{id}/kanban/boards/{boardID}
+func (c *Client) GetKanbanBoard(ctx context.Context, params GetKanbanBoardParams) (*KanbanBoardDetail, error) {
+	res, err := c.sendGetKanbanBoard(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendGetKanbanBoard(ctx context.Context, params GetKanbanBoardParams) (res *KanbanBoardDetail, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("getKanbanBoard"),
+		semconv.HTTPRequestMethodKey.String("GET"),
+		semconv.URLTemplateKey.String("/api/v1/workspaces/{id}/kanban/boards/{boardID}"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, GetKanbanBoardOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [4]string
+	pathParts[0] = "/api/v1/workspaces/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/kanban/boards/"
+	{
+		// Encode "boardID" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "boardID",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.BoardID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[3] = encoded
+	}
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeGetKanbanBoardResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
 // GetMeta invokes getMeta operation.
 //
 // Unauthenticated. Clients read this before any authenticated call to check the protocol major and the
@@ -9083,6 +9832,166 @@ func (c *Client) sendListJobs(ctx context.Context, params ListJobsParams) (res *
 
 	stage = "DecodeResponse"
 	result, err := decodeListJobsResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// ListKanbanBoards invokes listKanbanBoards operation.
+//
+// Lists boards owned by the project in stable creation order (`created` ascending, `id` ascending). By
+// default archived boards are omitted; `includeArchived=true` includes them. Rows carry only board
+// metadata; fetch a board's cards through `getKanbanBoard`. Errors: `400 invalid_params` (invalid
+// cursor or limit), `404 workspace_not_found`.
+//
+// GET /api/v1/workspaces/{id}/kanban/boards
+func (c *Client) ListKanbanBoards(ctx context.Context, params ListKanbanBoardsParams) (*KanbanBoardList, error) {
+	res, err := c.sendListKanbanBoards(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendListKanbanBoards(ctx context.Context, params ListKanbanBoardsParams) (res *KanbanBoardList, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("listKanbanBoards"),
+		semconv.HTTPRequestMethodKey.String("GET"),
+		semconv.URLTemplateKey.String("/api/v1/workspaces/{id}/kanban/boards"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, ListKanbanBoardsOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/api/v1/workspaces/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/kanban/boards"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeQueryParams"
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "includeArchived" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "includeArchived",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.IncludeArchived.Get(); ok {
+				return e.EncodeValue(conv.BoolToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "cursor" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "cursor",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Cursor.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "limit" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "limit",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Limit.Get(); ok {
+				return e.EncodeValue(conv.IntToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeListKanbanBoardsResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}
@@ -11918,6 +12827,160 @@ func (c *Client) sendMarkSessionUnread(ctx context.Context, request *SessionUnre
 
 	stage = "DecodeResponse"
 	result, err := decodeMarkSessionUnreadResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// MoveKanbanCard invokes moveKanbanCard operation.
+//
+// Moves a card to `status` and inserts it immediately before `beforeCardID` within that column, or at
+// the column end when `beforeCardID` is omitted. `beforeCardID` must name another card already in the
+// target status of this board. Validates `baseCardsRevision` against the board's `cardsRevision` and
+// returns the canonical fractional `position` computed in the write transaction. A no-op move does not
+// bump revisions or emit an event. Errors: `400 invalid_body`, `404 kanban_card_not_found`,
+// `409 kanban_order_conflict`, `409 kanban_board_archived`.
+//
+// POST /api/v1/workspaces/{id}/kanban/boards/{boardID}/cards/{cardID}/move
+func (c *Client) MoveKanbanCard(ctx context.Context, request *MoveKanbanCardRequest, params MoveKanbanCardParams) (*KanbanCardMutationResponse, error) {
+	res, err := c.sendMoveKanbanCard(ctx, request, params)
+	return res, err
+}
+
+func (c *Client) sendMoveKanbanCard(ctx context.Context, request *MoveKanbanCardRequest, params MoveKanbanCardParams) (res *KanbanCardMutationResponse, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("moveKanbanCard"),
+		semconv.HTTPRequestMethodKey.String("POST"),
+		semconv.URLTemplateKey.String("/api/v1/workspaces/{id}/kanban/boards/{boardID}/cards/{cardID}/move"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, MoveKanbanCardOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [7]string
+	pathParts[0] = "/api/v1/workspaces/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/kanban/boards/"
+	{
+		// Encode "boardID" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "boardID",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.BoardID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[3] = encoded
+	}
+	pathParts[4] = "/cards/"
+	{
+		// Encode "cardID" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "cardID",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.CardID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[5] = encoded
+	}
+	pathParts[6] = "/move"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeMoveKanbanCardRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeMoveKanbanCardResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}
@@ -14780,6 +15843,182 @@ func (c *Client) sendRunProjectionMaintenance(ctx context.Context, request *Proj
 	return result, nil
 }
 
+// SearchKanbanCards invokes searchKanbanCards operation.
+//
+// Searches card titles and notes across boards of this project, scoped by the same `includeArchived`
+// filter as the board list. Matching is substring, case-insensitive for ASCII and exact for non-ASCII
+// bytes (including Chinese). Rank order: exact title match (ignoring case) < title prefix < title
+// substring < notes-only match, then `updated` descending and `id` descending. Errors:
+// `400 invalid_params` (empty `q`, `q` over 200 runes, or cursor not matching `q`/`includeArchived`),
+// `404 workspace_not_found`.
+//
+// GET /api/v1/workspaces/{id}/kanban/cards/search
+func (c *Client) SearchKanbanCards(ctx context.Context, params SearchKanbanCardsParams) (*KanbanCardSearchResponse, error) {
+	res, err := c.sendSearchKanbanCards(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendSearchKanbanCards(ctx context.Context, params SearchKanbanCardsParams) (res *KanbanCardSearchResponse, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("searchKanbanCards"),
+		semconv.HTTPRequestMethodKey.String("GET"),
+		semconv.URLTemplateKey.String("/api/v1/workspaces/{id}/kanban/cards/search"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, SearchKanbanCardsOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/api/v1/workspaces/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/kanban/cards/search"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeQueryParams"
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "q" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "q",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			return e.EncodeValue(conv.StringToString(params.Q))
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "includeArchived" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "includeArchived",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.IncludeArchived.Get(); ok {
+				return e.EncodeValue(conv.BoolToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "cursor" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "cursor",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Cursor.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "limit" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "limit",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Limit.Get(); ok {
+				return e.EncodeValue(conv.IntToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeSearchKanbanCardsResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
 // SearchWorkspaceFiles invokes searchWorkspaceFiles operation.
 //
 // Fuzzy/substring search over files inside one project root (`root` query parameter, default primary
@@ -15770,6 +17009,289 @@ func (c *Client) sendUpdateDevice(ctx context.Context, request *UpdateDeviceRequ
 
 	stage = "DecodeResponse"
 	result, err := decodeUpdateDeviceResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// UpdateKanbanBoard invokes updateKanbanBoard operation.
+//
+// Applies a `baseRevision` compare-and-swap update. At least one of `name` or `archived` is required.
+// Archiving sets `archivedAt`; setting `archived=false` clears it. A no-op change does not bump
+// `revision`. An already-archived board refuses a name change unless the same request also sets
+// `archived=false`. Errors: `400 invalid_body`, `400 invalid_params` (neither field supplied or
+// invalid name), `404 kanban_board_not_found`, `409 kanban_board_conflict`,
+// `409 kanban_board_archived`.
+//
+// PATCH /api/v1/workspaces/{id}/kanban/boards/{boardID}
+func (c *Client) UpdateKanbanBoard(ctx context.Context, request *UpdateKanbanBoardRequest, params UpdateKanbanBoardParams) (*KanbanBoard, error) {
+	res, err := c.sendUpdateKanbanBoard(ctx, request, params)
+	return res, err
+}
+
+func (c *Client) sendUpdateKanbanBoard(ctx context.Context, request *UpdateKanbanBoardRequest, params UpdateKanbanBoardParams) (res *KanbanBoard, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("updateKanbanBoard"),
+		semconv.HTTPRequestMethodKey.String("PATCH"),
+		semconv.URLTemplateKey.String("/api/v1/workspaces/{id}/kanban/boards/{boardID}"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, UpdateKanbanBoardOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [4]string
+	pathParts[0] = "/api/v1/workspaces/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/kanban/boards/"
+	{
+		// Encode "boardID" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "boardID",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.BoardID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[3] = encoded
+	}
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "PATCH", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeUpdateKanbanBoardRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeUpdateKanbanBoardResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// UpdateKanbanCard invokes updateKanbanCard operation.
+//
+// Updates `title`, `notes`, and/or `status` atomically under `baseRevision` CAS. At least one of the
+// three fields is required. Changing `status` moves the card to the end of the target column and
+// increments the board's `cardsRevision`; text-only edits do not change `cardsRevision`. Errors:
+// `400 invalid_body`, `400 invalid_params`, `404 kanban_card_not_found`, `409 kanban_card_conflict`,
+// `409 kanban_board_archived`.
+//
+// PATCH /api/v1/workspaces/{id}/kanban/boards/{boardID}/cards/{cardID}
+func (c *Client) UpdateKanbanCard(ctx context.Context, request *UpdateKanbanCardRequest, params UpdateKanbanCardParams) (*KanbanCardMutationResponse, error) {
+	res, err := c.sendUpdateKanbanCard(ctx, request, params)
+	return res, err
+}
+
+func (c *Client) sendUpdateKanbanCard(ctx context.Context, request *UpdateKanbanCardRequest, params UpdateKanbanCardParams) (res *KanbanCardMutationResponse, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("updateKanbanCard"),
+		semconv.HTTPRequestMethodKey.String("PATCH"),
+		semconv.URLTemplateKey.String("/api/v1/workspaces/{id}/kanban/boards/{boardID}/cards/{cardID}"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, UpdateKanbanCardOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [6]string
+	pathParts[0] = "/api/v1/workspaces/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/kanban/boards/"
+	{
+		// Encode "boardID" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "boardID",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.BoardID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[3] = encoded
+	}
+	pathParts[4] = "/cards/"
+	{
+		// Encode "cardID" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "cardID",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.CardID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[5] = encoded
+	}
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "PATCH", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeUpdateKanbanCardRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeUpdateKanbanCardResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}

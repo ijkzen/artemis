@@ -3824,6 +3824,102 @@ func (s *CreateAutomationRequestAdditional) init() CreateAutomationRequestAdditi
 	return m
 }
 
+// Ref: #/components/schemas/CreateKanbanBoardRequest
+type CreateKanbanBoardRequest struct {
+	Name            string `json:"name"`
+	AdditionalProps CreateKanbanBoardRequestAdditional
+}
+
+// GetName returns the value of Name.
+func (s *CreateKanbanBoardRequest) GetName() string {
+	return s.Name
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *CreateKanbanBoardRequest) GetAdditionalProps() CreateKanbanBoardRequestAdditional {
+	return s.AdditionalProps
+}
+
+// SetName sets the value of Name.
+func (s *CreateKanbanBoardRequest) SetName(val string) {
+	s.Name = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *CreateKanbanBoardRequest) SetAdditionalProps(val CreateKanbanBoardRequestAdditional) {
+	s.AdditionalProps = val
+}
+
+type CreateKanbanBoardRequestAdditional map[string]jx.Raw
+
+func (s *CreateKanbanBoardRequestAdditional) init() CreateKanbanBoardRequestAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/CreateKanbanCardRequest
+type CreateKanbanCardRequest struct {
+	Status          KanbanCardStatus `json:"status"`
+	Title           string           `json:"title"`
+	Notes           OptString        `json:"notes"`
+	AdditionalProps CreateKanbanCardRequestAdditional
+}
+
+// GetStatus returns the value of Status.
+func (s *CreateKanbanCardRequest) GetStatus() KanbanCardStatus {
+	return s.Status
+}
+
+// GetTitle returns the value of Title.
+func (s *CreateKanbanCardRequest) GetTitle() string {
+	return s.Title
+}
+
+// GetNotes returns the value of Notes.
+func (s *CreateKanbanCardRequest) GetNotes() OptString {
+	return s.Notes
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *CreateKanbanCardRequest) GetAdditionalProps() CreateKanbanCardRequestAdditional {
+	return s.AdditionalProps
+}
+
+// SetStatus sets the value of Status.
+func (s *CreateKanbanCardRequest) SetStatus(val KanbanCardStatus) {
+	s.Status = val
+}
+
+// SetTitle sets the value of Title.
+func (s *CreateKanbanCardRequest) SetTitle(val string) {
+	s.Title = val
+}
+
+// SetNotes sets the value of Notes.
+func (s *CreateKanbanCardRequest) SetNotes(val OptString) {
+	s.Notes = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *CreateKanbanCardRequest) SetAdditionalProps(val CreateKanbanCardRequestAdditional) {
+	s.AdditionalProps = val
+}
+
+type CreateKanbanCardRequestAdditional map[string]jx.Raw
+
+func (s *CreateKanbanCardRequestAdditional) init() CreateKanbanCardRequestAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
 // Ref: #/components/schemas/CreatePTYRequest
 type CreatePTYRequest struct {
 	SessionID OptID     `json:"sessionID"`
@@ -4266,6 +4362,12 @@ type DeleteCommandDefinitionNoContent struct{}
 
 // DeleteCredentialNoContent is response for DeleteCredential operation.
 type DeleteCredentialNoContent struct{}
+
+// DeleteKanbanBoardNoContent is response for DeleteKanbanBoard operation.
+type DeleteKanbanBoardNoContent struct{}
+
+// DeleteKanbanCardNoContent is response for DeleteKanbanCard operation.
+type DeleteKanbanCardNoContent struct{}
 
 // DeleteMCPServerNoContent is response for DeleteMCPServer operation.
 type DeleteMCPServerNoContent struct{}
@@ -7452,6 +7554,559 @@ func (s *JobSummaryAdditional) init() JobSummaryAdditional {
 	return m
 }
 
+// Ref: #/components/schemas/KanbanBoard
+type KanbanBoard struct {
+	ID          ID `json:"id"`
+	WorkspaceID ID `json:"workspaceID"`
+	// Display name only (no version semantics; names are not unique).
+	Name string `json:"name"`
+	// Unix milliseconds when archived; absent when active.
+	ArchivedAt OptInt64 `json:"archivedAt"`
+	// CAS token for name/archival updates only.
+	Revision int64 `json:"revision"`
+	// CAS token for the card set, order, and status collection.
+	CardsRevision int64 `json:"cardsRevision"`
+	// Unix milliseconds.
+	Created int64 `json:"created"`
+	// Unix milliseconds of the latest board or card write on this board.
+	Updated         int64 `json:"updated"`
+	AdditionalProps KanbanBoardAdditional
+}
+
+// GetID returns the value of ID.
+func (s *KanbanBoard) GetID() ID {
+	return s.ID
+}
+
+// GetWorkspaceID returns the value of WorkspaceID.
+func (s *KanbanBoard) GetWorkspaceID() ID {
+	return s.WorkspaceID
+}
+
+// GetName returns the value of Name.
+func (s *KanbanBoard) GetName() string {
+	return s.Name
+}
+
+// GetArchivedAt returns the value of ArchivedAt.
+func (s *KanbanBoard) GetArchivedAt() OptInt64 {
+	return s.ArchivedAt
+}
+
+// GetRevision returns the value of Revision.
+func (s *KanbanBoard) GetRevision() int64 {
+	return s.Revision
+}
+
+// GetCardsRevision returns the value of CardsRevision.
+func (s *KanbanBoard) GetCardsRevision() int64 {
+	return s.CardsRevision
+}
+
+// GetCreated returns the value of Created.
+func (s *KanbanBoard) GetCreated() int64 {
+	return s.Created
+}
+
+// GetUpdated returns the value of Updated.
+func (s *KanbanBoard) GetUpdated() int64 {
+	return s.Updated
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *KanbanBoard) GetAdditionalProps() KanbanBoardAdditional {
+	return s.AdditionalProps
+}
+
+// SetID sets the value of ID.
+func (s *KanbanBoard) SetID(val ID) {
+	s.ID = val
+}
+
+// SetWorkspaceID sets the value of WorkspaceID.
+func (s *KanbanBoard) SetWorkspaceID(val ID) {
+	s.WorkspaceID = val
+}
+
+// SetName sets the value of Name.
+func (s *KanbanBoard) SetName(val string) {
+	s.Name = val
+}
+
+// SetArchivedAt sets the value of ArchivedAt.
+func (s *KanbanBoard) SetArchivedAt(val OptInt64) {
+	s.ArchivedAt = val
+}
+
+// SetRevision sets the value of Revision.
+func (s *KanbanBoard) SetRevision(val int64) {
+	s.Revision = val
+}
+
+// SetCardsRevision sets the value of CardsRevision.
+func (s *KanbanBoard) SetCardsRevision(val int64) {
+	s.CardsRevision = val
+}
+
+// SetCreated sets the value of Created.
+func (s *KanbanBoard) SetCreated(val int64) {
+	s.Created = val
+}
+
+// SetUpdated sets the value of Updated.
+func (s *KanbanBoard) SetUpdated(val int64) {
+	s.Updated = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *KanbanBoard) SetAdditionalProps(val KanbanBoardAdditional) {
+	s.AdditionalProps = val
+}
+
+type KanbanBoardAdditional map[string]jx.Raw
+
+func (s *KanbanBoardAdditional) init() KanbanBoardAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/KanbanBoardDetail
+type KanbanBoardDetail struct {
+	Board           KanbanBoard  `json:"board"`
+	Cards           []KanbanCard `json:"cards"`
+	AdditionalProps KanbanBoardDetailAdditional
+}
+
+// GetBoard returns the value of Board.
+func (s *KanbanBoardDetail) GetBoard() KanbanBoard {
+	return s.Board
+}
+
+// GetCards returns the value of Cards.
+func (s *KanbanBoardDetail) GetCards() []KanbanCard {
+	return s.Cards
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *KanbanBoardDetail) GetAdditionalProps() KanbanBoardDetailAdditional {
+	return s.AdditionalProps
+}
+
+// SetBoard sets the value of Board.
+func (s *KanbanBoardDetail) SetBoard(val KanbanBoard) {
+	s.Board = val
+}
+
+// SetCards sets the value of Cards.
+func (s *KanbanBoardDetail) SetCards(val []KanbanCard) {
+	s.Cards = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *KanbanBoardDetail) SetAdditionalProps(val KanbanBoardDetailAdditional) {
+	s.AdditionalProps = val
+}
+
+type KanbanBoardDetailAdditional map[string]jx.Raw
+
+func (s *KanbanBoardDetailAdditional) init() KanbanBoardDetailAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/KanbanBoardList
+type KanbanBoardList struct {
+	Items []KanbanBoard `json:"items"`
+	// Opaque cursor for the next page; absent when this is the last page.
+	NextCursor      OptString `json:"nextCursor"`
+	AdditionalProps KanbanBoardListAdditional
+}
+
+// GetItems returns the value of Items.
+func (s *KanbanBoardList) GetItems() []KanbanBoard {
+	return s.Items
+}
+
+// GetNextCursor returns the value of NextCursor.
+func (s *KanbanBoardList) GetNextCursor() OptString {
+	return s.NextCursor
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *KanbanBoardList) GetAdditionalProps() KanbanBoardListAdditional {
+	return s.AdditionalProps
+}
+
+// SetItems sets the value of Items.
+func (s *KanbanBoardList) SetItems(val []KanbanBoard) {
+	s.Items = val
+}
+
+// SetNextCursor sets the value of NextCursor.
+func (s *KanbanBoardList) SetNextCursor(val OptString) {
+	s.NextCursor = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *KanbanBoardList) SetAdditionalProps(val KanbanBoardListAdditional) {
+	s.AdditionalProps = val
+}
+
+type KanbanBoardListAdditional map[string]jx.Raw
+
+func (s *KanbanBoardListAdditional) init() KanbanBoardListAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/KanbanCard
+type KanbanCard struct {
+	ID      ID               `json:"id"`
+	BoardID ID               `json:"boardID"`
+	Status  KanbanCardStatus `json:"status"`
+	Title   string           `json:"title"`
+	// Optional free-text note; always serialized (empty string when unset).
+	Notes string `json:"notes"`
+	// Server-owned fractional order key within the status column.
+	Position        string `json:"position"`
+	Revision        int64  `json:"revision"`
+	Created         int64  `json:"created"`
+	Updated         int64  `json:"updated"`
+	AdditionalProps KanbanCardAdditional
+}
+
+// GetID returns the value of ID.
+func (s *KanbanCard) GetID() ID {
+	return s.ID
+}
+
+// GetBoardID returns the value of BoardID.
+func (s *KanbanCard) GetBoardID() ID {
+	return s.BoardID
+}
+
+// GetStatus returns the value of Status.
+func (s *KanbanCard) GetStatus() KanbanCardStatus {
+	return s.Status
+}
+
+// GetTitle returns the value of Title.
+func (s *KanbanCard) GetTitle() string {
+	return s.Title
+}
+
+// GetNotes returns the value of Notes.
+func (s *KanbanCard) GetNotes() string {
+	return s.Notes
+}
+
+// GetPosition returns the value of Position.
+func (s *KanbanCard) GetPosition() string {
+	return s.Position
+}
+
+// GetRevision returns the value of Revision.
+func (s *KanbanCard) GetRevision() int64 {
+	return s.Revision
+}
+
+// GetCreated returns the value of Created.
+func (s *KanbanCard) GetCreated() int64 {
+	return s.Created
+}
+
+// GetUpdated returns the value of Updated.
+func (s *KanbanCard) GetUpdated() int64 {
+	return s.Updated
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *KanbanCard) GetAdditionalProps() KanbanCardAdditional {
+	return s.AdditionalProps
+}
+
+// SetID sets the value of ID.
+func (s *KanbanCard) SetID(val ID) {
+	s.ID = val
+}
+
+// SetBoardID sets the value of BoardID.
+func (s *KanbanCard) SetBoardID(val ID) {
+	s.BoardID = val
+}
+
+// SetStatus sets the value of Status.
+func (s *KanbanCard) SetStatus(val KanbanCardStatus) {
+	s.Status = val
+}
+
+// SetTitle sets the value of Title.
+func (s *KanbanCard) SetTitle(val string) {
+	s.Title = val
+}
+
+// SetNotes sets the value of Notes.
+func (s *KanbanCard) SetNotes(val string) {
+	s.Notes = val
+}
+
+// SetPosition sets the value of Position.
+func (s *KanbanCard) SetPosition(val string) {
+	s.Position = val
+}
+
+// SetRevision sets the value of Revision.
+func (s *KanbanCard) SetRevision(val int64) {
+	s.Revision = val
+}
+
+// SetCreated sets the value of Created.
+func (s *KanbanCard) SetCreated(val int64) {
+	s.Created = val
+}
+
+// SetUpdated sets the value of Updated.
+func (s *KanbanCard) SetUpdated(val int64) {
+	s.Updated = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *KanbanCard) SetAdditionalProps(val KanbanCardAdditional) {
+	s.AdditionalProps = val
+}
+
+type KanbanCardAdditional map[string]jx.Raw
+
+func (s *KanbanCardAdditional) init() KanbanCardAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/KanbanCardMutationResponse
+type KanbanCardMutationResponse struct {
+	Card KanbanCard `json:"card"`
+	// Current board cardsRevision after this mutation.
+	CardsRevision   int64 `json:"cardsRevision"`
+	AdditionalProps KanbanCardMutationResponseAdditional
+}
+
+// GetCard returns the value of Card.
+func (s *KanbanCardMutationResponse) GetCard() KanbanCard {
+	return s.Card
+}
+
+// GetCardsRevision returns the value of CardsRevision.
+func (s *KanbanCardMutationResponse) GetCardsRevision() int64 {
+	return s.CardsRevision
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *KanbanCardMutationResponse) GetAdditionalProps() KanbanCardMutationResponseAdditional {
+	return s.AdditionalProps
+}
+
+// SetCard sets the value of Card.
+func (s *KanbanCardMutationResponse) SetCard(val KanbanCard) {
+	s.Card = val
+}
+
+// SetCardsRevision sets the value of CardsRevision.
+func (s *KanbanCardMutationResponse) SetCardsRevision(val int64) {
+	s.CardsRevision = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *KanbanCardMutationResponse) SetAdditionalProps(val KanbanCardMutationResponseAdditional) {
+	s.AdditionalProps = val
+}
+
+type KanbanCardMutationResponseAdditional map[string]jx.Raw
+
+func (s *KanbanCardMutationResponseAdditional) init() KanbanCardMutationResponseAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/KanbanCardSearchHit
+type KanbanCardSearchHit struct {
+	Card KanbanCard `json:"card"`
+	// Display name of the board that owns this card.
+	BoardName string `json:"boardName"`
+	// Unix milliseconds when the owning board was archived; absent when active.
+	BoardArchivedAt OptInt64 `json:"boardArchivedAt"`
+	AdditionalProps KanbanCardSearchHitAdditional
+}
+
+// GetCard returns the value of Card.
+func (s *KanbanCardSearchHit) GetCard() KanbanCard {
+	return s.Card
+}
+
+// GetBoardName returns the value of BoardName.
+func (s *KanbanCardSearchHit) GetBoardName() string {
+	return s.BoardName
+}
+
+// GetBoardArchivedAt returns the value of BoardArchivedAt.
+func (s *KanbanCardSearchHit) GetBoardArchivedAt() OptInt64 {
+	return s.BoardArchivedAt
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *KanbanCardSearchHit) GetAdditionalProps() KanbanCardSearchHitAdditional {
+	return s.AdditionalProps
+}
+
+// SetCard sets the value of Card.
+func (s *KanbanCardSearchHit) SetCard(val KanbanCard) {
+	s.Card = val
+}
+
+// SetBoardName sets the value of BoardName.
+func (s *KanbanCardSearchHit) SetBoardName(val string) {
+	s.BoardName = val
+}
+
+// SetBoardArchivedAt sets the value of BoardArchivedAt.
+func (s *KanbanCardSearchHit) SetBoardArchivedAt(val OptInt64) {
+	s.BoardArchivedAt = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *KanbanCardSearchHit) SetAdditionalProps(val KanbanCardSearchHitAdditional) {
+	s.AdditionalProps = val
+}
+
+type KanbanCardSearchHitAdditional map[string]jx.Raw
+
+func (s *KanbanCardSearchHitAdditional) init() KanbanCardSearchHitAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/KanbanCardSearchResponse
+type KanbanCardSearchResponse struct {
+	Items []KanbanCardSearchHit `json:"items"`
+	// Opaque cursor bound to the same q and includeArchived values.
+	NextCursor      OptString `json:"nextCursor"`
+	AdditionalProps KanbanCardSearchResponseAdditional
+}
+
+// GetItems returns the value of Items.
+func (s *KanbanCardSearchResponse) GetItems() []KanbanCardSearchHit {
+	return s.Items
+}
+
+// GetNextCursor returns the value of NextCursor.
+func (s *KanbanCardSearchResponse) GetNextCursor() OptString {
+	return s.NextCursor
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *KanbanCardSearchResponse) GetAdditionalProps() KanbanCardSearchResponseAdditional {
+	return s.AdditionalProps
+}
+
+// SetItems sets the value of Items.
+func (s *KanbanCardSearchResponse) SetItems(val []KanbanCardSearchHit) {
+	s.Items = val
+}
+
+// SetNextCursor sets the value of NextCursor.
+func (s *KanbanCardSearchResponse) SetNextCursor(val OptString) {
+	s.NextCursor = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *KanbanCardSearchResponse) SetAdditionalProps(val KanbanCardSearchResponseAdditional) {
+	s.AdditionalProps = val
+}
+
+type KanbanCardSearchResponseAdditional map[string]jx.Raw
+
+func (s *KanbanCardSearchResponseAdditional) init() KanbanCardSearchResponseAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Fixed status column of a card on its board.
+// Ref: #/components/schemas/KanbanCardStatus
+type KanbanCardStatus string
+
+const (
+	KanbanCardStatusTodo  KanbanCardStatus = "todo"
+	KanbanCardStatusDoing KanbanCardStatus = "doing"
+	KanbanCardStatusDone  KanbanCardStatus = "done"
+)
+
+// AllValues returns all KanbanCardStatus values.
+func (KanbanCardStatus) AllValues() []KanbanCardStatus {
+	return []KanbanCardStatus{
+		KanbanCardStatusTodo,
+		KanbanCardStatusDoing,
+		KanbanCardStatusDone,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s KanbanCardStatus) MarshalText() ([]byte, error) {
+	switch s {
+	case KanbanCardStatusTodo:
+		return []byte(s), nil
+	case KanbanCardStatusDoing:
+		return []byte(s), nil
+	case KanbanCardStatusDone:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *KanbanCardStatus) UnmarshalText(data []byte) error {
+	switch KanbanCardStatus(data) {
+	case KanbanCardStatusTodo:
+		*s = KanbanCardStatusTodo
+		return nil
+	case KanbanCardStatusDoing:
+		*s = KanbanCardStatusDoing
+		return nil
+	case KanbanCardStatusDone:
+		*s = KanbanCardStatusDone
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
 type ListSessionChangesScope string
 
 const (
@@ -9730,6 +10385,65 @@ func (s *ModelVariantSettingsThinking) UnmarshalText(data []byte) error {
 	}
 }
 
+// Ref: #/components/schemas/MoveKanbanCardRequest
+type MoveKanbanCardRequest struct {
+	BaseCardsRevision int64            `json:"baseCardsRevision"`
+	Status            KanbanCardStatus `json:"status"`
+	BeforeCardID      OptID            `json:"beforeCardID"`
+	AdditionalProps   MoveKanbanCardRequestAdditional
+}
+
+// GetBaseCardsRevision returns the value of BaseCardsRevision.
+func (s *MoveKanbanCardRequest) GetBaseCardsRevision() int64 {
+	return s.BaseCardsRevision
+}
+
+// GetStatus returns the value of Status.
+func (s *MoveKanbanCardRequest) GetStatus() KanbanCardStatus {
+	return s.Status
+}
+
+// GetBeforeCardID returns the value of BeforeCardID.
+func (s *MoveKanbanCardRequest) GetBeforeCardID() OptID {
+	return s.BeforeCardID
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *MoveKanbanCardRequest) GetAdditionalProps() MoveKanbanCardRequestAdditional {
+	return s.AdditionalProps
+}
+
+// SetBaseCardsRevision sets the value of BaseCardsRevision.
+func (s *MoveKanbanCardRequest) SetBaseCardsRevision(val int64) {
+	s.BaseCardsRevision = val
+}
+
+// SetStatus sets the value of Status.
+func (s *MoveKanbanCardRequest) SetStatus(val KanbanCardStatus) {
+	s.Status = val
+}
+
+// SetBeforeCardID sets the value of BeforeCardID.
+func (s *MoveKanbanCardRequest) SetBeforeCardID(val OptID) {
+	s.BeforeCardID = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *MoveKanbanCardRequest) SetAdditionalProps(val MoveKanbanCardRequestAdditional) {
+	s.AdditionalProps = val
+}
+
+type MoveKanbanCardRequestAdditional map[string]jx.Raw
+
+func (s *MoveKanbanCardRequestAdditional) init() MoveKanbanCardRequestAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
 // Ref: #/components/schemas/MoveSessionRequest
 type MoveSessionRequest struct {
 	// The worktree to move into. Absent or empty (with no `directory`) moves the session back to its
@@ -11157,6 +11871,52 @@ func (o OptInterruptRequest) Get() (v InterruptRequest, ok bool) {
 
 // Or returns value if set, or given parameter if does not.
 func (o OptInterruptRequest) Or(d InterruptRequest) InterruptRequest {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptKanbanCardStatus returns new OptKanbanCardStatus with value set to v.
+func NewOptKanbanCardStatus(v KanbanCardStatus) OptKanbanCardStatus {
+	return OptKanbanCardStatus{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptKanbanCardStatus is optional KanbanCardStatus.
+type OptKanbanCardStatus struct {
+	Value KanbanCardStatus
+	Set   bool
+}
+
+// IsSet returns true if OptKanbanCardStatus was set.
+func (o OptKanbanCardStatus) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptKanbanCardStatus) Reset() {
+	var v KanbanCardStatus
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptKanbanCardStatus) SetTo(v KanbanCardStatus) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptKanbanCardStatus) Get() (v KanbanCardStatus, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptKanbanCardStatus) Or(d KanbanCardStatus) KanbanCardStatus {
 	if v, ok := o.Get(); ok {
 		return v
 	}
@@ -18511,6 +19271,135 @@ func (s *UpdateDeviceRequest) SetAdditionalProps(val UpdateDeviceRequestAddition
 type UpdateDeviceRequestAdditional map[string]jx.Raw
 
 func (s *UpdateDeviceRequestAdditional) init() UpdateDeviceRequestAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/UpdateKanbanBoardRequest
+type UpdateKanbanBoardRequest struct {
+	BaseRevision    int64     `json:"baseRevision"`
+	Name            OptString `json:"name"`
+	Archived        OptBool   `json:"archived"`
+	AdditionalProps UpdateKanbanBoardRequestAdditional
+}
+
+// GetBaseRevision returns the value of BaseRevision.
+func (s *UpdateKanbanBoardRequest) GetBaseRevision() int64 {
+	return s.BaseRevision
+}
+
+// GetName returns the value of Name.
+func (s *UpdateKanbanBoardRequest) GetName() OptString {
+	return s.Name
+}
+
+// GetArchived returns the value of Archived.
+func (s *UpdateKanbanBoardRequest) GetArchived() OptBool {
+	return s.Archived
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *UpdateKanbanBoardRequest) GetAdditionalProps() UpdateKanbanBoardRequestAdditional {
+	return s.AdditionalProps
+}
+
+// SetBaseRevision sets the value of BaseRevision.
+func (s *UpdateKanbanBoardRequest) SetBaseRevision(val int64) {
+	s.BaseRevision = val
+}
+
+// SetName sets the value of Name.
+func (s *UpdateKanbanBoardRequest) SetName(val OptString) {
+	s.Name = val
+}
+
+// SetArchived sets the value of Archived.
+func (s *UpdateKanbanBoardRequest) SetArchived(val OptBool) {
+	s.Archived = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *UpdateKanbanBoardRequest) SetAdditionalProps(val UpdateKanbanBoardRequestAdditional) {
+	s.AdditionalProps = val
+}
+
+type UpdateKanbanBoardRequestAdditional map[string]jx.Raw
+
+func (s *UpdateKanbanBoardRequestAdditional) init() UpdateKanbanBoardRequestAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/UpdateKanbanCardRequest
+type UpdateKanbanCardRequest struct {
+	BaseRevision    int64               `json:"baseRevision"`
+	Title           OptString           `json:"title"`
+	Notes           OptString           `json:"notes"`
+	Status          OptKanbanCardStatus `json:"status"`
+	AdditionalProps UpdateKanbanCardRequestAdditional
+}
+
+// GetBaseRevision returns the value of BaseRevision.
+func (s *UpdateKanbanCardRequest) GetBaseRevision() int64 {
+	return s.BaseRevision
+}
+
+// GetTitle returns the value of Title.
+func (s *UpdateKanbanCardRequest) GetTitle() OptString {
+	return s.Title
+}
+
+// GetNotes returns the value of Notes.
+func (s *UpdateKanbanCardRequest) GetNotes() OptString {
+	return s.Notes
+}
+
+// GetStatus returns the value of Status.
+func (s *UpdateKanbanCardRequest) GetStatus() OptKanbanCardStatus {
+	return s.Status
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *UpdateKanbanCardRequest) GetAdditionalProps() UpdateKanbanCardRequestAdditional {
+	return s.AdditionalProps
+}
+
+// SetBaseRevision sets the value of BaseRevision.
+func (s *UpdateKanbanCardRequest) SetBaseRevision(val int64) {
+	s.BaseRevision = val
+}
+
+// SetTitle sets the value of Title.
+func (s *UpdateKanbanCardRequest) SetTitle(val OptString) {
+	s.Title = val
+}
+
+// SetNotes sets the value of Notes.
+func (s *UpdateKanbanCardRequest) SetNotes(val OptString) {
+	s.Notes = val
+}
+
+// SetStatus sets the value of Status.
+func (s *UpdateKanbanCardRequest) SetStatus(val OptKanbanCardStatus) {
+	s.Status = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *UpdateKanbanCardRequest) SetAdditionalProps(val UpdateKanbanCardRequestAdditional) {
+	s.AdditionalProps = val
+}
+
+type UpdateKanbanCardRequestAdditional map[string]jx.Raw
+
+func (s *UpdateKanbanCardRequestAdditional) init() UpdateKanbanCardRequestAdditional {
 	m := *s
 	if m == nil {
 		m = map[string]jx.Raw{}

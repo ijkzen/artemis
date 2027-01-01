@@ -31,6 +31,8 @@ const (
 	PrefixWorktree      = "wt_"
 	PrefixAutomation    = "aut_"
 	PrefixAutomationRun = "run_"
+	PrefixKanbanBoard   = "kbd_"
+	PrefixKanbanCard    = "kdc_"
 )
 
 // AutomationMessageSourcePrefix marks the Source field of a user message the
@@ -59,6 +61,8 @@ var idPrefixes = []string{
 	PrefixWorktree,
 	PrefixAutomation,
 	PrefixAutomationRun,
+	PrefixKanbanBoard,
+	PrefixKanbanCard,
 }
 
 // prefixedIDPattern mirrors api/openapi.yaml#/components/schemas/ID. Keep the

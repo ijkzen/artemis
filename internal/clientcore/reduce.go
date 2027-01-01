@@ -269,6 +269,14 @@ func (s *ServerCore) applyDeliveredEvent(envelope protocol.EventEnvelope) {
 		s.mu.Unlock()
 		s.core.changed()
 		return
+	case protocol.EventKanbanChanged:
+		// Kanban invalidations are workspace-scoped and sessionless; they
+		// advance a domain stamp only, never a session projection.
+		s.mu.Lock()
+		s.kanbanStamp++
+		s.mu.Unlock()
+		s.core.changed()
+		return
 	case protocol.EventConfigUpdated, protocol.EventMCPStatus, protocol.EventMCPToolsChanged,
 		protocol.EventMCPResourcesChanged, protocol.EventServerRestarted,
 		protocol.EventDevicesChanged, protocol.EventCredentialsChanged, protocol.EventAutomationsChanged,
@@ -398,6 +406,7 @@ func (s *ServerCore) bumpAllSettingsStampsLocked() {
 	s.devicesStamp++
 	s.credentialsStamp++
 	s.automationsStamp++
+	s.kanbanStamp++
 	s.workspaceStamp++
 	s.worktreesStamp++
 }

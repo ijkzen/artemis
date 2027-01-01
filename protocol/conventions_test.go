@@ -70,6 +70,8 @@ func TestValidID(t *testing.T) {
 		protocol.PrefixCompaction,
 		protocol.PrefixSnapshot,
 		protocol.PrefixWorktree,
+		protocol.PrefixKanbanBoard,
+		protocol.PrefixKanbanCard,
 	}
 	for _, prefix := range prefixes {
 		if !protocol.ValidID(prefix + suffix) {

@@ -19,6 +19,7 @@ import (
 const (
 	mobilePanelTabReview   = "review"
 	mobilePanelTabFiles    = "files"
+	mobilePanelTabKanban   = "kanban"
 	mobilePanelTabLauncher = "launcher"
 	panelPrefsSettle       = 500 * time.Millisecond
 	// mobilePanelRecentLimit is ZCode's RECENT_CLOSED_SIDE_PANE_TAB_LIMIT
@@ -203,6 +204,9 @@ func (m *Mobile) closeMobilePanelTab(index int) {
 			}
 		}
 	}
+	if kind == mobilePanelTabKanban {
+		m.resetKanbanSubViewLocked(wsKey)
+	}
 	m.storePanelTabsLocked()
 	m.mu.Unlock()
 	if strings.HasPrefix(kind, "att:") {
@@ -246,6 +250,14 @@ func (m *Mobile) panelSheet(c *ui.Context) {
 		Detents: []float32{0.92},
 		Label:   msg(c, "mobile.panel.title", nil),
 		OnEscape: func() bool {
+			// Kanban sub-views (forms, search, delete confirmations) are in-tab
+			// steps rather than stacked sheets: Escape steps back one level and
+			// keeps the panel sheet open. Runs before taking m.mu because the
+			// helper locks m.mu itself.
+			if m.kanbanStepBackForEscape() {
+				c.Invalidate()
+				return true
+			}
 			// On a phone the Files tab is a narrow single-pane stack: step back
 			// from an open preview to its tree before dismissing the sheet.
 			m.mu.Lock()
@@ -406,6 +418,8 @@ func mobilePanelTabIcon(kind string) *ui.SVG {
 		return icons.FolderOpen
 	case mobilePanelTabReview:
 		return icons.FileDiff
+	case mobilePanelTabKanban:
+		return icons.SquareKanban
 	case mobilePanelTabLauncher:
 		return icons.File
 	default:
@@ -428,6 +442,8 @@ func mobilePanelTypeLabel(c *ui.Context, kind string) string {
 		return msg(c, "sidepane.files", nil)
 	case mobilePanelTabReview:
 		return msg(c, "sidepane.review", nil)
+	case mobilePanelTabKanban:
+		return msg(c, "sidepane.kanban", nil)
 	default:
 		return msg(c, "sidepane.newTab", nil)
 	}
@@ -539,6 +555,8 @@ func (m *Mobile) closedPanelTabTitle(c *ui.Context, kind string) string {
 		return msg(c, "sidepane.files", nil)
 	case mobilePanelTabReview:
 		return msg(c, "sidepane.review", nil)
+	case mobilePanelTabKanban:
+		return msg(c, "sidepane.kanban", nil)
 	default:
 		return msg(c, "sidepane.newTab", nil)
 	}
@@ -553,6 +571,8 @@ func (m *Mobile) panelTabTitle(c *ui.Context, kind string) string {
 		return msg(c, "sidepane.review", nil)
 	case mobilePanelTabFiles:
 		return msg(c, "sidepane.files", nil)
+	case mobilePanelTabKanban:
+		return msg(c, "sidepane.kanban", nil)
 	case mobilePanelTabLauncher:
 		return msg(c, "sidepane.newTab", nil)
 	}
@@ -581,6 +601,8 @@ func (m *Mobile) panelTabBody(c *ui.Context, width float32) {
 		ui.Column(c).Grow(1).MinHeight(0).FillWidth().Children(func() {
 			m.filesTabView(c, width)
 		})
+	case mobilePanelTabKanban:
+		m.kanbanPanelBody(c, width)
 	case mobilePanelTabLauncher, "":
 		m.panelLauncherView(c)
 	default:
@@ -612,6 +634,10 @@ func (m *Mobile) panelLauncherView(c *ui.Context) {
 	}
 	if _, _, ok := m.activeSession(); ok {
 		items = append(items, launcherItem{mobilePanelTabReview, msg(c, "sidepane.review", nil), icons.FileDiff})
+	}
+	server, _, serverOK := m.activeServer()
+	if serverOK && m.kanbanLauncherEnabled(server, m.panelWorkspace()) {
+		items = append(items, launcherItem{mobilePanelTabKanban, msg(c, "sidepane.kanban", nil), icons.SquareKanban})
 	}
 	ui.Column(c).FillWidth().Gap(8).Padding(4, 8).Children(func() {
 		ui.Text(c, msg(c, "sidepane.open", nil)).FontSize(13).TextColor(t.TextMuted)

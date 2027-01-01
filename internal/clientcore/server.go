@@ -74,6 +74,8 @@ type ServerCore struct {
 	devicesStamp     int64
 	credentialsStamp int64
 	automationsStamp int64
+	// kanbanStamp advances on kanban.changed and on feed reconnect/restart.
+	kanbanStamp uint64
 	// workspaceStamp advances on coarse workspace/session/execution/job
 	// lifecycle changes that move the workspace overview counters, never on
 	// per-token streaming deltas.

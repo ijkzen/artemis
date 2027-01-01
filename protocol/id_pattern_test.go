@@ -45,6 +45,8 @@ func TestValidIDMatchesOpenAPI(t *testing.T) {
 		"ws_0192f3a0-7b1c-7d2e-8f3a-123456789abc",
 		"ses_0192f3a0-7b1c-7d2e-8f3a-123456789abc",
 		"todo_0192f3a0-7b1c-7d2e-8f3a-123456789abc",
+		"kbd_0192f3a0-7b1c-7d2e-8f3a-123456789abc",
+		"kdc_0192f3a0-7b1c-7d2e-8f3a-123456789abc",
 		"",
 		"0192f3a0-7b1c-7d2e-8f3a-123456789abc",
 		"xx_0192f3a0-7b1c-7d2e-8f3a-123456789abc",

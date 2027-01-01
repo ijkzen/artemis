@@ -57,4 +57,5 @@ const (
 	CapabilityProjectRoots   = "projectRoots"
 	CapabilityRelay          = "relay"
 	CapabilityAutomations    = "automations"
+	CapabilityKanban         = "kanban"
 )

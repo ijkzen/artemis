@@ -223,6 +223,10 @@ const (
 	// history changed. It is transient: clients re-read the task list (and
 	// open run history).
 	EventAutomationsChanged = "automations.changed"
+	// EventKanbanChanged reports a committed kanban board or card mutation
+	// for one project. It is transient: clients re-read the affected board
+	// list/detail through KanbanStamp + FetchGate.
+	EventKanbanChanged = "kanban.changed"
 )
 
 // EventVersion1 is the first shape version of every event type in protocol
@@ -1008,6 +1012,14 @@ type CredentialsChangedData struct {
 // history rather than merging per-row deltas.
 type AutomationsChangedData struct{}
 
+// KanbanChangedData is the payload of the transient kanban.changed event.
+// BoardID names the board touched (or deleted) when known; the envelope
+// carries WorkspaceID. Clients refetch lists/details rather than merging
+// per-card deltas from the event body.
+type KanbanChangedData struct {
+	BoardID string `json:"boardID,omitempty"`
+}
+
 // SessionUnreadChangedData is the payload of the transient
 // session.unread.changed event. Zero means the session was read; any other
 // value is the marker that made it unread. The envelope carries the session
@@ -1081,6 +1093,7 @@ func (*WorkspaceDeletedData) eventData()         {}
 func (*DevicesChangedData) eventData()           {}
 func (*CredentialsChangedData) eventData()       {}
 func (*AutomationsChangedData) eventData()       {}
+func (*KanbanChangedData) eventData()            {}
 
 var (
 	// ErrUnknownEventType reports an event type this decoder does not know.
@@ -1159,6 +1172,7 @@ var latestVersions = map[string]int64{
 	EventDevicesChanged:           EventVersion1,
 	EventCredentialsChanged:       EventVersion1,
 	EventAutomationsChanged:       EventVersion1,
+	EventKanbanChanged:            EventVersion1,
 }
 
 // UnknownEventVersion reports whether eventType is known but version is not.
@@ -1309,6 +1323,8 @@ func DecodeEventData(eventType string, version int64, data []byte) (EventData, e
 		target = &CredentialsChangedData{}
 	case EventAutomationsChanged:
 		target = &AutomationsChangedData{}
+	case EventKanbanChanged:
+		target = &KanbanChangedData{}
 	default:
 		return nil, fmt.Errorf("%w: %s", ErrUnknownEventType, eventType)
 	}

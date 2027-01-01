@@ -148,6 +148,8 @@ type Desktop struct {
 	overviewFocus        bool
 	paneOpenedAt         map[string]map[string]int64    // ws -> kind -> unix ms, under mu
 	recentClosedPaneTabs map[string][]paneClosedPaneTab // ws -> newest first, under mu
+	kanbanByWS           map[string]*desktopKanbanState // ws -> kanban state, under mu
+	kanbanModalWS        string                         // workspace owning open kanban dialogs, under mu
 	reviewScope          string
 	terminalOpen         bool
 	quitting             bool
@@ -812,6 +814,7 @@ func NewDesktop(cfg DesktopConfig) (*Desktop, error) {
 		sidebarOpen:             true,
 		paneTabsByWS:            map[string][]string{},
 		paneActiveByWS:          map[string]int{},
+		kanbanByWS:              map[string]*desktopKanbanState{},
 		reviewBySession:         map[string]*reviewState{},
 		reviewBusy:              map[string]bool{},
 		workspaceFolderSelected: -1,

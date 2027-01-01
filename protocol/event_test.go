@@ -319,6 +319,11 @@ func TestDecodeEventDataConversationEvents(t *testing.T) {
 			data:      `{}`,
 			want:      &protocol.AutomationsChangedData{},
 		},
+		{
+			eventType: protocol.EventKanbanChanged,
+			data:      `{"boardID":"kbd_0192f3a0-7b1c-7d2e-8f3a-123456789abc"}`,
+			want:      &protocol.KanbanChangedData{BoardID: "kbd_0192f3a0-7b1c-7d2e-8f3a-123456789abc"},
+		},
 	}
 	for _, tc := range tests {
 		got, err := protocol.DecodeEventData(tc.eventType, protocol.EventVersion1, []byte(tc.data))
