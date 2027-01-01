@@ -46,18 +46,32 @@ func TestWorkspaceEventsUpdateAndDeleteClientState(t *testing.T) {
 	_, server := newCore(t, fake, nil)
 	mustFocusAndConnect(t, server, protocol.ID(testSession))
 
-	updated := workspace
-	updated.Root = newRoot
-	updated.Name = "new-repo"
-	updated.Revision = 2
-	envelope := controlEvent(protocol.EventWorkspaceUpdated, protocol.WorkspaceUpdatedData{Workspace: updated}, "")
+	// Changing roots/primary via workspace.updated never rewrites a session's
+	// cwd; only session.moved moves directories.
+	primarySwitch := workspace
+	primarySwitch.Root = newRoot
+	primarySwitch.Name = "new-repo"
+	primarySwitch.Revision = 2
+	envelope := controlEvent(protocol.EventWorkspaceUpdated, protocol.WorkspaceUpdatedData{Workspace: primarySwitch}, "")
 	envelope.WorkspaceID = protocol.NewOptID(workspace.ID)
 	fake.publish(envelope)
 	awaitCore(t, func() bool {
-		projection, ok := server.Session(protocol.ID(testSession))
 		workspaces := server.Workspaces()
-		return ok && projection.Session.Directory == newRoot && len(workspaces) == 1 && workspaces[0].Revision == 2
-	}, "the workspace update to arrive")
+		return len(workspaces) == 1 && workspaces[0].Revision == 2
+	}, "the workspace roots update to arrive")
+	if projection, ok := server.Session(protocol.ID(testSession)); !ok || projection.Session.Directory != repoRoot {
+		t.Fatalf("workspace primary switch moved session directory to %+v (ok=%v), want %s", projection.Session.Directory, ok, repoRoot)
+	}
+
+	// Legacy relocation emits session.moved for rebased sessions, which drives
+	// the client's directory change.
+	movedEnv := controlEvent(protocol.EventSessionMoved, protocol.SessionMovedData{Directory: newRoot}, protocol.ID(testSession))
+	movedEnv.WorkspaceID = protocol.NewOptID(workspace.ID)
+	fake.publish(movedEnv)
+	awaitCore(t, func() bool {
+		projection, ok := server.Session(protocol.ID(testSession))
+		return ok && projection.Session.Directory == newRoot
+	}, "the session.moved update to arrive")
 
 	envelope = controlEvent(protocol.EventWorkspaceDeleted, protocol.WorkspaceDeletedData{WorkspaceID: testWorkspace}, "")
 	envelope.WorkspaceID = protocol.NewOptID(workspace.ID)

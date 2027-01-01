@@ -9,10 +9,28 @@ import (
 	"github.com/ijkzen/artemis/protocol"
 )
 
-// CreateWorkspace registers an existing server directory.
+// CreateWorkspace registers an existing server directory as a single-root
+// project (a new project is always created even if the root is shared).
 func (c *Connection) CreateWorkspace(ctx context.Context, root string) (*protocol.Workspace, error) {
+	return c.CreateWorkspaceWith(ctx, &protocol.CreateWorkspaceRequest{Root: protocol.NewOptString(root)})
+}
+
+// CreateWorkspaceWith creates a project with 0..n roots and optional primary
+// root and display name.
+func (c *Connection) CreateWorkspaceWith(ctx context.Context, req *protocol.CreateWorkspaceRequest) (*protocol.Workspace, error) {
 	var out protocol.Workspace
-	if err := c.sendJSON(ctx, "POST", "/api/v1/workspaces", &protocol.CreateWorkspaceRequest{Root: root}, &out); err != nil {
+	if err := c.sendJSON(ctx, "POST", "/api/v1/workspaces", req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// PrepareWorkspaceSession resolves and verifies the primary directory for a
+// new session in this project (initializing a 0-root project's default root).
+func (c *Connection) PrepareWorkspaceSession(ctx context.Context, id protocol.ID) (*protocol.PrepareWorkspaceSessionResponse, error) {
+	var out protocol.PrepareWorkspaceSessionResponse
+	endpoint := "/api/v1/workspaces/" + url.PathEscape(string(id)) + "/prepare-session"
+	if err := c.sendJSON(ctx, http.MethodPost, endpoint, nil, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

@@ -3,8 +3,6 @@ package mobileui
 import (
 	"context"
 	"errors"
-	"fmt"
-	"path/filepath"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -27,6 +25,15 @@ const (
 // folder forms, starts the picker — at the server's home for an add, at the
 // project's current folder for a relocation.
 func (m *Mobile) openWorkspaceEditor(mode string, workspace clientcore.Workspace) {
+	switch mode {
+	case "register", "create":
+		m.openMobileProjectEditorCreate()
+		return
+	case "rename", "relocate", "edit":
+		m.openMobileProjectEditorEdit(workspace)
+		return
+	}
+	m.projectEditor = nil
 	m.workspaceMode = mode
 	m.workspaceEditorOpen = true
 	m.workspaceTarget = workspace.ID
@@ -35,12 +42,6 @@ func (m *Mobile) openWorkspaceEditor(mode string, workspace clientcore.Workspace
 	m.workspaceErr = ""
 	m.workspaceOverview = nil
 	m.resetMobileWorkspaceBrowser()
-	switch mode {
-	case "register":
-		m.browseMobileWorkspaceDirectories("")
-	case "relocate":
-		m.browseMobileWorkspaceDirectories(workspace.Root)
-	}
 }
 
 // openWorkspaceAddPage pushes the Projects settings page's add page and
@@ -49,23 +50,13 @@ func (m *Mobile) openWorkspaceAddPage() {
 	if _, _, ok := m.activeServer(); !ok {
 		return
 	}
-	m.mu.Lock()
-	m.workspaceErr = ""
-	m.mu.Unlock()
-	m.workspaceRootDraft = ""
-	m.resetMobileWorkspaceBrowser()
+	m.openMobileProjectEditorPage()
 	m.pushSettingsPath(workspaceFormRoutePath)
-	m.browseMobileWorkspaceDirectories("")
 }
 
-// closeWorkspaceAddPage pops the add page without adding anything, dropping
-// its choice and listing so the next visit starts at the server's home.
+// closeWorkspaceAddPage pops the add page without saving and drops its draft.
 func (m *Mobile) closeWorkspaceAddPage() {
-	m.workspaceRootDraft = ""
-	m.resetMobileWorkspaceBrowser()
-	m.mu.Lock()
-	m.workspaceErr = ""
-	m.mu.Unlock()
+	m.closeMobileProjectEditorPage()
 	m.closeSettingsFormRoute()
 }
 
@@ -91,107 +82,96 @@ func (m *Mobile) resetMobileWorkspaceBrowser() {
 
 func (m *Mobile) closeWorkspaceEditor() {
 	if m.workspaceBusy {
-		// A mutation in flight keeps the sheet up so its outcome is seen.
 		m.workspaceEditorOpen = true
 		return
 	}
 	m.workspaceEditorOpen = false
 	m.workspaceMode = ""
+	m.projectEditor = nil
 	m.workspaceErr = ""
+	m.workspaceRootDraft = ""
 	m.resetMobileWorkspaceBrowser()
 }
 
-func (m *Mobile) cancelMobileWorkspaceEditor() {
-	if m.workspaceMode != "register" && m.workspaceTarget != "" {
-		if workspace, ok := m.mobileWorkspace(m.workspaceTarget); ok {
-			m.openWorkspaceEditor("overview", workspace)
-			return
-		}
-	}
-	m.closeWorkspaceEditor()
-}
-
-// workspaceAddView is the Projects page's add page, its third level: the
-// server's folder picker fills the body above Cancel and the primary action.
-// There is no path field — the folder always comes from the list, where a
-// single tap picks a row and a double tap or the chevron opens it.
 func (m *Mobile) workspaceAddView(c *ui.Context) {
-	t := c.Theme()
-	scale := clientui.TextScale(c)
-	_, serverID, ok := m.activeServer()
-	title := msg(c, "shell.addProject", nil)
+	if m.projectEditor == nil {
+		m.openMobileProjectEditorPage()
+	}
+	draft := m.projectEditor
+	title := msg(c, "project.editor.create", nil)
+	if draft.Browsing {
+		title = msg(c, "project.editor.browse", nil)
+	} else if draft.Editing {
+		title = msg(c, "project.editor.edit", nil)
+	}
 	backLabel := msg(c, "common.back", nil)
-	cancelLabel := msg(c, "common.cancel", nil)
-	m.mu.Lock()
-	busy := m.workspaceBusy
-	browseBusy := m.workspaceBrowseBusy
-	browseErr := m.workspaceBrowseError
-	listing := m.workspaceBrowse
-	chosen := m.workspaceRootDraft
-	errText := m.workspaceErr
-	m.mu.Unlock()
-	if ok && listing == nil && !browseBusy && browseErr == "" {
-		m.browseMobileWorkspaceDirectories("")
-	}
-	busyLabel := ""
-	if busy {
-		busyLabel = msg(c, "settings.workspaces.adding", nil)
-	}
-	ui.Column(c.Key("workspace-add-page")).Fill().Background(t.Background).Children(func() {
+	browseReq := false
+	ui.Column(c.Key("workspace-add-page")).Fill().Background(c.Theme().Background).Children(func() {
 		m.pageTitleBar(c, title, func() {
 			if clientui.QuietIcon(c, "workspace-add-back", backLabel, backLabel, icons.ArrowLeft,
 				clientui.QuietIconOptions{Density: clientui.DensityComfortable}).Clicked() {
-				m.closeWorkspaceAddPage()
+				if draft.Browsing {
+					draft.Browsing = false
+				} else {
+					m.closeWorkspaceAddPage()
+				}
 			}
 		}, nil)
 		ui.Scroll(c).Grow(1).FillWidth().Children(func() {
-			ui.Column(c).Padding(4, 16, 24, 16).Gap(12).FillWidth().Children(func() {
-				if ok {
-					ui.Text(c, msg(c, "settings.workspaces.dialogHint", map[string]any{
-						"server": m.serverDisplayName(serverID),
-					})).FontSize(13 * scale).TextColor(t.TextMuted).LineHeight(1.45)
+			ui.Column(c).Padding(4, 16, 24, 16).FillWidth().Children(func() {
+				if draft.Browsing {
+					m.mobileWorkspaceBrowser(c, mobileWorkspaceFolderPageCap)
+				} else {
+					browseReq = clientui.ProjectEditorFormBody(c, clientui.ProjectEditorFormOptions{
+						KeyPrefix: "mobile-project-editor-page", Draft: draft, Touch: true,
+					})
 				}
-				m.mobileWorkspaceBrowser(c, mobileWorkspaceFolderPageCap)
-				if errText != "" {
-					ui.Text(c, errText).FontSize(13 * scale).TextColor(t.Danger).Role(ui.RoleAlert)
-				}
-				ui.Row(c).FillWidth().Gap(clientui.Space8).Children(func() {
-					if clientui.TouchButton(c, clientui.TouchButtonOptions{
-						Key: "workspace-add-cancel", Label: cancelLabel, Disabled: busy,
-					}).Clicked() {
-						m.closeWorkspaceAddPage()
-					}
-					ui.Spacer(c)
-					addLabel := title
-					if busyLabel != "" {
-						addLabel = busyLabel
-					}
-					if clientui.TouchButton(c, clientui.TouchButtonOptions{
-						Key: "workspace-add-submit", Label: addLabel, Primary: true,
-						Disabled: !ok || busy || browseBusy || strings.TrimSpace(chosen) == "",
-					}).Clicked() {
-						m.registerMobileWorkspace()
-					}
-				})
+			})
+		})
+		footer := ui.Column(c).FillWidth().Padding(8, 16, 16, 16).Shrink(0)
+		footer.Children(func() {
+			m.mobileProjectEditorFooter(c, "mobile-ws-page", draft, draft.Browsing, func(action string) {
+				m.handleMobileProjectEditorAction(draft, action)
 			})
 		})
 	})
+	if browseReq {
+		m.startMobileProjectEditorBrowse()
+	}
 }
 
 // workspaceManagementSheet is the project form's bottom sheet (DESIGN.md
 // §2.3, P2, LAY-05): one task title, a scrollable body sized to its content,
 // and a fixed footer holding the single primary action and Cancel.
 func (m *Mobile) workspaceManagementSheet(c *ui.Context) {
-	// A double-tap's open starts on the pass after the tap's click was
-	// consumed, never mid-build: swapping the list mid-frame would skip
-	// MyGo's end-of-pass click reset and hand the click to the new row.
-	if path := m.workspaceOpenNext; path != "" {
-		m.workspaceOpenNext = ""
-		m.browseMobileWorkspaceDirectories(path)
+	if m.workspaceEditorOpen {
+		// A double-tap's open starts on the pass after the tap's click was
+		// consumed, never mid-build: swapping the list mid-frame would skip
+		// MyGo's end-of-pass click reset and hand the click to the new row.
+		if path := m.workspaceOpenNext; path != "" {
+			m.workspaceOpenNext = ""
+			m.browseMobileWorkspaceDirectories(path)
+		}
+		m.lastOpenSheetMode = m.workspaceMode
+		m.lastOpenSheetDraft = m.projectEditor
+		m.lastOpenSheetTarget = m.workspaceTarget
+	}
+	// closeWorkspaceEditor clears mode/draft immediately so state resets are
+	// observable at once; while FitContent slides out, keep rendering the last
+	// open frame's snapshot so body height, label and detent never jump into an
+	// empty dialog mid-transition.
+	mode := m.workspaceMode
+	draft := m.projectEditor
+	target := m.workspaceTarget
+	if !m.workspaceEditorOpen && m.lastOpenSheetMode != "" {
+		mode = m.lastOpenSheetMode
+		draft = m.lastOpenSheetDraft
+		target = m.lastOpenSheetTarget
 	}
 	t := c.Theme()
 	scale := clientui.TextScale(c)
-	title, hint := m.mobileWorkspaceSheetCopy(c)
+	title, hint := m.mobileWorkspaceSheetCopy(c, mode, draft, target)
+	browseSheetReq := false
 	clientui.MobileSheet(c, &m.workspaceEditorOpen, clientui.MobileSheetOptions{
 		FitContent: true,
 		MaxDetent:  mobileWorkspaceSheetMaxDetent,
@@ -219,11 +199,17 @@ func (m *Mobile) workspaceManagementSheet(c *ui.Context) {
 			bodyCap := max(64, clientui.MobileSheetMaxContentHeight(c, mobileWorkspaceSheetMaxDetent)-headerH-footerH)
 			ui.Scroll(c.Key("mobile-workspace-body")).FillWidth().MaxHeight(bodyCap).Children(func() {
 				ui.Column(c).FillWidth().Padding(0, 16).Gap(12).Children(func() {
-					switch m.workspaceMode {
-					case "register", "relocate":
-						m.mobileWorkspaceFolderForm(c)
-					case "rename":
-						m.mobileWorkspaceRenameForm(c)
+					switch mode {
+					case "create", "edit":
+						if draft != nil && draft.Browsing {
+							m.mobileWorkspaceBrowser(c, mobileWorkspaceFolderListCap)
+						} else if draft != nil {
+							if m.workspaceEditorOpen {
+								browseSheetReq = clientui.ProjectEditorFormBody(c, clientui.ProjectEditorFormOptions{
+									KeyPrefix: "mobile-project-editor-sheet", Draft: draft, Touch: true,
+								})
+							}
+						}
 					case "delete":
 						m.mobileWorkspaceDeleteForm(c)
 					case "overview":
@@ -233,7 +219,7 @@ func (m *Mobile) workspaceManagementSheet(c *ui.Context) {
 			})
 			footer := ui.Column(c.Key("mobile-workspace-footer")).FillWidth().Padding(12, 16, 16, 16).Gap(8).Shrink(0)
 			footer.Children(func() {
-				m.mobileWorkspaceFooter(c)
+				m.mobileWorkspaceFooter(c, mode, draft)
 			})
 			if h := header.LayoutBounds().H; h > 0 && h != m.workspaceHeaderH {
 				m.workspaceHeaderH = h
@@ -245,6 +231,9 @@ func (m *Mobile) workspaceManagementSheet(c *ui.Context) {
 			}
 		})
 	})
+	if browseSheetReq {
+		m.startMobileProjectEditorBrowse()
+	}
 	// The sheet went away by a drag, a tap outside or back: the editor's
 	// mode and any in-flight browse close with it.
 	if !m.workspaceEditorOpen && m.workspaceMode != "" {
@@ -252,31 +241,19 @@ func (m *Mobile) workspaceManagementSheet(c *ui.Context) {
 	}
 }
 
-func (m *Mobile) mobileWorkspaceSheetCopy(c *ui.Context) (title, hint string) {
-	workspace, hasWorkspace := m.mobileWorkspace(m.workspaceTarget)
-	switch m.workspaceMode {
-	case "register":
-		_, serverID, ok := m.activeServer()
-		if ok {
-			return msg(c, "shell.addProject", nil), msg(c, "settings.workspaces.dialogHint", map[string]any{
-				"server": m.serverDisplayName(serverID),
-			})
+func (m *Mobile) mobileWorkspaceSheetCopy(c *ui.Context, mode string, draft *clientui.ProjectEditorDraft, target clientcore.ID) (title, hint string) {
+	workspace, hasWorkspace := m.mobileWorkspace(target)
+	switch mode {
+	case "create":
+		if draft != nil && draft.Browsing {
+			return msg(c, "project.editor.browse", nil), ""
 		}
-		return msg(c, "shell.addProject", nil), ""
-	case "relocate":
-		if hasWorkspace {
-			return msg(c, "settings.workspaces.relocate", nil), msg(c, "settings.workspaces.relocateHint", map[string]any{
-				"name": workspace.Name,
-			})
+		return msg(c, "project.editor.create", nil), ""
+	case "edit":
+		if draft != nil && draft.Browsing {
+			return msg(c, "project.editor.browse", nil), ""
 		}
-		return msg(c, "settings.workspaces.relocate", nil), ""
-	case "rename":
-		if hasWorkspace {
-			return msg(c, "mobile.ws.rename", nil), msg(c, "settings.workspaces.renameHint", map[string]any{
-				"name": workspace.Name,
-			})
-		}
-		return msg(c, "mobile.ws.rename", nil), ""
+		return msg(c, "project.editor.edit", nil), ""
 	case "delete":
 		if hasWorkspace {
 			return msg(c, "settings.workspaces.deleteTitle", map[string]any{"name": workspace.Name}),
@@ -292,105 +269,43 @@ func (m *Mobile) mobileWorkspaceSheetCopy(c *ui.Context) (title, hint string) {
 	return "", ""
 }
 
-// mobileWorkspaceFolderForm is the add and relocate form's body: the
-// server's folder picker, always open (SET-02, CPY-01). A single tap picks a
-// row, a double tap or the chevron opens it; there is no path to type.
-func (m *Mobile) mobileWorkspaceFolderForm(c *ui.Context) {
-	t := c.Theme()
-	scale := clientui.TextScale(c)
-	ui.Column(c).FillWidth().Gap(12).Children(func() {
-		if m.workspaceBrowse == nil && !m.workspaceBrowseBusy && m.workspaceBrowseError == "" {
-			m.browseMobileWorkspaceDirectories("")
-		}
-		m.mobileWorkspaceBrowser(c, mobileWorkspaceFolderListCap)
-		if m.workspaceErr != "" {
-			ui.Text(c, m.workspaceErr).FontSize(13 * scale).TextColor(t.Danger).Role(ui.RoleAlert)
-		}
-	})
-}
-
-func (m *Mobile) mobileWorkspaceRenameForm(c *ui.Context) {
-	t := c.Theme()
-	scale := clientui.TextScale(c)
-	ui.Column(c).FillWidth().Gap(4).Children(func() {
-		label := ui.Text(c, msg(c, "settings.workspaces.name", nil)).FontSize(13 * scale).TextColor(t.TextMuted)
-		input := ui.TextInput(c.Key("mobile-workspace-name"), &m.workspaceNameDraft).
-			Label(msg(c, "settings.workspaces.name", nil)).LabelledBy(label).
-			Invalid(m.workspaceErr != "").FontSize(16*scale).MinHeight(44).Padding(6, 12).Radius(8).
-			FillWidth().Disabled(m.workspaceBusy)
-		if input.Submitted() && !m.workspaceBusy {
-			m.updateMobileWorkspace(false)
-		}
-		if m.workspaceErr != "" {
-			ui.Text(c, m.workspaceErr).FontSize(13 * scale).TextColor(t.Danger).Role(ui.RoleAlert)
-		}
-	})
-}
-
 func (m *Mobile) mobileWorkspaceDeleteForm(c *ui.Context) {
 	if m.workspaceErr != "" {
 		ui.Text(c, m.workspaceErr).FontSize(13 * clientui.TextScale(c)).TextColor(c.Theme().Danger).Role(ui.RoleAlert)
 	}
 }
 
-func (m *Mobile) mobileWorkspaceFooter(c *ui.Context) {
+func (m *Mobile) mobileWorkspaceFooter(c *ui.Context, mode string, draft *clientui.ProjectEditorDraft) {
 	t := c.Theme()
 	scale := clientui.TextScale(c)
-	if m.workspaceMode == "overview" {
+	switch mode {
+	case "overview":
 		if ui.Button(c.Key("mobile-workspace-close"), msg(c, "common.close", nil)).
 			MinHeight(44).Padding(6, 16).Radius(8).FillWidth().FontSize(16 * scale).
 			Background(t.Surface).TextColor(t.Text).Clicked() {
 			m.closeWorkspaceEditor()
 		}
-		return
-	}
-	primaryLabel, busyLabel := "", ""
-	primaryDisabled := m.workspaceBusy
-	switch m.workspaceMode {
-	case "register":
-		primaryLabel = msg(c, "shell.addProject", nil)
-		busyLabel = msg(c, "settings.workspaces.adding", nil)
-		primaryDisabled = primaryDisabled || m.workspaceBrowseBusy || strings.TrimSpace(m.workspaceRootDraft) == ""
-	case "relocate":
-		primaryLabel = msg(c, "settings.workspaces.relocate", nil)
-		busyLabel = msg(c, "settings.workspaces.updating", nil)
-		primaryDisabled = primaryDisabled || m.workspaceBrowseBusy || strings.TrimSpace(m.workspaceRootDraft) == ""
-	case "rename":
-		primaryLabel = msg(c, "settings.workspaces.save", nil)
-		busyLabel = msg(c, "settings.workspaces.updating", nil)
+	case "create", "edit":
+		if draft != nil {
+			if !m.workspaceEditorOpen {
+				return
+			}
+			m.mobileProjectEditorFooter(c, "mobile-ws-sheet", draft, draft.Browsing, func(action string) {
+				m.handleMobileProjectEditorAction(draft, action)
+			})
+		}
 	case "delete":
-		primaryLabel = msg(c, "common.delete", nil)
-		busyLabel = msg(c, "settings.workspaces.updating", nil)
-	}
-	label := primaryLabel
-	if m.workspaceBusy && busyLabel != "" {
-		label = busyLabel
-	}
-	primary := ui.PrimaryButton(c.Key("mobile-workspace-submit"), label).
-		MinHeight(44).Padding(6, 16).Radius(8).FillWidth().FontSize(16 * scale).
-		Disabled(primaryDisabled)
-	if m.workspaceMode == "delete" {
-		// PERM-02: a destructive confirmation never wears the primary accent.
-		primary = ui.Button(c.Key("mobile-workspace-submit"), label).
+		primary := ui.Button(c.Key("mobile-workspace-submit"), msg(c, "common.delete", nil)).
 			MinHeight(44).Padding(6, 16).Radius(8).FillWidth().FontSize(16 * scale).
-			Background(t.Surface).TextColor(t.Danger).Disabled(primaryDisabled)
-	}
-	if primary.Clicked() {
-		switch m.workspaceMode {
-		case "register":
-			m.registerMobileWorkspace()
-		case "relocate":
-			m.updateMobileWorkspace(true)
-		case "rename":
-			m.updateMobileWorkspace(false)
-		case "delete":
+			Background(t.Surface).TextColor(t.Danger).Disabled(m.workspaceBusy)
+		if primary.Clicked() {
 			m.deleteMobileWorkspace()
 		}
-	}
-	if ui.Button(c.Key("mobile-workspace-cancel"), msg(c, "common.cancel", nil)).
-		MinHeight(44).Padding(6, 16).Radius(8).FillWidth().FontSize(16 * scale).
-		Background(t.Surface).TextColor(t.Text).Disabled(m.workspaceBusy).Clicked() {
-		m.cancelMobileWorkspaceEditor()
+		if ui.Button(c.Key("mobile-workspace-cancel"), msg(c, "common.cancel", nil)).
+			MinHeight(44).Padding(6, 16).Radius(8).FillWidth().FontSize(16 * scale).
+			Background(t.Surface).TextColor(t.Text).Disabled(m.workspaceBusy).Clicked() {
+			m.closeWorkspaceEditor()
+		}
 	}
 }
 
@@ -599,7 +514,7 @@ func (m *Mobile) mobileWorkspaceOverviewView(c *ui.Context) {
 	t := c.Theme()
 	workspace, ok := m.mobileWorkspace(m.workspaceTarget)
 	if !ok {
-		m.workspaceMode = "register"
+		m.closeWorkspaceEditor()
 		return
 	}
 	m.mu.Lock()
@@ -627,11 +542,8 @@ func (m *Mobile) mobileWorkspaceOverviewView(c *ui.Context) {
 				m.closeWorkspaceEditor()
 				m.pushRoute(route{kind: routeSessions, workspace: workspace.ID})
 			})
-			mobileWorkspaceOverviewAction(c, "mobile-ws-rename", msg(c, "common.rename", nil), icons.Pencil, false, func() {
-				m.openWorkspaceEditor("rename", workspace)
-			})
-			mobileWorkspaceOverviewAction(c, "mobile-ws-relocate", msg(c, "settings.workspaces.relocate", nil), icons.FolderOpen, false, func() {
-				m.openWorkspaceEditor("relocate", workspace)
+			mobileWorkspaceOverviewAction(c, "mobile-ws-edit", msg(c, "project.editor.edit", nil), icons.Pencil, false, func() {
+				m.openMobileProjectEditorEdit(workspace)
 			})
 			mobileWorkspaceOverviewAction(c, "mobile-ws-delete", msg(c, "common.delete", nil), icons.Trash, true, func() {
 				m.openWorkspaceEditor("delete", workspace)
@@ -660,99 +572,6 @@ func mobileWorkspaceOverviewAction(c *ui.Context, key, label string, icon *ui.SV
 	if row.Clicked() {
 		onTap()
 	}
-}
-
-// registerMobileWorkspace adds the folder the picker chose. From the sheet
-// the outcome opens the new project's overview; from the settings add page
-// it pops the page and reports the add.
-func (m *Mobile) registerMobileWorkspace() {
-	server, _, ok := m.activeServer()
-	if !ok {
-		return
-	}
-	root := strings.TrimSpace(m.workspaceRootDraft)
-	if root == "" {
-		return
-	}
-	m.workspaceBusy = true
-	m.workspaceErr = ""
-	go func() {
-		workspace, err := server.Connection().CreateWorkspace(context.Background(), root)
-		var apiErr *clientkit.APIError
-		if errors.As(err, &apiErr) && apiErr.Code == "workspace_exists" {
-			workspace, err = mobileExistingWorkspace(server, root)
-		}
-		m.onMain(func() {
-			m.workspaceBusy = false
-			if err != nil {
-				m.workspaceErr = msgNow("settings.workspaces.addFailed", map[string]any{"error": mobileWorkspaceErrorText(err)})
-				return
-			}
-			if m.settingsRouterPath() == workspaceFormRoutePath {
-				m.mu.Lock()
-				m.pendingToast = &ui.Toast{Title: msgNow("settings.workspaces.registered", nil), Type: "success"}
-				m.mu.Unlock()
-				m.resetMobileWorkspaceBrowser()
-				m.leaveSettingsFormPath(workspaceFormRoutePath)
-				return
-			}
-			m.openWorkspaceEditor("overview", *workspace)
-		})
-	}()
-}
-
-func mobileExistingWorkspace(server *clientcore.ServerCore, root string) (*clientcore.Workspace, error) {
-	canonical := root
-	if resolved, err := filepath.EvalSymlinks(root); err == nil {
-		canonical = resolved
-	}
-	cursor := ""
-	for {
-		page, err := server.Connection().ListWorkspaces(context.Background(), cursor, 200)
-		if err != nil {
-			return nil, err
-		}
-		for _, workspace := range page.Items {
-			if workspace.Root == root || workspace.Root == canonical {
-				workspace := workspace
-				return &workspace, nil
-			}
-		}
-		cursor = page.NextCursor.Or("")
-		if cursor == "" {
-			return nil, fmt.Errorf("workspace is already registered")
-		}
-	}
-}
-
-func (m *Mobile) updateMobileWorkspace(rootUpdate bool) {
-	server, _, ok := m.activeServer()
-	if !ok {
-		return
-	}
-	workspace, ok := m.mobileWorkspace(m.workspaceTarget)
-	if !ok {
-		return
-	}
-	var req clientcore.UpdateWorkspaceRequest
-	if rootUpdate {
-		req = clientcore.UpdateWorkspaceRoot(workspace.Revision, strings.TrimSpace(m.workspaceRootDraft))
-	} else {
-		req = clientcore.UpdateWorkspaceName(workspace.Revision, m.workspaceNameDraft)
-	}
-	m.workspaceBusy = true
-	m.workspaceErr = ""
-	go func() {
-		workspace, err := server.Connection().UpdateWorkspace(context.Background(), workspace.ID, req)
-		m.onMain(func() {
-			m.workspaceBusy = false
-			if err != nil {
-				m.workspaceErr = msgNow("settings.workspaces.updateFailed", map[string]any{"error": mobileWorkspaceErrorText(err)})
-				return
-			}
-			m.openWorkspaceEditor("overview", *workspace)
-		})
-	}()
 }
 
 func (m *Mobile) deleteMobileWorkspace() {

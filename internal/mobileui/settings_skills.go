@@ -75,6 +75,7 @@ func (m *Mobile) skillsListView(c *ui.Context) {
 		return
 	}
 	workspace, hasWorkspace := m.settingsWorkspace(server)
+	listKey := m.mobileDefListKey(workspace, "skills")
 	if !hasWorkspace {
 		ui.Column(c.Key("settings-skills")).Fill().Background(t.Background).Children(func() {
 			m.settingsPageBar(c, "skills", nil)
@@ -86,7 +87,7 @@ func (m *Mobile) skillsListView(c *ui.Context) {
 		m.skillScope = "user"
 	}
 	m.mu.Lock()
-	list := m.skillList[workspace]
+	list := m.skillList[listKey]
 	diagnostics := m.skillDiagnostics
 	skillsErr := m.skillErr
 	scope := m.skillScope
@@ -117,7 +118,7 @@ func (m *Mobile) skillsListView(c *ui.Context) {
 			if clientui.QuietIcon(c, "skills-refresh", refreshLabel, refreshLabel, icons.RefreshCw,
 				clientui.QuietIconOptions{Density: clientui.DensityComfortable}).Clicked() {
 				m.mu.Lock()
-				clientcore.ResetFetchGate(&m.skillTried, workspace)
+				clientcore.ResetFetchGate(&m.skillTried, listKey)
 				m.mu.Unlock()
 			}
 			if clientui.QuietIcon(c, "skills-new", newLabel, newLabel, icons.Plus,
@@ -151,6 +152,7 @@ func (m *Mobile) skillsListView(c *ui.Context) {
 					Placeholder: msg(c, "settings.skills.searchPlaceholder", nil),
 					Density:     clientui.DensityComfortable,
 				})
+				m.mobileProjectRootSelector(c, server, workspace, "skills")
 				ui.Text(c, msg(c, "settings.skills.count", map[string]any{"count": len(filtered)})).
 					FontSize(13).TextColor(t.TextMuted)
 				switch {
@@ -394,17 +396,18 @@ func (m *Mobile) skillsSheets(c *ui.Context) {
 // skillDetail finds the listed skill a sheet names.
 func (m *Mobile) skillDetail(server *clientcore.ServerCore) (string, mobileSkillView, bool) {
 	workspace, has := m.settingsWorkspace(server)
+	listKey := m.mobileDefListKey(workspace, "skills")
 	if !has {
 		return "", mobileSkillView{}, false
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for _, skill := range m.skillList[workspace] {
+	for _, skill := range m.skillList[listKey] {
 		if skill.id == m.skillDetailID {
 			return workspace, skill, true
 		}
 	}
-	for _, skill := range m.skillList[workspace] {
+	for _, skill := range m.skillList[listKey] {
 		if skill.id == m.skillDeleteID {
 			return workspace, skill, true
 		}
@@ -558,17 +561,18 @@ func (m *Mobile) skillFormView(c *ui.Context) {
 // tried-map discipline the data pages share: the mark goes on before the
 // fetch leaves, and an error takes it off so a later build retries.
 func (m *Mobile) refreshSkillDefinitions(server *clientcore.ServerCore, workspace string) {
+	listKey := m.mobileDefListKey(workspace, "skills")
 	m.mu.Lock()
-	tok, start := clientcore.BeginFetchGate(&m.skillTried, workspace, server.ConfigStamp())
+	tok, start := clientcore.BeginFetchGate(&m.skillTried, listKey, server.ConfigStamp())
 	m.mu.Unlock()
 	if !start {
 		return
 	}
 	go func() {
-		list, err := server.Connection().SkillDefinitions(context.Background(), workspace)
+		list, err := server.Connection().SkillDefinitions(context.Background(), workspace, m.mobileDefRootArgs(workspace, "skills")...)
 		m.onMain(func() {
 			m.mu.Lock()
-			if !clientcore.DoneFetchGate(&m.skillTried, workspace, tok) {
+			if !clientcore.DoneFetchGate(&m.skillTried, listKey, tok) {
 				m.mu.Unlock()
 				return
 			}
@@ -598,7 +602,7 @@ func (m *Mobile) refreshSkillDefinitions(server *clientcore.ServerCore, workspac
 			if m.skillList == nil {
 				m.skillList = map[string][]mobileSkillView{}
 			}
-			m.skillList[workspace] = views
+			m.skillList[listKey] = views
 			m.skillDiagnostics = nil
 			for _, diagnostic := range list.Diagnostics {
 				row := mobileSkillDiagnostic{
@@ -619,10 +623,11 @@ func (m *Mobile) refreshSkillDefinitions(server *clientcore.ServerCore, workspac
 // setSkillEnabled flips one skill's enabled state at once, so the switch
 // never rebounds, and lets the refetch carry the server's truth.
 func (m *Mobile) setSkillEnabled(workspace string, skill mobileSkillView, enabled bool) {
+	listKey := m.mobileDefListKey(workspace, "skills")
 	m.mu.Lock()
-	for i, listed := range m.skillList[workspace] {
+	for i, listed := range m.skillList[listKey] {
 		if listed.id == skill.id {
-			m.skillList[workspace][i].enabled = enabled
+			m.skillList[listKey][i].enabled = enabled
 			break
 		}
 	}
@@ -632,13 +637,13 @@ func (m *Mobile) setSkillEnabled(workspace string, skill mobileSkillView, enable
 		return
 	}
 	go func() {
-		_, err := server.Connection().SetSkillEnabled(context.Background(), workspace, skill.id, enabled)
+		_, err := server.Connection().SetSkillEnabled(context.Background(), workspace, skill.id, enabled, m.mobileDefRootArgs(workspace, "skills")...)
 		m.onMain(func() {
 			m.mu.Lock()
 			if err != nil {
 				m.skillErr = err.Error()
 			}
-			clientcore.ResetFetchGate(&m.skillTried, workspace)
+			clientcore.ResetFetchGate(&m.skillTried, listKey)
 			m.mu.Unlock()
 			if err == nil {
 				m.invalidateSlashCatalog(workspace)
@@ -649,6 +654,7 @@ func (m *Mobile) setSkillEnabled(workspace string, skill mobileSkillView, enable
 
 // submitSkillForm creates the skill. It runs off the UI thread.
 func (m *Mobile) submitSkillForm(server *clientcore.ServerCore, workspace string) {
+	listKey := m.mobileDefListKey(workspace, "skills")
 	m.mu.Lock()
 	busy := m.skillFormBusy
 	m.mu.Unlock()
@@ -660,12 +666,15 @@ func (m *Mobile) submitSkillForm(server *clientcore.ServerCore, workspace string
 		Description: strings.TrimSpace(m.skillForm.description),
 		Body:        strings.TrimSpace(m.skillForm.body),
 	}
+	if m.mobileDefExtraRoot(workspace, "skills") {
+		input.Scope = "project"
+	}
 	m.mu.Lock()
 	m.skillFormBusy = true
 	m.skillFormErr = ""
 	m.mu.Unlock()
 	go func() {
-		_, err := server.Connection().CreateSkillDefinition(context.Background(), workspace, input)
+		_, err := server.Connection().CreateSkillDefinition(context.Background(), workspace, input, m.mobileDefRootArgs(workspace, "skills")...)
 		m.onMain(func() {
 			m.mu.Lock()
 			m.skillFormBusy = false
@@ -674,7 +683,7 @@ func (m *Mobile) submitSkillForm(server *clientcore.ServerCore, workspace string
 				m.mu.Unlock()
 				return
 			}
-			clientcore.ResetFetchGate(&m.skillTried, workspace)
+			clientcore.ResetFetchGate(&m.skillTried, listKey)
 			m.mu.Unlock()
 			m.leaveSettingsFormPath(skillFormRoutePath)
 			m.invalidateSlashCatalog(workspace)
@@ -685,6 +694,7 @@ func (m *Mobile) submitSkillForm(server *clientcore.ServerCore, workspace string
 // submitSkillDelete deletes the skill's definition. It runs off the UI
 // thread.
 func (m *Mobile) submitSkillDelete(server *clientcore.ServerCore, workspace, id string) {
+	listKey := m.mobileDefListKey(workspace, "skills")
 	m.mu.Lock()
 	busy := m.skillDeleteBusy
 	m.mu.Unlock()
@@ -695,7 +705,7 @@ func (m *Mobile) submitSkillDelete(server *clientcore.ServerCore, workspace, id 
 	m.skillDeleteBusy = true
 	m.mu.Unlock()
 	go func() {
-		err := server.Connection().DeleteSkillDefinition(context.Background(), workspace, id)
+		err := server.Connection().DeleteSkillDefinition(context.Background(), workspace, id, m.mobileDefRootArgs(workspace, "skills")...)
 		m.onMain(func() {
 			m.mu.Lock()
 			m.skillDeleteBusy = false
@@ -708,7 +718,7 @@ func (m *Mobile) submitSkillDelete(server *clientcore.ServerCore, workspace, id 
 			m.skillDeleteID = ""
 			m.skillDetailOpen = false
 			m.skillDetailID = ""
-			clientcore.ResetFetchGate(&m.skillTried, workspace)
+			clientcore.ResetFetchGate(&m.skillTried, listKey)
 			m.mu.Unlock()
 			m.invalidateSlashCatalog(workspace)
 		})

@@ -92,7 +92,7 @@ func (b *lockedBuffer) String() string {
 func (e *attachmentEnv) workspaceAndSession(t *testing.T, root string) *protocol.Session {
 	t.Helper()
 	ctx := context.Background()
-	workspace, err := e.api.CreateWorkspace(ctx, &protocol.CreateWorkspaceRequest{Root: root})
+	workspace, err := e.api.CreateWorkspace(ctx, &protocol.CreateWorkspaceRequest{Root: protocol.NewOptString(root)})
 	if err != nil {
 		t.Fatalf("CreateWorkspace: %v", err)
 	}

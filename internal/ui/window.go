@@ -184,8 +184,14 @@ func (d *Desktop) view(c *ui.Context) {
 			})
 		}
 		d.splitPane(c, paneFraction, content)
+		// Draft and empty pages have no session transcript body: consume
+		// pending async toasts at the window root so prepare/send failures on
+		// drafts always surface immediately.
+		if toast := d.takePendingToast(); toast != "" {
+			c.AddToast(ui.Toast{Title: toast, Type: "error"})
+		}
 	})
-	d.workspaceDialogView(c)
+	d.projectEditorDialogView(c)
 	d.deleteDialogsView(c)
 	d.jobOutputDialogView(c)
 	d.attachmentViewerView(c)
@@ -1333,30 +1339,33 @@ func (d *Desktop) projectGroup(c *ui.Context, server *clientcore.ServerCore, wor
 	collapsed := d.wsCollapsed[id] && strings.TrimSpace(d.filter) == ""
 	menuOpen := sidebarMenuState(&d.wsMenuOpen, id)
 	ui.Column(c.Key("ws-"+id)).Gap(2).Padding(0, 8).Children(func() {
-		if d.wsRename == id {
-			d.projectRenameRow(c, server, workspace)
-		} else {
-			row := clientui.ProjectRow(c, clientui.ProjectRowOptions{
-				Key: id, Name: workspace.Name, Root: workspace.Root,
-				Active:   *menuOpen,
-				OnToggle: func() { d.toggleProject(id) },
-				Actions: func() {
-					more := clientui.QuietIcon(c, "ws-more-"+id, msg(c, "sidebar.projectMenu", nil),
-						msg(c, "sidebar.projectMenu", nil), icons.Ellipsis)
-					more.PopoverMenuButton(func(m *ui.Menu) {
-						d.projectManagementMenu(c, m, server, workspace)
-					}, clientui.SidebarMenuButtonOptions(t, menuOpen))
-					newLabel := msg(c, "shell.newSessionIn", map[string]any{"workspace": workspace.Name})
-					if clientui.QuietIcon(c, "ws-new-"+id, newLabel, newLabel, icons.MessageCirclePlus).
-						Disabled(d.sessionCreating).Clicked() {
-						d.startDraft(id)
-					}
-				},
-			})
-			row.PopoverMenu(func(m *ui.Menu) {
-				d.projectContextMenu(c, m, server, workspace)
-			}, clientui.SidebarContextMenuOptions(t))
-		}
+		row := clientui.ProjectRow(c, clientui.ProjectRowOptions{
+			Key: id, Name: workspace.Name, Root: workspace.Root,
+			Roots:          workspaceRootPaths(workspace),
+			PrimaryMissing: workspacePrimaryUnavailable(workspace),
+			Active:         *menuOpen,
+			OnToggle:       func() { d.toggleProject(id) },
+			Actions: func() {
+				more := clientui.QuietIcon(c, "ws-more-"+id, msg(c, "sidebar.projectMenu", nil),
+					msg(c, "sidebar.projectMenu", nil), icons.Ellipsis)
+				more.PopoverMenuButton(func(m *ui.Menu) {
+					d.projectManagementMenu(c, m, server, workspace)
+				}, clientui.SidebarMenuButtonOptions(t, menuOpen))
+				newLabel := msg(c, "shell.newSessionIn", map[string]any{"workspace": workspace.Name})
+				tip := newLabel
+				if reason := workspacePrimaryDisabledLabel(workspace); reason != "" {
+					newLabel = reason
+					tip = reason
+				}
+				if clientui.QuietIcon(c, "ws-new-"+id, newLabel, tip, icons.MessageCirclePlus).
+					Disabled(d.sessionCreating || workspacePrimaryUnavailable(workspace)).Clicked() {
+					d.prepareProjectDraft(id)
+				}
+			},
+		})
+		row.PopoverMenu(func(m *ui.Menu) {
+			d.projectContextMenu(c, m, server, workspace)
+		}, clientui.SidebarContextMenuOptions(t))
 		if collapsed {
 			return
 		}
@@ -1405,11 +1414,18 @@ func sidebarMenuState(menus *map[string]*bool, id string) *bool {
 func (d *Desktop) projectContextMenu(c *ui.Context, m *ui.Menu, server *clientcore.ServerCore, workspace clientcore.Workspace) {
 	id := string(workspace.ID)
 	if m.Item(msg(c, "shell.newSessionIn", map[string]any{"workspace": workspace.Name})).
-		Disabled(d.sessionCreating).Chosen() {
-		d.startDraft(id)
+		Disabled(d.sessionCreating || workspacePrimaryUnavailable(workspace)).Chosen() {
+		d.prepareProjectDraft(id)
 	}
-	if m.Item(msg(c, "sidebar.viewFiles", nil)).Chosen() {
-		d.showWorkspaceFiles(id)
+	roots := workspaceRootPaths(workspace)
+	if len(roots) == 0 {
+		m.Item(msg(c, "sidebar.viewFiles", nil)).Disabled(true)
+	}
+	for _, r := range roots {
+		label := msg(c, "project.viewFilesIn", map[string]any{"path": r})
+		if m.Item(label).Disabled(workspacePrimaryUnavailable(workspace)).Chosen() {
+			d.showWorkspaceFilesInRoot(id, r)
+		}
 	}
 	m.Separator()
 	d.projectManagementMenu(c, m, server, workspace)
@@ -1417,19 +1433,11 @@ func (d *Desktop) projectContextMenu(c *ui.Context, m *ui.Menu, server *clientco
 
 func (d *Desktop) projectManagementMenu(c *ui.Context, m *ui.Menu, server *clientcore.ServerCore, workspace clientcore.Workspace) {
 	id := string(workspace.ID)
-	if m.Item(msg(c, "sidebar.renameProject", nil)).ID("rename-" + id).Chosen() {
-		d.wsRename = id
-		d.wsRenameDraft = workspace.Name
+	if m.Item(msg(c, "project.editor.edit", nil)).ID("edit-" + id).Icon(icons.MenuPencil()).Chosen() {
 		d.clearProjectDelete()
+		d.openProjectEditorEdit(workspace)
 	}
-	if m.Item(msg(c, "sidebar.changeFolder", nil)).ID("folder-" + id).Chosen() {
-		d.mu.Lock()
-		d.settingsNav = settingsPage("workspaces")
-		d.mu.Unlock()
-		d.startWorkspaceRelocation(workspace)
-		d.openSettings()
-	}
-	if m.Item(msg(c, "sidebar.copyProjectPath", nil)).ID("copy-" + id).Chosen() {
+	if m.Item(msg(c, "sidebar.copyProjectPath", nil)).ID("copy-" + id).Disabled(workspace.Root == "").Chosen() {
 		d.copySidebarText(c, workspace.Root)
 	}
 	if m.Item(msg(c, "sidebar.manageProjects", nil)).ID("manage-" + id).Chosen() {
@@ -1440,7 +1448,6 @@ func (d *Desktop) projectManagementMenu(c *ui.Context, m *ui.Menu, server *clien
 	}
 	m.Separator()
 	if m.Item(msg(c, "sidebar.deleteProject", nil)).ID("delete-" + id).Danger().Chosen() {
-		d.wsRename = ""
 		d.requestProjectDelete(workspace)
 	}
 }
@@ -1494,46 +1501,10 @@ func (d *Desktop) projectDeleteDialog(c *ui.Context) {
 	}
 }
 
-// projectRenameRow is the project rename's inline editor.
-func (d *Desktop) projectRenameRow(c *ui.Context, server *clientcore.ServerCore, workspace clientcore.Workspace) {
-	input := ui.TextInput(c.Key("ws-rename-input"), &d.wsRenameDraft).Grow(1).Height(32).
-		Label(msg(c, "sidebar.projectName", nil)).AutoFocus().
-		OnTextKey(func(k ui.TextKey) bool {
-			switch k.Key {
-			case ui.KeyEnter:
-				d.saveProjectRename(server, workspace)
-				return true
-			case ui.KeyEscape:
-				d.wsRename = ""
-				return true
-			}
-			return false
-		})
-	if input.FocusLeft() {
-		d.saveProjectRename(server, workspace)
-	}
-}
-
-// saveProjectRename applies the draft through the connection, off the UI
-// thread; the workspace event closes the row.
-func (d *Desktop) saveProjectRename(server *clientcore.ServerCore, workspace clientcore.Workspace) {
-	name := strings.TrimSpace(d.wsRenameDraft)
-	d.wsRename = ""
-	if name == "" || name == workspace.Name {
-		return
-	}
-	d.sidebarError = ""
-	go func() {
-		if _, err := server.Connection().UpdateWorkspace(context.Background(), workspace.ID,
-			clientcore.UpdateWorkspaceName(workspace.Revision, name)); err != nil {
-			d.onMain(func() { d.sidebarError = err.Error() })
-		}
-	}()
-}
-
 // deleteProject deletes the project's managed state, off the UI thread.
 func (d *Desktop) deleteProject(workspace clientcore.Workspace) {
 	d.clearProjectDelete()
+	d.closeProjectEditor()
 	server, _, ok := d.activeServer()
 	if !ok {
 		return
@@ -2064,7 +2035,7 @@ func (d *Desktop) selectServer(serverID string) {
 	d.titleHints = nil
 	d.filter = ""
 	d.filterOpen = false
-	d.wsRename = ""
+	d.closeProjectEditor()
 	d.clearProjectDelete()
 	d.sessionRename = ""
 	d.clearSessionDelete()

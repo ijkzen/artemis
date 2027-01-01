@@ -60,6 +60,8 @@ var (
 	Folder = mustIcon("folder.svg")
 	// FolderOpen is an expanded project.
 	FolderOpen = mustIcon("folder-open.svg")
+	// FolderPlus is the add-folder row in the project folder editor.
+	FolderPlus = mustIcon("folder-plus.svg")
 	// Folders is the file navigation toggle (ZCode FoldersIcon).
 	Folders = mustIcon("folders.svg")
 	// Files marks the empty file tree (ZCode Files icon).

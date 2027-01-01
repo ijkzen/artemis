@@ -1,6 +1,8 @@
 package mobileui
 
 import (
+	"github.com/egoist/mygo/ui"
+
 	"net/http"
 	"testing"
 	"time"
@@ -38,8 +40,11 @@ func TestMobileDraftSurvivesAFailedCreate(t *testing.T) {
 	if err := h.tt.Click("New session"); err != nil {
 		t.Fatalf("open a draft: %v", err)
 	}
-	h.tt.Advance(300 * time.Millisecond)
-	h.tt.Frame()
+	awaitMobile(t, h.tt, func(tt *ui.Tester) bool {
+		_, active := h.m.draftActive()
+		return active
+	}, "the prepared draft page")
+	settleMobileRoute(h.tt)
 	if err := h.tt.Click("Message the agent…"); err != nil {
 		t.Fatalf("focus the draft composer: %v", err)
 	}

@@ -2,9 +2,7 @@ package clientcore
 
 import (
 	"context"
-	"path/filepath"
 	"sort"
-	"strings"
 
 	"github.com/ijkzen/artemis/internal/clientkit"
 	"github.com/ijkzen/artemis/protocol"
@@ -419,14 +417,12 @@ func (s *ServerCore) applyWorkspaceEventLocked(envelope protocol.EventEnvelope) 
 		s.workspaces = append(s.workspaces, payload.Workspace)
 	case *protocol.WorkspaceUpdatedData:
 		updated := payload.Workspace
-		oldRoot := ""
 		found := false
 		for i, workspace := range s.workspaces {
 			if workspace.ID == updated.ID {
 				if workspace.Revision > updated.Revision {
 					return
 				}
-				oldRoot = workspace.Root
 				s.workspaces[i] = updated
 				found = true
 				break
@@ -434,18 +430,6 @@ func (s *ServerCore) applyWorkspaceEventLocked(envelope protocol.EventEnvelope) 
 		}
 		if !found {
 			s.workspaces = append(s.workspaces, updated)
-		}
-		if oldRoot != "" && oldRoot != updated.Root {
-			for i := range s.summaries.items {
-				if s.summaries.items[i].WorkspaceID == updated.ID {
-					s.summaries.items[i].Directory = relocatedClientDirectory(s.summaries.items[i].Directory, oldRoot, updated.Root)
-				}
-			}
-			for _, state := range s.sessions {
-				if state.projection.Session.WorkspaceID == updated.ID {
-					state.projection.Session.Directory = relocatedClientDirectory(state.projection.Session.Directory, oldRoot, updated.Root)
-				}
-			}
 		}
 	case *protocol.WorkspaceDeletedData:
 		workspaceID := protocol.ID(payload.WorkspaceID)
@@ -498,14 +482,6 @@ func sessionsWithoutWorkspace(sessions []protocol.Session, workspaceID protocol.
 	return kept
 }
 
-func relocatedClientDirectory(directory, oldRoot, newRoot string) string {
-	rel, err := filepath.Rel(oldRoot, directory)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
-		return directory
-	}
-	return filepath.Join(newRoot, rel)
-}
-
 // applySummaryLevelEventLocked updates an unfocused session's summary row
 // and fires the intents transient asks and terminal executions always feed.
 func (s *ServerCore) applySummaryLevelEventLocked(session protocol.ID, envelope protocol.EventEnvelope) {
@@ -513,6 +489,23 @@ func (s *ServerCore) applySummaryLevelEventLocked(session protocol.ID, envelope 
 	switch envelope.Type {
 	case protocol.EventSessionCreated, protocol.EventSessionForked:
 		s.upsertSummaryFromEventLocked(session, envelope)
+	case protocol.EventSessionMoved:
+		var moved protocol.SessionMovedData
+		if decodeInto(envelope, &moved) {
+			for i := range s.summaries.items {
+				if s.summaries.items[i].ID == session {
+					s.summaries.items[i].Directory = moved.Directory
+					s.summaries.items[i].WorktreeRoot = protocol.OptString{}
+					s.summaries.items[i].DirectoryAvailable = protocol.OptBool{}
+					s.summaries.items[i].Updated = envelope.Created
+				}
+			}
+			if st, ok := s.sessions[session]; ok {
+				st.projection.Session.Directory = moved.Directory
+				st.projection.Session.WorktreeRoot = protocol.OptString{}
+				st.projection.Session.DirectoryAvailable = protocol.OptBool{}
+			}
+		}
 	case protocol.EventSessionRenamed:
 		var renamed protocol.SessionRenamedData
 		if decodeInto(envelope, &renamed) {

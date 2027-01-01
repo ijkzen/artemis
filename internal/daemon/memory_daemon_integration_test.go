@@ -120,7 +120,7 @@ func TestDaemonMemoryEndToEndInjectionExtractionAndWireCleanliness(t *testing.T)
 	}
 
 	ctx := context.Background()
-	ws, err := api.CreateWorkspace(ctx, &protocol.CreateWorkspaceRequest{Root: wsRoot})
+	ws, err := api.CreateWorkspace(ctx, &protocol.CreateWorkspaceRequest{Root: protocol.NewOptString(wsRoot)})
 	if err != nil {
 		t.Fatalf("CreateWorkspace: %v", err)
 	}

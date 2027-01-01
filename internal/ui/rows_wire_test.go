@@ -489,6 +489,8 @@ func (f *wireServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"sha256:0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"))
 	case r.URL.Path == "/api/v1/workspaces":
 		writeRawJSON(w, http.StatusOK, `{"items":[{"id":"`+wireWorkspace+`","root":"/repo","name":"repo","revision":1,"created":5}]}`)
+	case strings.HasSuffix(r.URL.Path, "/prepare-session") && r.Method == http.MethodPost:
+		writeRawJSON(w, http.StatusOK, `{"workspace":{"id":"`+wireWorkspace+`","root":"/repo","roots":[{"root":"/repo","isPrimary":true}],"name":"repo","revision":1,"created":5},"directory":"/repo","additionalDirectories":[]}`)
 	case r.URL.Path == "/api/v1/sessions" && r.Method == http.MethodGet:
 		f.mu.Lock()
 		body := f.summaries

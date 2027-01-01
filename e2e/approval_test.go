@@ -58,10 +58,11 @@ func TestApprovalAllowOnceRunsTheTool(t *testing.T) {
 
 	approvalAskAndOpen(f, "read the env file")
 
-	// While the ask is pending the shell marks it with the pending chip.
+	// While a single ask is pending the dock itself is the pending surface
+	// (pending-chip only appears beside it when more asks queue behind).
 	tree := f.client.tree(f.winID)
-	if tree.byKey("pending-chip") == nil && !tree.hasText("pending") {
-		t.Error("no pending marker while the approval is open")
+	if tree.byKey("approval-options") == nil {
+		t.Error("approval dock not visible while the approval is open")
 	}
 
 	// Allow is the preselected first option: one press submits.

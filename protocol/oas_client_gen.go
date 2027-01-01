@@ -414,10 +414,11 @@ type Invoker interface {
 	CreateSkillDefinition(ctx context.Context, request *SkillDefinitionWriteRequest, params CreateSkillDefinitionParams) (*SkillDefinition, error)
 	// CreateWorkspace invokes createWorkspace operation.
 	//
-	// Registers an existing directory as a workspace. Symlinks are resolved; the canonical absolute path
-	// is the workspace's identity, and one root has at most one workspace. Errors: `400 invalid_root` when
-	// the path is not an existing directory, `409 workspace_exists` when its canonical root is already
-	// registered.
+	// Registers a project workspace with 0 or more directories (`roots`, `primaryRoot`, optional `name`)
+	// or the legacy single `root`. Symlinks are resolved and duplicate paths removed in order; nested
+	// paths and sharing the same directory across different projects are allowed. The project gets a fresh
+	// stable ID and never reuses an existing workspace. Errors: `400 invalid_root` when a root is not an
+	// existing directory, `400 invalid_primary_root` when `primaryRoot` is not among `roots`.
 	//
 	// POST /api/v1/workspaces
 	CreateWorkspace(ctx context.Context, request *CreateWorkspaceRequest) (*Workspace, error)
@@ -1108,6 +1109,17 @@ type Invoker interface {
 	//
 	// PATCH /api/v1/workspaces/{id}/skill-definitions/{skill}
 	PatchSkillDefinition(ctx context.Context, request *SkillDefinitionPatch, params PatchSkillDefinitionParams) (*SkillDefinition, error)
+	// PrepareWorkspaceSession invokes prepareWorkspaceSession operation.
+	//
+	// Resolves the directory a new session in this project starts in. An empty (0-root) project gets
+	// `<stateDir>/workspaces/<id>` created and recorded as its sole primary root; a configured primary
+	// root is only checked and never recreated. Fails with `409 primary_root_missing` when the primary
+	// root is deleted, moved, or not a directory, and `409 primary_root_unavailable` when it cannot be
+	// accessed. Does not create a session. Errors: `404 workspace_not_found`, `409 workspace_managed`,
+	// `409 primary_root_missing`, `409 primary_root_unavailable`.
+	//
+	// POST /api/v1/workspaces/{id}/prepare-session
+	PrepareWorkspaceSession(ctx context.Context, params PrepareWorkspaceSessionParams) (*PrepareWorkspaceSessionResponse, error)
 	// PromoteInboxItem invokes promoteInboxItem operation.
 	//
 	// Makes the pending item the next one the session delivers: it appends `inbox.promoted`, interrupts a
@@ -1281,6 +1293,16 @@ type Invoker interface {
 	//
 	// POST /api/v1/maintenance/projections
 	RunProjectionMaintenance(ctx context.Context, request *ProjectionMaintenanceRequest) (*ProjectionMaintenanceReport, error)
+	// SearchWorkspaceFiles invokes searchWorkspaceFiles operation.
+	//
+	// Fuzzy/substring search over files inside one project root (`root` query parameter, default primary
+	// root; for worktree sessions the session `Directory` is also allowed when `sessionID` is passed).
+	// Ignores `.git` and respects `.gitignore`, returns up to `limit` entries (default 50, max 100).
+	// Errors: `404 workspace_not_found`, `400 invalid_root` when `root` is not an allowed root of this
+	// workspace.
+	//
+	// GET /api/v1/workspaces/{id}/files/search
+	SearchWorkspaceFiles(ctx context.Context, params SearchWorkspaceFilesParams) (*WorkspaceFileSearchList, error)
 	// SetAutomationEnabled invokes setAutomationEnabled operation.
 	//
 	// Pauses an active task or resumes a paused one. Errors: `404 automation_not_found`,
@@ -2305,6 +2327,27 @@ func (c *Client) sendCreateAgentDefinition(ctx context.Context, request *AgentDe
 	pathParts[2] = "/agents"
 	uri.AddPathParts(u, pathParts[:]...)
 
+	stage = "EncodeQueryParams"
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "root" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "root",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Root.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
+
 	stage = "EncodeRequest"
 	r, err := ht.NewRequest(ctx, "POST", u)
 	if err != nil {
@@ -2675,6 +2718,27 @@ func (c *Client) sendCreateCommandDefinition(ctx context.Context, request *Comma
 	}
 	pathParts[2] = "/command-definitions"
 	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeQueryParams"
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "root" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "root",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Root.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
 
 	stage = "EncodeRequest"
 	r, err := ht.NewRequest(ctx, "POST", u)
@@ -3416,6 +3480,27 @@ func (c *Client) sendCreateSkillDefinition(ctx context.Context, request *SkillDe
 	pathParts[2] = "/skill-definitions"
 	uri.AddPathParts(u, pathParts[:]...)
 
+	stage = "EncodeQueryParams"
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "root" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "root",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Root.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
+
 	stage = "EncodeRequest"
 	r, err := ht.NewRequest(ctx, "POST", u)
 	if err != nil {
@@ -3450,10 +3535,11 @@ func (c *Client) sendCreateSkillDefinition(ctx context.Context, request *SkillDe
 
 // CreateWorkspace invokes createWorkspace operation.
 //
-// Registers an existing directory as a workspace. Symlinks are resolved; the canonical absolute path
-// is the workspace's identity, and one root has at most one workspace. Errors: `400 invalid_root` when
-// the path is not an existing directory, `409 workspace_exists` when its canonical root is already
-// registered.
+// Registers a project workspace with 0 or more directories (`roots`, `primaryRoot`, optional `name`)
+// or the legacy single `root`. Symlinks are resolved and duplicate paths removed in order; nested
+// paths and sharing the same directory across different projects are allowed. The project gets a fresh
+// stable ID and never reuses an existing workspace. Errors: `400 invalid_root` when a root is not an
+// existing directory, `400 invalid_primary_root` when `primaryRoot` is not among `roots`.
 //
 // POST /api/v1/workspaces
 func (c *Client) CreateWorkspace(ctx context.Context, request *CreateWorkspaceRequest) (*Workspace, error) {
@@ -3716,6 +3802,27 @@ func (c *Client) sendDeleteAgentDefinition(ctx context.Context, params DeleteAge
 		pathParts[3] = encoded
 	}
 	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeQueryParams"
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "root" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "root",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Root.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
 
 	stage = "EncodeRequest"
 	r, err := ht.NewRequest(ctx, "DELETE", u)
@@ -4163,6 +4270,27 @@ func (c *Client) sendDeleteCommandDefinition(ctx context.Context, params DeleteC
 		pathParts[3] = encoded
 	}
 	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeQueryParams"
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "root" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "root",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Root.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
 
 	stage = "EncodeRequest"
 	r, err := ht.NewRequest(ctx, "DELETE", u)
@@ -5110,6 +5238,27 @@ func (c *Client) sendDeleteSkillDefinition(ctx context.Context, params DeleteSki
 		pathParts[3] = encoded
 	}
 	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeQueryParams"
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "root" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "root",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Root.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
 
 	stage = "EncodeRequest"
 	r, err := ht.NewRequest(ctx, "DELETE", u)
@@ -7754,6 +7903,43 @@ func (c *Client) sendGetWorkspaceFileContent(ctx context.Context, params GetWork
 			return res, errors.Wrap(err, "encode query")
 		}
 	}
+	{
+		// Encode "root" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "root",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Root.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "sessionID" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "sessionID",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.SessionID.Get(); ok {
+				if unwrapped := string(val); true {
+					return e.EncodeValue(conv.StringToString(unwrapped))
+				}
+				return nil
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
 	u.RawQuery = q.Values().Encode()
 
 	stage = "EncodeRequest"
@@ -8186,6 +8372,27 @@ func (c *Client) sendListAgentDefinitions(ctx context.Context, params ListAgentD
 	pathParts[2] = "/agents"
 	uri.AddPathParts(u, pathParts[:]...)
 
+	stage = "EncodeQueryParams"
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "root" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "root",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Root.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
+
 	stage = "EncodeRequest"
 	r, err := ht.NewRequest(ctx, "GET", u)
 	if err != nil {
@@ -8474,6 +8681,27 @@ func (c *Client) sendListCommandDefinitions(ctx context.Context, params ListComm
 	}
 	pathParts[2] = "/command-definitions"
 	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeQueryParams"
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "root" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "root",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Root.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
 
 	stage = "EncodeRequest"
 	r, err := ht.NewRequest(ctx, "GET", u)
@@ -10238,6 +10466,27 @@ func (c *Client) sendListSkillDefinitions(ctx context.Context, params ListSkillD
 	pathParts[2] = "/skill-definitions"
 	uri.AddPathParts(u, pathParts[:]...)
 
+	stage = "EncodeQueryParams"
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "root" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "root",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Root.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
+
 	stage = "EncodeRequest"
 	r, err := ht.NewRequest(ctx, "GET", u)
 	if err != nil {
@@ -10341,6 +10590,30 @@ func (c *Client) sendListWorkspaceCommands(ctx context.Context, params ListWorks
 	}
 	pathParts[2] = "/commands"
 	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeQueryParams"
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "sessionID" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "sessionID",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.SessionID.Get(); ok {
+				if unwrapped := string(val); true {
+					return e.EncodeValue(conv.StringToString(unwrapped))
+				}
+				return nil
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
 
 	stage = "EncodeRequest"
 	r, err := ht.NewRequest(ctx, "GET", u)
@@ -10501,6 +10774,43 @@ func (c *Client) sendListWorkspaceFiles(ctx context.Context, params ListWorkspac
 			return res, errors.Wrap(err, "encode query")
 		}
 	}
+	{
+		// Encode "root" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "root",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Root.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "sessionID" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "sessionID",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.SessionID.Get(); ok {
+				if unwrapped := string(val); true {
+					return e.EncodeValue(conv.StringToString(unwrapped))
+				}
+				return nil
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
 	u.RawQuery = q.Values().Encode()
 
 	stage = "EncodeRequest"
@@ -10606,6 +10916,30 @@ func (c *Client) sendListWorkspaceSkills(ctx context.Context, params ListWorkspa
 	}
 	pathParts[2] = "/skills"
 	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeQueryParams"
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "sessionID" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "sessionID",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.SessionID.Get(); ok {
+				if unwrapped := string(val); true {
+					return e.EncodeValue(conv.StringToString(unwrapped))
+				}
+				return nil
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
 
 	stage = "EncodeRequest"
 	r, err := ht.NewRequest(ctx, "GET", u)
@@ -11637,6 +11971,27 @@ func (c *Client) sendPatchAgentDefinition(ctx context.Context, request *AgentDef
 	}
 	uri.AddPathParts(u, pathParts[:]...)
 
+	stage = "EncodeQueryParams"
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "root" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "root",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Root.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
+
 	stage = "EncodeRequest"
 	r, err := ht.NewRequest(ctx, "PATCH", u)
 	if err != nil {
@@ -11762,6 +12117,27 @@ func (c *Client) sendPatchCommandDefinition(ctx context.Context, request *Comman
 		pathParts[3] = encoded
 	}
 	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeQueryParams"
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "root" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "root",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Root.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
 
 	stage = "EncodeRequest"
 	r, err := ht.NewRequest(ctx, "PATCH", u)
@@ -11976,6 +12352,27 @@ func (c *Client) sendPatchSkillDefinition(ctx context.Context, request *SkillDef
 	}
 	uri.AddPathParts(u, pathParts[:]...)
 
+	stage = "EncodeQueryParams"
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "root" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "root",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Root.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
+
 	stage = "EncodeRequest"
 	r, err := ht.NewRequest(ctx, "PATCH", u)
 	if err != nil {
@@ -12001,6 +12398,113 @@ func (c *Client) sendPatchSkillDefinition(ctx context.Context, request *SkillDef
 
 	stage = "DecodeResponse"
 	result, err := decodePatchSkillDefinitionResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// PrepareWorkspaceSession invokes prepareWorkspaceSession operation.
+//
+// Resolves the directory a new session in this project starts in. An empty (0-root) project gets
+// `<stateDir>/workspaces/<id>` created and recorded as its sole primary root; a configured primary
+// root is only checked and never recreated. Fails with `409 primary_root_missing` when the primary
+// root is deleted, moved, or not a directory, and `409 primary_root_unavailable` when it cannot be
+// accessed. Does not create a session. Errors: `404 workspace_not_found`, `409 workspace_managed`,
+// `409 primary_root_missing`, `409 primary_root_unavailable`.
+//
+// POST /api/v1/workspaces/{id}/prepare-session
+func (c *Client) PrepareWorkspaceSession(ctx context.Context, params PrepareWorkspaceSessionParams) (*PrepareWorkspaceSessionResponse, error) {
+	res, err := c.sendPrepareWorkspaceSession(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendPrepareWorkspaceSession(ctx context.Context, params PrepareWorkspaceSessionParams) (res *PrepareWorkspaceSessionResponse, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("prepareWorkspaceSession"),
+		semconv.HTTPRequestMethodKey.String("POST"),
+		semconv.URLTemplateKey.String("/api/v1/workspaces/{id}/prepare-session"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, PrepareWorkspaceSessionOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/api/v1/workspaces/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/prepare-session"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodePrepareWorkspaceSessionResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}
@@ -14103,6 +14607,187 @@ func (c *Client) sendRunProjectionMaintenance(ctx context.Context, request *Proj
 	return result, nil
 }
 
+// SearchWorkspaceFiles invokes searchWorkspaceFiles operation.
+//
+// Fuzzy/substring search over files inside one project root (`root` query parameter, default primary
+// root; for worktree sessions the session `Directory` is also allowed when `sessionID` is passed).
+// Ignores `.git` and respects `.gitignore`, returns up to `limit` entries (default 50, max 100).
+// Errors: `404 workspace_not_found`, `400 invalid_root` when `root` is not an allowed root of this
+// workspace.
+//
+// GET /api/v1/workspaces/{id}/files/search
+func (c *Client) SearchWorkspaceFiles(ctx context.Context, params SearchWorkspaceFilesParams) (*WorkspaceFileSearchList, error) {
+	res, err := c.sendSearchWorkspaceFiles(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendSearchWorkspaceFiles(ctx context.Context, params SearchWorkspaceFilesParams) (res *WorkspaceFileSearchList, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("searchWorkspaceFiles"),
+		semconv.HTTPRequestMethodKey.String("GET"),
+		semconv.URLTemplateKey.String("/api/v1/workspaces/{id}/files/search"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, SearchWorkspaceFilesOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/api/v1/workspaces/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/files/search"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeQueryParams"
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "root" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "root",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Root.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "sessionID" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "sessionID",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.SessionID.Get(); ok {
+				if unwrapped := string(val); true {
+					return e.EncodeValue(conv.StringToString(unwrapped))
+				}
+				return nil
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "query" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "query",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Query.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "limit" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "limit",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Limit.Get(); ok {
+				return e.EncodeValue(conv.IntToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeSearchWorkspaceFilesResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
 // SetAutomationEnabled invokes setAutomationEnabled operation.
 //
 // Pauses an active task or resumes a paused one. Errors: `404 automation_not_found`,
@@ -14504,6 +15189,27 @@ func (c *Client) sendUpdateAgentDefinition(ctx context.Context, request *AgentDe
 	}
 	uri.AddPathParts(u, pathParts[:]...)
 
+	stage = "EncodeQueryParams"
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "root" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "root",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Root.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
+
 	stage = "EncodeRequest"
 	r, err := ht.NewRequest(ctx, "PUT", u)
 	if err != nil {
@@ -14734,6 +15440,27 @@ func (c *Client) sendUpdateCommandDefinition(ctx context.Context, request *Comma
 		pathParts[3] = encoded
 	}
 	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeQueryParams"
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "root" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "root",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Root.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
 
 	stage = "EncodeRequest"
 	r, err := ht.NewRequest(ctx, "PUT", u)

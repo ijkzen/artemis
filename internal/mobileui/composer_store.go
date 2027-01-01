@@ -306,6 +306,9 @@ func (co *mobileComposer) RestoreDraft(text string, document json.RawMessage) {
 // onKey handles the editor's local keys: Up and Down walk the recorded
 // prompt history when the slash panel is not taking the keys.
 func (co *mobileComposer) onKey(key ui.Key, mods ui.Modifiers) bool {
+	if co.handleFileMentionKey(key, mods) {
+		return true
+	}
 	switch key {
 	case ui.KeyUp:
 		if mods == 0 && !co.slashActive() {

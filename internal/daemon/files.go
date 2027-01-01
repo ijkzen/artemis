@@ -71,7 +71,11 @@ func (h *Handler) ListWorkspaceFiles(ctx context.Context, params protocol.ListWo
 	if err != nil {
 		return nil, notFound(err, "workspace_not_found", "workspace not found")
 	}
-	jail, err := filesJail(workspace.Root)
+	root, err := h.resolveWorkspaceFileRoot(ctx, workspace, params.Root.Or(""), string(params.SessionID.Or("")))
+	if err != nil {
+		return nil, err
+	}
+	jail, err := filesJail(root)
 	if err != nil {
 		return nil, err
 	}
@@ -148,7 +152,11 @@ func (h *Handler) GetWorkspaceFileContent(ctx context.Context, params protocol.G
 	if err != nil {
 		return nil, notFound(err, "workspace_not_found", "workspace not found")
 	}
-	jail, err := filesJail(workspace.Root)
+	root, err := h.resolveWorkspaceFileRoot(ctx, workspace, params.Root.Or(""), string(params.SessionID.Or("")))
+	if err != nil {
+		return nil, err
+	}
+	jail, err := filesJail(root)
 	if err != nil {
 		return nil, err
 	}

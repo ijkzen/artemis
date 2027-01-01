@@ -391,7 +391,8 @@ func TestMobileSessionListChineseHighContrast(t *testing.T) {
 	if err := h.tt.Click("新建会话"); err != nil {
 		t.Fatalf("Chinese New session click: %v", err)
 	}
-	h.tt.Frame()
+	awaitMobile(t, h.tt, func(tt *ui.Tester) bool { return h.m.topRoute().draft }, "the Chinese draft route")
+	settleMobileRoute(h.tt)
 	if top := h.m.topRoute(); !top.draft {
 		t.Fatalf("Chinese primary path did not open a draft: %+v", top)
 	}
@@ -716,8 +717,11 @@ func TestMobileSessionListEmptyStateHasNoContentCTA(t *testing.T) {
 
 			// The single top-bar button still opens the workspace's draft.
 			tt.ClickAt(topBtn.Bounds.X+topBtn.Bounds.W/2, topBtn.Bounds.Y+topBtn.Bounds.H/2)
-			tt.Advance(300 * time.Millisecond)
-			tt.Frame()
+			awaitMobile(t, tt, func(tt *ui.Tester) bool {
+				top, active := h.m.draftActive()
+				return active && top.workspace == tc.workspace
+			}, "the prepared top-bar draft")
+			settleMobileRoute(tt)
 			if top, active := h.m.draftActive(); !active || top.workspace != tc.workspace {
 				t.Fatalf("tapping top-bar + did not open draft for %v: %+v active=%v", tc.workspace, top, active)
 			}

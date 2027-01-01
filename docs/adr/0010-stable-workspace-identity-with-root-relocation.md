@@ -1,6 +1,6 @@
 # Stable workspace identity with root relocation
 
-**Status:** accepted (2026-12-08)
+**Status:** accepted (2026-12-08); amended by [ADR-0043](0043-multi-directory-projects.md) (2027-01-01)
 
 A workspace has a stable ID independent of its canonical root path. Renaming its optional, non-unique display name and relocating its root are updates to that same workspace, not delete-and-recreate operations. Relocation preserves configuration and history, does not move user files, rebases session directories beneath the old root by relative path, and leaves sessions outside it unchanged. The old root may be missing, but the new root must be an existing, unregistered directory; active executions, jobs, and PTYs block relocation. Updates carry the workspace revision they read so concurrent clients cannot silently overwrite one another.
 

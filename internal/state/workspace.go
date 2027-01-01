@@ -15,11 +15,13 @@ import (
 
 // Workspace errors, matched with errors.Is.
 var (
-	// ErrWorkspaceExists reports that a workspace is already registered for
-	// the canonical root.
+	// ErrWorkspaceExists is a legacy error kept for callers matching old store
+	// behavior; multi-root projects no longer reject a shared directory.
 	ErrWorkspaceExists = errors.New("state: a workspace is already registered for this root")
 	// ErrRootInvalid reports a root that is not an existing directory.
 	ErrRootInvalid = errors.New("state: workspace root must be an existing directory")
+	// ErrInvalidPrimaryRoot reports a primaryRoot that is not among roots.
+	ErrInvalidPrimaryRoot = errors.New("state: primary root must be one of the project roots")
 	// ErrWorkspaceConflict reports an update against a stale workspace revision.
 	ErrWorkspaceConflict = errors.New("state: workspace revision conflict")
 	// ErrNotFound reports that no row has the requested ID.
@@ -33,10 +35,23 @@ var (
 // loose-task workspace. Clients localize the section title themselves.
 const looseWorkspaceName = "Tasks"
 
-// Workspace is one registered root directory with a stable ID.
+// DefaultProjectName is the server-side fallback name for a 0-root project
+// when neither name nor defaultName is supplied.
+const DefaultProjectName = "New project"
+
+// WorkspaceRoot is one project directory in stored order.
+type WorkspaceRoot struct {
+	Root      string
+	IsPrimary bool
+}
+
+// Workspace is one project container with a stable ID and 0..n roots. Root is
+// the primary root (or "" for a 0-root project) and always equals the entry
+// marked IsPrimary in Roots.
 type Workspace struct {
 	ID         string
 	Root       string
+	Roots      []WorkspaceRoot
 	Name       string
 	CustomName bool
 	Revision   int64
@@ -48,53 +63,89 @@ type Workspace struct {
 	Model string
 }
 
-// WorkspaceUpdate is one optimistic display-name or root update.
+// WorkspaceCreate describes a new project with 0..n roots. Roots takes
+// precedence when non-nil; otherwise a non-empty Root is the single root.
+type WorkspaceCreate struct {
+	Root        string
+	Roots       []string
+	PrimaryRoot string
+	Name        string
+	DefaultName string
+}
+
+// WorkspaceUpdate is one optimistic display-name, roots, or primary-root
+// update. Root (legacy relocation) rebases session directories beneath the
+// old primary root; Roots/PrimaryRoot never touch existing session directories.
 type WorkspaceUpdate struct {
 	BaseRevision int64
 	Name         *string
 	Root         *string
+	Roots        *[]string
+	PrimaryRoot  *string
 }
 
-// RegisterWorkspace registers root as a workspace and returns it. root must
-// name an existing directory; symlinks are resolved, and the canonical path
-// becomes the workspace identity. Registering a second path that resolves to
-// the same directory returns an error wrapping ErrWorkspaceExists.
+// RegisterWorkspace registers one directory root as a single-root workspace.
+// Multiple workspaces may share the same canonical root.
 func (s *Store) RegisterWorkspace(ctx context.Context, root string) (*Workspace, error) {
-	canonical, err := canonicalRoot(root)
+	return s.CreateWorkspace(ctx, WorkspaceCreate{Roots: []string{root}})
+}
+
+// CreateWorkspace creates a project with 0..n canonical roots (deduplicated
+// in order, nested roots allowed) and one primary root. It always creates a
+// new workspace row and never reuses an existing one.
+func (s *Store) CreateWorkspace(ctx context.Context, input WorkspaceCreate) (*Workspace, error) {
+	rawRoots := input.Roots
+	if rawRoots == nil && input.Root != "" {
+		rawRoots = []string{input.Root}
+	}
+	roots, err := canonicalRootsDedup(rawRoots)
 	if err != nil {
 		return nil, err
 	}
+	primary, err := resolveCreatePrimary(roots, input.PrimaryRoot)
+	if err != nil {
+		return nil, err
+	}
+	name := strings.TrimSpace(input.Name)
+	custom := name != ""
+	if !custom {
+		name = autoProjectName(roots, input.DefaultName)
+	}
 	workspace := &Workspace{
-		ID:        protocol.NewID(protocol.PrefixWorkspace),
-		Root:      canonical,
-		Name:      filepath.Base(canonical),
-		Revision:  1,
-		CreatedMs: nowMs(),
+		ID:         protocol.NewID(protocol.PrefixWorkspace),
+		Root:       primary,
+		Name:       name,
+		CustomName: custom,
+		Revision:   1,
+		CreatedMs:  nowMs(),
 	}
 	err = s.write(ctx, func(ctx context.Context, w *writeTx) error {
-		var exists int
-		err := w.tx.QueryRowContext(ctx,
-			`SELECT 1 FROM workspaces WHERE root = ?`, canonical,
-		).Scan(&exists)
-		switch {
-		case err == nil:
-			return fmt.Errorf("%w: %s", ErrWorkspaceExists, canonical)
-		case !errors.Is(err, sql.ErrNoRows):
-			return fmt.Errorf("state: look up workspace root: %w", err)
+		workspace.Name = uniqueWorkspaceName(ctx, w.tx, workspace.Name, workspace.ID)
+		if s.SchemaVersion >= 24 {
+			_, err = w.tx.ExecContext(ctx, `
+				INSERT INTO workspaces (id, root, name, created_ms, name_custom) VALUES (?, ?, ?, ?, ?)`,
+				workspace.ID, workspace.Root, workspace.Name, workspace.CreatedMs, workspace.CustomName,
+			)
+		} else {
+			_, err = w.tx.ExecContext(ctx,
+				`INSERT INTO workspaces (id, root, name, created_ms) VALUES (?, ?, ?, ?)`,
+				workspace.ID, workspace.Root, workspace.Name, workspace.CreatedMs,
+			)
 		}
-		_, err = w.tx.ExecContext(ctx,
-			`INSERT INTO workspaces (id, root, name, created_ms) VALUES (?, ?, ?, ?)`,
-			workspace.ID, workspace.Root, workspace.Name, workspace.CreatedMs,
-		)
 		if err != nil {
-			return fmt.Errorf("state: register workspace: %w", err)
+			return fmt.Errorf("state: create workspace: %w", err)
+		}
+		if s.SchemaVersion >= workspaceRootsSchemaVersion {
+			if err := writeWorkspaceRootRows(ctx, w.tx, workspace.ID, roots, primary); err != nil {
+				return err
+			}
 		}
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	return workspace, nil
+	return s.GetWorkspace(ctx, workspace.ID)
 }
 
 // EnsureLooseWorkspace creates or refreshes the server-managed workspace that
@@ -112,44 +163,24 @@ func (s *Store) EnsureLooseWorkspace(ctx context.Context, root string) (*Workspa
 			return err
 		}
 		if err == nil {
-			if existing.Root == canonical && existing.Name == looseWorkspaceName {
-				return nil
+			if existing.Root != canonical || existing.Name != looseWorkspaceName {
+				if _, err := w.tx.ExecContext(ctx,
+					`UPDATE workspaces SET root = ?, name = ?, name_custom = 0, revision = revision + 1 WHERE id = ?`,
+					canonical, looseWorkspaceName, protocol.LooseWorkspaceID,
+				); err != nil {
+					return fmt.Errorf("state: update loose workspace: %w", err)
+				}
 			}
-			var exists int
-			err := w.tx.QueryRowContext(ctx,
-				`SELECT 1 FROM workspaces WHERE root = ? AND id <> ?`, canonical, protocol.LooseWorkspaceID,
-			).Scan(&exists)
-			switch {
-			case err == nil:
-				return fmt.Errorf("%w: %s", ErrWorkspaceExists, canonical)
-			case !errors.Is(err, sql.ErrNoRows):
-				return fmt.Errorf("state: look up workspace root: %w", err)
+		} else {
+			if _, err := w.tx.ExecContext(ctx,
+				`INSERT INTO workspaces (id, root, name, created_ms) VALUES (?, ?, ?, ?)`,
+				protocol.LooseWorkspaceID, canonical, looseWorkspaceName, nowMs(),
+			); err != nil {
+				return fmt.Errorf("state: create loose workspace: %w", err)
 			}
-			_, err = w.tx.ExecContext(ctx,
-				`UPDATE workspaces SET root = ?, name = ?, name_custom = 0, revision = revision + 1 WHERE id = ?`,
-				canonical, looseWorkspaceName, protocol.LooseWorkspaceID,
-			)
-			if err != nil {
-				return fmt.Errorf("state: update loose workspace: %w", err)
-			}
-			return nil
 		}
-		var exists int
-		err = w.tx.QueryRowContext(ctx,
-			`SELECT 1 FROM workspaces WHERE root = ?`, canonical,
-		).Scan(&exists)
-		switch {
-		case err == nil:
-			return fmt.Errorf("%w: %s", ErrWorkspaceExists, canonical)
-		case !errors.Is(err, sql.ErrNoRows):
-			return fmt.Errorf("state: look up workspace root: %w", err)
-		}
-		_, err = w.tx.ExecContext(ctx,
-			`INSERT INTO workspaces (id, root, name, created_ms) VALUES (?, ?, ?, ?)`,
-			protocol.LooseWorkspaceID, canonical, looseWorkspaceName, nowMs(),
-		)
-		if err != nil {
-			return fmt.Errorf("state: create loose workspace: %w", err)
+		if s.SchemaVersion >= workspaceRootsSchemaVersion {
+			return writeWorkspaceRootRows(ctx, w.tx, protocol.LooseWorkspaceID, []string{canonical}, canonical)
 		}
 		return nil
 	})
@@ -186,12 +217,19 @@ func (s *Store) WorkspaceStats(ctx context.Context, id string) (WorkspaceStats, 
 	return stats, nil
 }
 
-func (s *Store) readWorkspace(ctx context.Context, q queryRower, id string) (*Workspace, error) {
+func (s *Store) readWorkspace(ctx context.Context, q queryContextRower, id string) (*Workspace, error) {
 	var w Workspace
-	err := q.QueryRowContext(ctx,
-		`SELECT id, root, name, name_custom, revision, created_ms, model FROM workspaces WHERE id = ?`, id,
-	).Scan(&w.ID, &w.Root, &w.Name, &w.CustomName, &w.Revision, &w.CreatedMs, &w.Model)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	var err error
+	switch {
+	case s.SchemaVersion >= 37:
+		err = q.QueryRowContext(ctx,
+			`SELECT id, root, name, name_custom, revision, created_ms, model FROM workspaces WHERE id = ?`, id,
+		).Scan(&w.ID, &w.Root, &w.Name, &w.CustomName, &w.Revision, &w.CreatedMs, &w.Model)
+	case s.SchemaVersion >= 24:
+		err = q.QueryRowContext(ctx,
+			`SELECT id, root, name, name_custom, revision, created_ms FROM workspaces WHERE id = ?`, id,
+		).Scan(&w.ID, &w.Root, &w.Name, &w.CustomName, &w.Revision, &w.CreatedMs)
+	default:
 		err = q.QueryRowContext(ctx,
 			`SELECT id, root, name, created_ms FROM workspaces WHERE id = ?`, id,
 		).Scan(&w.ID, &w.Root, &w.Name, &w.CreatedMs)
@@ -203,11 +241,16 @@ func (s *Store) readWorkspace(ctx context.Context, q queryRower, id string) (*Wo
 	if err != nil {
 		return nil, fmt.Errorf("state: read workspace: %w", err)
 	}
+	if err := attachWorkspaceRoots(ctx, q, s.SchemaVersion, []*Workspace{&w}); err != nil {
+		return nil, err
+	}
 	return &w, nil
 }
 
-// UpdateWorkspace applies an optimistic name or root update. Root relocation
-// appends session.moved events for directories beneath the old root.
+// UpdateWorkspace applies an optimistic name, roots, primary-root, or legacy
+// root-relocation update. Editing Roots or PrimaryRoot never rebases session
+// directories; legacy Root relocation appends session.moved for directories
+// beneath the old primary root.
 func (s *Store) UpdateWorkspace(ctx context.Context, id string, update WorkspaceUpdate) (previous, current *Workspace, err error) {
 	if protocol.IsLooseWorkspace(id) {
 		return nil, nil, fmt.Errorf("%w: workspace %s", ErrWorkspaceManaged, id)
@@ -221,49 +264,104 @@ func (s *Store) UpdateWorkspace(ctx context.Context, id string, update Workspace
 			return fmt.Errorf("%w: workspace %s", ErrWorkspaceConflict, id)
 		}
 		next := *before
+		next.Roots = append([]WorkspaceRoot(nil), before.Roots...)
+
+		if update.Roots != nil || update.PrimaryRoot != nil || update.Root != nil {
+			var rawRoots []string
+			switch {
+			case update.Roots != nil:
+				rawRoots = *update.Roots
+			default:
+				rawRoots = WorkspaceRootPaths(&next)
+			}
+			var explicitPrimary string
+			if update.PrimaryRoot != nil {
+				explicitPrimary = strings.TrimSpace(*update.PrimaryRoot)
+			}
+			legacyRelocatePrimary := ""
+			if update.Root != nil {
+				// Legacy single-root relocation replaces the primary root in
+				// its stored slot while keeping the remaining roots.
+				canonical, cerr := canonicalRoot(*update.Root)
+				if cerr != nil {
+					return cerr
+				}
+				legacyRelocatePrimary = canonical
+				replaced := false
+				replacedRoots := make([]string, 0, len(rawRoots)+1)
+				for _, r := range rawRoots {
+					if r == before.Root && !replaced {
+						replacedRoots = append(replacedRoots, canonical)
+						replaced = true
+					} else {
+						replacedRoots = append(replacedRoots, r)
+					}
+				}
+				if !replaced {
+					replacedRoots = append([]string{canonical}, replacedRoots...)
+				}
+				rawRoots = replacedRoots
+			}
+			roots, rerr := canonicalRootsDedup(rawRoots)
+			if rerr != nil {
+				return rerr
+			}
+			newPrimary := legacyRelocatePrimary
+			if update.Root == nil {
+				primary, perr := resolveUpdatePrimary(roots, explicitPrimary, before.Root)
+				if perr != nil {
+					return perr
+				}
+				newPrimary = primary
+			}
+			if newPrimary != "" && !containsString(roots, newPrimary) {
+				return fmt.Errorf("%w: %s", ErrInvalidPrimaryRoot, newPrimary)
+			}
+			next.Root = newPrimary
+			next.Roots = make([]WorkspaceRoot, 0, len(roots))
+			for _, r := range roots {
+				next.Roots = append(next.Roots, WorkspaceRoot{Root: r, IsPrimary: r == newPrimary})
+			}
+		}
+
 		if update.Name != nil {
-			name := strings.TrimSpace(*update.Name)
-			next.CustomName = name != ""
-			if name == "" {
-				name = filepath.Base(next.Root)
-			}
-			next.Name = name
-		}
-		if update.Root != nil {
-			canonical, err := canonicalRoot(*update.Root)
-			if err != nil {
-				return err
-			}
-			next.Root = canonical
-			if !next.CustomName {
-				next.Name = filepath.Base(canonical)
+			trimmed := strings.TrimSpace(*update.Name)
+			next.CustomName = trimmed != ""
+			if trimmed != "" {
+				next.Name = trimmed
 			}
 		}
-		if next.Root == before.Root && next.Name == before.Name && next.CustomName == before.CustomName {
-			previous, current = before, &next
+		if !next.CustomName {
+			if len(next.Roots) > 0 {
+				next.Name = filepath.Base(next.Roots[0].Root)
+			} else if next.Name == "" {
+				next.Name = DefaultProjectName
+			}
+		}
+		if next.Name == "" {
+			next.Name = DefaultProjectName
+		}
+		next.Name = uniqueWorkspaceName(ctx, w.tx, next.Name, id)
+
+		rootsChanged := next.Root != before.Root || !sameWorkspaceRoots(before.Roots, next.Roots)
+		nameChanged := next.Name != before.Name || next.CustomName != before.CustomName
+		if !rootsChanged && !nameChanged {
+			previous, current = before, before
 			return nil
 		}
-		if next.Root != before.Root {
-			var exists int
-			err := w.tx.QueryRowContext(ctx,
-				`SELECT 1 FROM workspaces WHERE root = ? AND id <> ?`, next.Root, id,
-			).Scan(&exists)
-			switch {
-			case err == nil:
-				return fmt.Errorf("%w: %s", ErrWorkspaceExists, next.Root)
-			case !errors.Is(err, sql.ErrNoRows):
-				return fmt.Errorf("state: look up workspace root: %w", err)
-			}
-		}
 		next.Revision++
-		_, err = w.tx.ExecContext(ctx,
-			`UPDATE workspaces SET root = ?, name = ?, name_custom = ?, revision = ? WHERE id = ?`,
+		if _, err = w.tx.ExecContext(ctx, `
+			UPDATE workspaces SET root = ?, name = ?, name_custom = ?, revision = ? WHERE id = ?`,
 			next.Root, next.Name, next.CustomName, next.Revision, id,
-		)
-		if err != nil {
+		); err != nil {
 			return fmt.Errorf("state: update workspace: %w", err)
 		}
-		if next.Root != before.Root {
+		if rootsChanged && s.SchemaVersion >= workspaceRootsSchemaVersion {
+			if err := writeWorkspaceRootRows(ctx, w.tx, id, nextRootPaths(next.Roots), next.Root); err != nil {
+				return err
+			}
+		}
+		if update.Root != nil && next.Root != before.Root && before.Root != "" {
 			rows, err := w.tx.QueryContext(ctx, `SELECT id, directory FROM sessions WHERE workspace_id = ?`, id)
 			if err != nil {
 				return fmt.Errorf("state: list workspace session directories: %w", err)
@@ -296,10 +394,67 @@ func (s *Store) UpdateWorkspace(ctx context.Context, id string, update Workspace
 				}
 			}
 		}
-		previous, current = before, &next
+		reloaded, rerr := s.readWorkspace(ctx, w.tx, id)
+		if rerr != nil {
+			return rerr
+		}
+		previous, current = before, reloaded
 		return nil
 	})
 	return previous, current, err
+}
+
+// EnsureProjectPrimaryRoot ensures a 0-root project has its server-managed
+// default root at `<stateDir>/workspaces/<id>` and returns the up-to-date
+// workspace. created reports whether this call initialized the root. A
+// configured primary root is only read, never recreated on disk.
+func (s *Store) EnsureProjectPrimaryRoot(ctx context.Context, workspaceID string) (ws *Workspace, created bool, err error) {
+	if s.SchemaVersion < workspaceRootsSchemaVersion {
+		ws, err = s.GetWorkspace(ctx, workspaceID)
+		return ws, false, err
+	}
+	err = s.write(ctx, func(ctx context.Context, w *writeTx) error {
+		before, err := s.readWorkspace(ctx, w.tx, workspaceID)
+		if err != nil {
+			return err
+		}
+		if before.Root != "" && len(before.Roots) > 0 {
+			ws, created = before, false
+			return nil
+		}
+		dir := filepath.Join(s.Dir, "workspaces", workspaceID)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return fmt.Errorf("state: create default project root: %w", err)
+		}
+		canonical, err := canonicalRoot(dir)
+		if err != nil {
+			return err
+		}
+		if len(before.Roots) == 0 {
+			if _, err := w.tx.ExecContext(ctx, `
+				INSERT INTO workspace_roots (workspace_id, root_path, position, is_primary) VALUES (?, ?, 0, 1)`,
+				workspaceID, canonical,
+			); err != nil {
+				return fmt.Errorf("state: insert initialized project root: %w", err)
+			}
+		} else {
+			// Defensive: keep only the existing primary marking if rows exist.
+			canonical = before.Root
+		}
+		if _, err := w.tx.ExecContext(ctx, `
+			UPDATE workspaces SET root = ?, revision = revision + 1 WHERE id = ?`,
+			canonical, workspaceID,
+		); err != nil {
+			return fmt.Errorf("state: update workspace primary root: %w", err)
+		}
+		reloaded, err := s.readWorkspace(ctx, w.tx, workspaceID)
+		if err != nil {
+			return err
+		}
+		ws, created = reloaded, true
+		return nil
+	})
+	return ws, created, err
 }
 
 // SetWorkspaceModel records the project's last manually chosen model +

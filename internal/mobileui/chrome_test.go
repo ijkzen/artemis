@@ -54,7 +54,11 @@ func TestMobileSessionHeaderContentAndDraftNavigation(t *testing.T) {
 	if err := h.tt.Click("New session"); err != nil {
 		t.Fatalf("open the draft page: %v", err)
 	}
-	h.tt.Frame()
+	awaitMobile(t, h.tt, func(tt *ui.Tester) bool {
+		_, ok := tt.AccessByRole(ui.RoleHeading, "New session")
+		return ok
+	}, "the prepared draft page heading")
+	settleMobileRoute(h.tt)
 	if _, ok := h.tt.AccessByRole(ui.RoleHeading, "New session"); !ok {
 		t.Fatalf("draft heading missing: %q", h.tt.Texts())
 	}

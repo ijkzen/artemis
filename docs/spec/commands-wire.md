@@ -5,7 +5,17 @@ manages the user command files. The wire contract lives in `api/openapi.yaml`
 under `/api/v1/workspaces/{id}/command-definitions`; this note records the
 semantics the schema cannot. The composer's slash menu keeps its own catalog:
 `GET /api/v1/workspaces/{id}/commands` is the resolved set, built-ins
-included, and stays untouched.
+included. With optional `sessionID` query parameter it resolves for that
+session's additional directories; without `sessionID` it resolves project
+additional roots relative to the primary root. Additional-root commands come
+from top-level `<dir>/.artemis/commands` with IDs `<namespace>/<name>`.
+
+All `command-definitions` endpoints (and item routes) accept an optional
+`root` query parameter that must match one of the workspace's canonical
+project roots (`400 invalid_root` otherwise): listing resolves against that
+root, and `scope: "project"` creates/updates/deletes in `<selectedRoot>/.artemis/commands`.
+Settings pages expose a root selector when a project has more than one root
+(ADR-0043).
 
 ## The listing
 

@@ -23,12 +23,34 @@ Each entry carries its `scope` (`global` / `project`), `source` (`builtin` /
 
 ## The writable surface
 
-Only a **global definition file** is writable: a profile whose source is
-`file` and scope is `global`, living in `<ConfigHome>/agents`. A built-in, a
-project file, or an inline configuration agent is refused with
-`409 config_conflict`; an unknown ID is `404 agent_not_found`. Every write
-resolves the ID through the config resolution and uses the file path it
-discovered — no path is ever built from request input.
+With no `root` query parameter, only a **global definition file** is writable
+for update/delete: a profile whose source is `file` and scope is `global`,
+living in `<ConfigHome>/agents`. When `root` names one of the workspace's
+canonical project roots (otherwise `400 invalid_root`), project Markdown
+files directly inside `<root>/.artemis/agents` are also writable for update
+and delete, and project file profiles in that root may be toggled via the
+global `disabled` list (`PATCH` `enabled`); `model`/`thoughtLevel` overrides on
+`PATCH` remain refused for definition files. A built-in or an inline
+configuration agent is refused for file writes with `409 config_conflict`; an
+unknown ID is `404 agent_not_found`. Every write resolves the ID through the
+config resolution for `root` (`GET` listing, `PATCH`, `PUT`, `DELETE` all
+accept optional `root`) and uses the file path it discovered — no path is
+ever built from request input.
+
+`POST /agents` accepts optional `scope` (`global` default, or `project`) and
+optional `root` query parameter: `scope: "project"` requires a non-empty
+`selectedRoot` (one of the workspace roots, or `400 invalid_root`) and writes
+`<selectedRoot>/.artemis/agents/<name>.md` with `scope: project` in the
+response; otherwise it writes `<ConfigHome>/agents` as before. Settings pages
+show a folder selector when a project has multiple roots (ADR-0043).
+
+On session turns, subagent profiles also come from the session's additional
+directories (`additionalDirectories`): their top-level `.artemis/agents`
+files are loaded with `ScopeProject` tighten-only constraints and IDs prefixed
+`<namespace>/<id>` (`namespace` = token-safe root basename). They appear under
+those namespaced IDs in `task` tool descriptions, permission pre-checks, and
+subagent start (all resolved against the calling session ID), and slash
+`/command` tokens allow `/` inside namespaced IDs.
 
 - `POST /agents` renders and parses back the file before writing it
   (`definition.RenderAgentMarkdown` + `ValidateDefinition`), then writes

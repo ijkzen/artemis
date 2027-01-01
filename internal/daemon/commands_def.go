@@ -79,7 +79,11 @@ func (h *Handler) ListCommandDefinitions(ctx context.Context, params protocol.Li
 	if err != nil {
 		return nil, notFound(err, "workspace_not_found", "workspace not found")
 	}
-	return &protocol.CommandDefinitionList{Items: h.commandViews(workspace.Root)}, nil
+	root, err := h.definitionSettingsRoot(workspace, params.Root.Or(""))
+	if err != nil {
+		return nil, err
+	}
+	return &protocol.CommandDefinitionList{Items: h.commandViews(root)}, nil
 }
 
 // commandViews resolves the workspace's command definitions for the settings
@@ -163,7 +167,14 @@ func (h *Handler) CreateCommandDefinition(ctx context.Context, req *protocol.Com
 	if req == nil {
 		return nil, commandInvalid("a request body is required")
 	}
-	resolved := h.resolveConfig(workspace.Root)
+	root, err := h.definitionSettingsRoot(workspace, params.Root.Or(""))
+	if err != nil {
+		return nil, err
+	}
+	if req.Scope == protocol.CommandDefinitionWriteRequestScopeProject && root == "" {
+		return nil, commandInvalid("select a project root before creating a project command")
+	}
+	resolved := h.resolveConfig(root)
 	name := strings.TrimSpace(req.GetName())
 	if err := definition.CheckCommandName(name); err != nil {
 		if errors.Is(err, definition.ErrCommandNameReserved) {
@@ -178,7 +189,7 @@ func (h *Handler) CreateCommandDefinition(ctx context.Context, req *protocol.Com
 	if err != nil {
 		return nil, err
 	}
-	dir, scope := h.commandTarget(req.Scope, workspace.Root)
+	dir, scope := h.commandTarget(req.Scope, root)
 	target := filepath.Join(dir, definition.CommandFileName(name))
 	wire := config.Definition{ID: name, Kind: config.DefinitionCommand, Scope: scope, Path: target}
 	markdown, err := h.renderCommand(spec, wire, resolved)
@@ -210,7 +221,11 @@ func (h *Handler) UpdateCommandDefinition(ctx context.Context, req *protocol.Com
 	if h.commandFiles == "" {
 		return nil, commandFilesUnavailable()
 	}
-	resolved := h.resolveConfig(workspace.Root)
+	root, err := h.definitionSettingsRoot(workspace, params.Root.Or(""))
+	if err != nil {
+		return nil, err
+	}
+	resolved := h.resolveConfig(root)
 	def, ok := commandFileDefinition(resolved, params.Command)
 	if !ok {
 		return nil, commandNotFound()
@@ -234,7 +249,7 @@ func (h *Handler) UpdateCommandDefinition(ctx context.Context, req *protocol.Com
 	if command, err := definition.LoadCommand(def); err == nil {
 		spec.Agent, spec.Model = command.Agent, command.Model
 	}
-	dir := h.commandWriteDir(def.Scope, workspace.Root)
+	dir := h.commandWriteDir(def.Scope, root)
 	target := filepath.Join(dir, definition.CommandFileName(params.Command))
 	wire := config.Definition{ID: params.Command, Kind: config.DefinitionCommand, Scope: def.Scope, Path: target}
 	markdown, err := h.renderCommand(spec, wire, resolved)
@@ -268,7 +283,11 @@ func (h *Handler) PatchCommandDefinition(ctx context.Context, req *protocol.Comm
 	if req == nil {
 		return nil, commandInvalid("a request body is required")
 	}
-	resolved := h.resolveConfig(workspace.Root)
+	root, err := h.definitionSettingsRoot(workspace, params.Root.Or(""))
+	if err != nil {
+		return nil, err
+	}
+	resolved := h.resolveConfig(root)
 	command, err := h.listedCommand(resolved, params.Command)
 	if err != nil {
 		return nil, err
@@ -301,7 +320,11 @@ func (h *Handler) DeleteCommandDefinition(ctx context.Context, params protocol.D
 	if h.config == nil {
 		return configUnavailable()
 	}
-	resolved := h.resolveConfig(workspace.Root)
+	root, err := h.definitionSettingsRoot(workspace, params.Root.Or(""))
+	if err != nil {
+		return err
+	}
+	resolved := h.resolveConfig(root)
 	def, ok := commandFileDefinition(resolved, params.Command)
 	if !ok {
 		if _, inline := resolved.Settings.Commands[params.Command]; inline {

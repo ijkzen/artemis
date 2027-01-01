@@ -464,8 +464,8 @@ func dialogAuditFixtures() []auditFixture {
 	add(entry{
 		name: "dialog workspace picker", w: 1280, h: 820, prefs: prefs,
 		prepare: func(_ *testing.T, h *desktopHarness, _ *ui.Tester) string {
-			h.d.workspaceDialog = true
-			return "Choose a project folder"
+			h.d.openProjectEditorCreate()
+			return "Create project"
 		},
 	}, mainWindowPage)
 

@@ -198,6 +198,7 @@ func (m *Mobile) agentsListView(c *ui.Context) {
 		return
 	}
 	workspace, hasWorkspace := m.settingsWorkspace(server)
+	listKey := m.mobileDefListKey(workspace, "agents")
 	if !hasWorkspace {
 		ui.Column(c.Key("settings-agents")).Fill().Background(t.Background).Children(func() {
 			m.settingsPageBar(c, "agents", nil)
@@ -206,7 +207,7 @@ func (m *Mobile) agentsListView(c *ui.Context) {
 		return
 	}
 	m.mu.Lock()
-	list := m.agentList[workspace]
+	list := m.agentList[listKey]
 	agentsErr := m.agentErr
 	m.mu.Unlock()
 	newLabel := msg(c, "settings.agents.new", nil)
@@ -216,7 +217,7 @@ func (m *Mobile) agentsListView(c *ui.Context) {
 			if clientui.QuietIcon(c, "agents-refresh", refreshLabel, refreshLabel, icons.RefreshCw,
 				clientui.QuietIconOptions{Density: clientui.DensityComfortable}).Clicked() {
 				m.mu.Lock()
-				clientcore.ResetFetchGate(&m.agentTried, workspace)
+				clientcore.ResetFetchGate(&m.agentTried, listKey)
 				m.mu.Unlock()
 			}
 			if clientui.QuietIcon(c, "agents-new", newLabel, newLabel, icons.Plus,
@@ -232,6 +233,7 @@ func (m *Mobile) agentsListView(c *ui.Context) {
 				}
 				// The header keeps the reference's line: the count, then the
 				// search the listing filters by.
+				m.mobileProjectRootSelector(c, server, workspace, "agents")
 				ui.Text(c, msg(c, "settings.agents.count", map[string]any{"count": len(list)})).
 					FontSize(13).TextColor(t.TextMuted)
 				clientui.SearchField(c, clientui.SearchFieldOptions{
@@ -294,7 +296,7 @@ func (m *Mobile) agentRow(c *ui.Context, groupID, groupTitle string, agent mobil
 	if ok {
 		workspace, hasWorkspace = m.settingsWorkspace(server)
 	}
-	editable := agent.editable() && ok && hasWorkspace
+	editable := (agent.editable() || (m.mobileDefExtraRoot(workspace, "agents") && agent.source == "file" && agent.scope == "project")) && ok && hasWorkspace
 	enableLabel := msg(c, "settings.agents.rowEnable", map[string]any{"agent": agent.name, "group": groupTitle})
 	editLabel := msg(c, "settings.agents.rowEdit", map[string]any{"agent": agent.name, "group": groupTitle})
 	deleteLabel := msg(c, "settings.agents.rowDelete", map[string]any{"agent": agent.name, "group": groupTitle})
@@ -415,8 +417,9 @@ func (m *Mobile) openAgentForm(id string) {
 		server, _, ok := m.activeServer()
 		if ok {
 			if workspace, has := m.settingsWorkspace(server); has {
+				listKey := m.mobileDefListKey(workspace, "agents")
 				m.mu.Lock()
-				for _, agent := range m.agentList[workspace] {
+				for _, agent := range m.agentList[listKey] {
 					if agent.id == id {
 						form = mobileAgentEditForm{
 							name:         agent.name,
@@ -628,6 +631,7 @@ func (m *Mobile) agentModelPicker(key string) *agentModelPickerUI {
 // trigger, opening the composer model picker in a bottom sheet plus the
 // settings-only inherit row. Every choice patches the override at once.
 func (m *Mobile) agentOverridePicker(c *ui.Context, workspace string, agent mobileAgentView, groupID, groupTitle string) {
+	listKey := m.mobileDefListKey(workspace, "agents")
 	m.mobileAgentModelPicker(c, settingsModelPickerSpec{
 		key:       "agents-model-" + groupID + "-" + agent.id,
 		stateKey:  "row:" + workspace + "/" + groupID + "/" + agent.id,
@@ -636,7 +640,7 @@ func (m *Mobile) agentOverridePicker(c *ui.Context, workspace string, agent mobi
 		func() (string, string) {
 			m.mu.Lock()
 			defer m.mu.Unlock()
-			for _, listed := range m.agentList[workspace] {
+			for _, listed := range m.agentList[listKey] {
 				if listed.id == agent.id {
 					return listed.model, listed.thoughtLevel
 				}
@@ -850,17 +854,18 @@ func (m *Mobile) agentDeleteDialog(c *ui.Context) {
 // tried-map discipline the data pages share: the mark goes on before the
 // fetch leaves, and an error takes it off so a later build retries.
 func (m *Mobile) refreshAgents(server *clientcore.ServerCore, workspace string) {
+	listKey := m.mobileDefListKey(workspace, "agents")
 	m.mu.Lock()
-	tok, start := clientcore.BeginFetchGate(&m.agentTried, workspace, server.ConfigStamp())
+	tok, start := clientcore.BeginFetchGate(&m.agentTried, listKey, server.ConfigStamp())
 	m.mu.Unlock()
 	if !start {
 		return
 	}
 	go func() {
-		list, err := server.Connection().AgentDefinitions(context.Background(), workspace)
+		list, err := server.Connection().AgentDefinitions(context.Background(), workspace, m.mobileDefRootArgs(workspace, "agents")...)
 		m.onMain(func() {
 			m.mu.Lock()
-			if !clientcore.DoneFetchGate(&m.agentTried, workspace, tok) {
+			if !clientcore.DoneFetchGate(&m.agentTried, listKey, tok) {
 				m.mu.Unlock()
 				return
 			}
@@ -909,7 +914,7 @@ func (m *Mobile) refreshAgents(server *clientcore.ServerCore, workspace string) 
 			if m.agentList == nil {
 				m.agentList = map[string][]mobileAgentView{}
 			}
-			m.agentList[workspace] = views
+			m.agentList[listKey] = views
 			m.mu.Unlock()
 		})
 	}()
@@ -918,10 +923,11 @@ func (m *Mobile) refreshAgents(server *clientcore.ServerCore, workspace string) 
 // setAgentEnabled flips one profile's enabled state at once, so the switch
 // never rebounds, and lets the refetch carry the server's truth.
 func (m *Mobile) setAgentEnabled(workspace string, agent mobileAgentView, enabled bool) {
+	listKey := m.mobileDefListKey(workspace, "agents")
 	m.mu.Lock()
-	for i, listed := range m.agentList[workspace] {
+	for i, listed := range m.agentList[listKey] {
 		if listed.id == agent.id {
-			m.agentList[workspace][i].enabled = enabled
+			m.agentList[listKey][i].enabled = enabled
 			break
 		}
 	}
@@ -931,13 +937,13 @@ func (m *Mobile) setAgentEnabled(workspace string, agent mobileAgentView, enable
 		return
 	}
 	go func() {
-		_, err := server.Connection().SetAgentEnabled(context.Background(), workspace, agent.id, enabled)
+		_, err := server.Connection().SetAgentEnabled(context.Background(), workspace, agent.id, enabled, m.mobileDefRootArgs(workspace, "agents")...)
 		m.onMain(func() {
 			m.mu.Lock()
 			if err != nil {
 				m.agentErr = err.Error()
 			}
-			clientcore.ResetFetchGate(&m.agentTried, workspace)
+			clientcore.ResetFetchGate(&m.agentTried, listKey)
 			m.mu.Unlock()
 		})
 	}()
@@ -947,11 +953,12 @@ func (m *Mobile) setAgentEnabled(workspace string, agent mobileAgentView, enable
 // thought-level override at once, the row's optimistic flip, and lets the
 // refetch carry the server's truth.
 func (m *Mobile) setAgentOverride(workspace string, agent mobileAgentView, model, thought string) {
+	listKey := m.mobileDefListKey(workspace, "agents")
 	m.mu.Lock()
-	for i, listed := range m.agentList[workspace] {
+	for i, listed := range m.agentList[listKey] {
 		if listed.id == agent.id {
-			m.agentList[workspace][i].model = model
-			m.agentList[workspace][i].thoughtLevel = thought
+			m.agentList[listKey][i].model = model
+			m.agentList[listKey][i].thoughtLevel = thought
 			break
 		}
 	}
@@ -961,13 +968,13 @@ func (m *Mobile) setAgentOverride(workspace string, agent mobileAgentView, model
 		return
 	}
 	go func() {
-		_, err := server.Connection().SetAgentOverride(context.Background(), workspace, agent.id, model, thought)
+		_, err := server.Connection().SetAgentOverride(context.Background(), workspace, agent.id, model, thought, m.mobileDefRootArgs(workspace, "agents")...)
 		m.onMain(func() {
 			m.mu.Lock()
 			if err != nil {
 				m.agentErr = err.Error()
 			}
-			clientcore.ResetFetchGate(&m.agentTried, workspace)
+			clientcore.ResetFetchGate(&m.agentTried, listKey)
 			m.mu.Unlock()
 		})
 	}()
@@ -975,6 +982,7 @@ func (m *Mobile) setAgentOverride(workspace string, agent mobileAgentView, model
 
 // submitAgentForm creates or updates the profile. It runs off the UI thread.
 func (m *Mobile) submitAgentForm(server *clientcore.ServerCore, workspace, editing string) {
+	listKey := m.mobileDefListKey(workspace, "agents")
 	m.mu.Lock()
 	busy := m.agentFormBusy
 	m.mu.Unlock()
@@ -993,6 +1001,9 @@ func (m *Mobile) submitAgentForm(server *clientcore.ServerCore, workspace, editi
 	if input.Model == "" {
 		input.ThoughtLevel = ""
 	}
+	if editing == "" && m.mobileDefExtraRoot(workspace, "agents") {
+		input.Scope = "project"
+	}
 	m.mu.Lock()
 	m.agentFormBusy = true
 	m.agentFormErr = ""
@@ -1000,9 +1011,9 @@ func (m *Mobile) submitAgentForm(server *clientcore.ServerCore, workspace, editi
 	go func() {
 		var err error
 		if editing != "" {
-			_, err = server.Connection().UpdateAgentDefinition(context.Background(), workspace, editing, input)
+			_, err = server.Connection().UpdateAgentDefinition(context.Background(), workspace, editing, input, m.mobileDefRootArgs(workspace, "agents")...)
 		} else {
-			_, err = server.Connection().CreateAgentDefinition(context.Background(), workspace, input)
+			_, err = server.Connection().CreateAgentDefinition(context.Background(), workspace, input, m.mobileDefRootArgs(workspace, "agents")...)
 		}
 		m.onMain(func() {
 			m.mu.Lock()
@@ -1012,7 +1023,7 @@ func (m *Mobile) submitAgentForm(server *clientcore.ServerCore, workspace, editi
 				m.mu.Unlock()
 				return
 			}
-			clientcore.ResetFetchGate(&m.agentTried, workspace)
+			clientcore.ResetFetchGate(&m.agentTried, listKey)
 			m.mu.Unlock()
 			m.leaveSettingsFormPath(agentFormRoutePath)
 		})
@@ -1021,6 +1032,7 @@ func (m *Mobile) submitAgentForm(server *clientcore.ServerCore, workspace, editi
 
 // submitAgentDelete deletes the profile's file. It runs off the UI thread.
 func (m *Mobile) submitAgentDelete(server *clientcore.ServerCore, workspace, id string) {
+	listKey := m.mobileDefListKey(workspace, "agents")
 	m.mu.Lock()
 	busy := m.agentDeleteBusy
 	m.mu.Unlock()
@@ -1031,7 +1043,7 @@ func (m *Mobile) submitAgentDelete(server *clientcore.ServerCore, workspace, id 
 	m.agentDeleteBusy = true
 	m.mu.Unlock()
 	go func() {
-		err := server.Connection().DeleteAgentDefinition(context.Background(), workspace, id)
+		err := server.Connection().DeleteAgentDefinition(context.Background(), workspace, id, m.mobileDefRootArgs(workspace, "agents")...)
 		m.onMain(func() {
 			m.mu.Lock()
 			m.agentDeleteBusy = false
@@ -1044,7 +1056,7 @@ func (m *Mobile) submitAgentDelete(server *clientcore.ServerCore, workspace, id 
 			m.agentDeleteOpen = false
 			m.agentDeleteID = ""
 			m.agentFormEdit = ""
-			clientcore.ResetFetchGate(&m.agentTried, workspace)
+			clientcore.ResetFetchGate(&m.agentTried, listKey)
 			m.mu.Unlock()
 			m.leaveSettingsFormPath(agentFormRoutePath)
 		})

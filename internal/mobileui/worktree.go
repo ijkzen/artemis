@@ -80,6 +80,11 @@ func (m *Mobile) worktreeDraftAvailable(server *clientcore.ServerCore, workspace
 		!server.Connection().Has(clientcore.CapabilityWorktrees) {
 		return false
 	}
+	for _, ws := range server.Workspaces() {
+		if string(ws.ID) == workspace && (ws.Root == "" || mobilePrimaryUnavailable(ws)) {
+			return false
+		}
+	}
 	wu := m.worktreesUI()
 	entry := wu.refs[workspace]
 	if entry == nil || (time.Since(entry.fetchedAt) > 30*time.Second && !entry.loading) {

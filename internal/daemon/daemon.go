@@ -796,16 +796,25 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 		}
 		return set.Agents[agent.CompactionAgentID].Prompt, nil
 	}
-	agentOpts.SubagentProfiles = func(ctx context.Context, workspaceID string) (map[string]definition.Agent, error) {
+	agentOpts.SubagentProfiles = func(ctx context.Context, workspaceID, sessionID string) (map[string]definition.Agent, error) {
 		workspace, err := store.GetWorkspace(ctx, workspaceID)
 		if err != nil {
 			return nil, err
 		}
 		resolved := configManager.Resolve(workspace.Root)
+		defs := make([]config.Definition, 0, len(resolved.Settings.Definitions))
+		defs = append(defs, resolved.Settings.Definitions...)
+		if sessionID != "" {
+			additional, addErr := turnContexts.SessionAdditionalDirectories(ctx, workspaceID, sessionID)
+			if addErr != nil {
+				return nil, addErr
+			}
+			defs = append(defs, config.AdditionalProjectDefinitions(additional)...)
+		}
 		set := definition.LoadAgents(definition.Options{
 			Root:        workspace.Root,
 			Settings:    resolved.Settings,
-			Definitions: resolved.Settings.Definitions,
+			Definitions: defs,
 		})
 		disabled := make(map[string]bool, len(resolved.Settings.Disabled))
 		for _, id := range resolved.Settings.Disabled {
@@ -941,6 +950,7 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 	if worktrees != nil {
 		capabilities = append(capabilities, protocol.CapabilityWorktrees)
 	}
+	capabilities = append(capabilities, protocol.CapabilityProjectRoots)
 	if credentials != nil {
 		capabilities = append(capabilities, protocol.CapabilityCredentials)
 	}

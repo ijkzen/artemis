@@ -122,6 +122,18 @@ func (m *Manager) globalSpecs() []sourceSpec {
 
 // projectSpecs returns the workspace sources in precedence order.
 func (m *Manager) projectSpecs(root string) []sourceSpec {
+	specs := projectDefinitionSpecs(root)
+	specs = append(specs, m.configFiles(root, ScopeProject)...)
+	specs = append(specs,
+		sourceSpec{path: filepath.Join(root, ".artemis", "artemis.json"), scope: ScopeProject, kind: SourceConfig, config: true},
+		sourceSpec{path: filepath.Join(root, ".artemis", "artemis.jsonc"), scope: ScopeProject, kind: SourceConfig, config: true},
+	)
+	return specs
+}
+
+// projectDefinitionSpecs returns only a directory's definition-file sources
+// (never artemis.json project config, MCP, hooks, or permissions).
+func projectDefinitionSpecs(root string) []sourceSpec {
 	var specs []sourceSpec
 	for _, dir := range []string{
 		filepath.Join(root, ".claude", "skills"),
@@ -146,12 +158,56 @@ func (m *Manager) projectSpecs(root string) []sourceSpec {
 			definition: definition.kind,
 		})
 	}
-	specs = append(specs, m.configFiles(root, ScopeProject)...)
-	specs = append(specs,
-		sourceSpec{path: filepath.Join(root, ".artemis", "artemis.json"), scope: ScopeProject, kind: SourceConfig, config: true},
-		sourceSpec{path: filepath.Join(root, ".artemis", "artemis.jsonc"), scope: ScopeProject, kind: SourceConfig, config: true},
-	)
 	return specs
+}
+
+// AdditionalProjectDefinitions scans only the top-level definition directories
+// of the given additional working directories (deduplicated, in order) and
+// namespaces every ID as `<basename>/<id>` so they coexist with primary-root
+// definitions. Scope stays ScopeProject so tighten-only agent constraints apply.
+// Project config files, MCP, hooks, and permissions are never read from these
+// directories.
+func AdditionalProjectDefinitions(dirs []string) []Definition {
+	var out []Definition
+	seenDir := map[string]bool{}
+	for _, dir := range dirs {
+		clean := filepath.Clean(dir)
+		if dir == "" || seenDir[clean] {
+			continue
+		}
+		seenDir[clean] = true
+		var merged []Definition
+		for _, spec := range projectDefinitionSpecs(clean) {
+			found, _ := scanDefinitions(spec.path, spec.definition, spec.scope, spec.kind)
+			merged = mergeDefinitions(merged, found)
+		}
+		ns := additionalNamespace(clean)
+		for i := range merged {
+			merged[i].ID = ns + "/" + merged[i].ID
+		}
+		out = mergeDefinitions(out, merged)
+	}
+	return out
+}
+
+// additionalNamespace is the directory's base name cleaned to token-safe
+// characters ([A-Za-z0-9._-]) so `<ns>/<id>` never contains spaces.
+func additionalNamespace(cleanDir string) string {
+	base := filepath.Base(cleanDir)
+	var b strings.Builder
+	for _, r := range base {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.', r == '_', r == '-':
+			b.WriteRune(r)
+		default:
+			b.WriteByte('-')
+		}
+	}
+	s := strings.Trim(b.String(), "-")
+	if s == "" || s == "." || s == ".." {
+		return "root"
+	}
+	return s
 }
 
 func (m *Manager) configFiles(dir string, scope Scope) []sourceSpec {

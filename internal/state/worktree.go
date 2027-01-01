@@ -50,6 +50,7 @@ type Worktree struct {
 	Branch      string
 	BaseRef     string
 	RelCwd      string
+	SourceRoot  string
 	State       string
 	CreatedMs   int64
 	RemovedMs   int64
@@ -119,10 +120,10 @@ func (s *Store) InsertWorktree(ctx context.Context, worktree Worktree) (*Worktre
 		}
 		_, err := w.tx.ExecContext(ctx, `
 			INSERT INTO worktrees (id, workspace_id, session_id, name, path, branch, base_ref, rel_cwd,
-			                       state, created_ms, removed_ms)
-			VALUES (?, ?, NULLIF(?, ''), ?, ?, ?, ?, ?, ?, ?, ?)`,
+			                       source_root, state, created_ms, removed_ms)
+			VALUES (?, ?, NULLIF(?, ''), ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			worktree.ID, worktree.WorkspaceID, worktree.SessionID, worktree.Name, worktree.Path,
-			worktree.Branch, worktree.BaseRef, worktree.RelCwd, worktree.State, worktree.CreatedMs, removed)
+			worktree.Branch, worktree.BaseRef, worktree.RelCwd, worktree.SourceRoot, worktree.State, worktree.CreatedMs, removed)
 		if err != nil {
 			return fmt.Errorf("state: insert worktree: %w", err)
 		}
@@ -136,7 +137,7 @@ func (s *Store) InsertWorktree(ctx context.Context, worktree Worktree) (*Worktre
 
 const worktreeSelect = `
 	SELECT id, workspace_id, COALESCE(session_id, ''), name, path, branch, base_ref,
-	       COALESCE(rel_cwd, ''), state, created_ms, COALESCE(removed_ms, 0)
+	       COALESCE(rel_cwd, ''), COALESCE(source_root, ''), state, created_ms, COALESCE(removed_ms, 0)
 	FROM worktrees`
 
 // GetWorktree returns one worktree row, or an error wrapping ErrNotFound.
@@ -177,7 +178,7 @@ func (s *Store) ListWorktrees(ctx context.Context, workspaceID string) ([]Worktr
 func scanWorktree(row scanner) (*Worktree, error) {
 	var worktree Worktree
 	err := row.Scan(&worktree.ID, &worktree.WorkspaceID, &worktree.SessionID, &worktree.Name,
-		&worktree.Path, &worktree.Branch, &worktree.BaseRef, &worktree.RelCwd, &worktree.State,
+		&worktree.Path, &worktree.Branch, &worktree.BaseRef, &worktree.RelCwd, &worktree.SourceRoot, &worktree.State,
 		&worktree.CreatedMs, &worktree.RemovedMs)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("%w: worktree", ErrNotFound)

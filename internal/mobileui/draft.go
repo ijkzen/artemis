@@ -137,6 +137,13 @@ func (m *Mobile) sendDraft(server *clientcore.ServerCore, workspace, text string
 			m.onMain(func() {
 				m.composer.sending = false
 				m.restoreFailedDraft(workspace, text, files, rawModel, "")
+				if code, _, isAPI := mobileAPIErrorInfo(err); isAPI && (code == "primary_root_missing" || code == "primary_root_unavailable") {
+					m.composerError("")
+					m.mu.Lock()
+					m.pendingToast = &ui.Toast{Title: mobileProjectToastError(err), Type: "error"}
+					m.mu.Unlock()
+					return
+				}
 				m.composerError(msgNow("sidebar.createSessionFailed", map[string]any{"error": err.Error()}))
 			})
 			return

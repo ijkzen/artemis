@@ -12,6 +12,7 @@ package contextsnapshot
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -114,7 +115,11 @@ type Snapshot struct {
 	// and the request-only memory tail reminder.
 	MemoryRoots []string
 	MemoryNonce string
-	Skills      *skill.Manager
+	// AdditionalDirectories are the project roots other than the session's
+	// cwd (worktree-mapped for worktree sessions) that this snapshot loaded
+	// definitions from and that tool jails trust as writable roots.
+	AdditionalDirectories []string
+	Skills                *skill.Manager
 	// DenyTools is the profile's deny list plus every tool whose permission
 	// action is wholly denied.
 	DenyTools []string
@@ -209,7 +214,11 @@ func (m *Manager) Resolve(ctx context.Context, req ResolveRequest) (*Snapshot, e
 	if err != nil {
 		return nil, err
 	}
-	resolved, set := m.loadDefinitions(ctx, workspace.Root)
+	additional, err := m.opts.Store.SessionAdditionalDirectories(ctx, workspace, session)
+	if err != nil {
+		return nil, err
+	}
+	resolved, set := m.loadDefinitionsWithAdditional(ctx, workspace.Root, additional)
 	settings := resolved.Settings
 	// A command may name the profile and model its turn runs under; the
 	// override applies to this turn only, never to the session.
@@ -246,19 +255,24 @@ func (m *Manager) Resolve(ctx context.Context, req ResolveRequest) (*Snapshot, e
 		})
 	}
 	nonce := m.sessionNonce(req.SessionID)
+	var envAdditional []string
+	if session.ParentID == "" && session.Depth == 0 {
+		envAdditional = additional
+	}
 	prefix := instruction.Build(ctx, instruction.Options{
-		Home:         m.opts.Home,
-		ConfigHome:   m.opts.ConfigHome,
-		Root:         workspace.Root,
-		SessionDir:   session.Directory,
-		AgentPrompt:  agent.Prompt,
-		Instructions: settings.Instructions,
-		Fetch:        m.opts.Fetch,
-		MCPServers:   enabledMCPNames(settings),
-		Skills:       catalog,
-		AgentID:      agent.ID,
-		Model:        model,
-		Nonce:        nonce,
+		Home:                         m.opts.Home,
+		ConfigHome:                   m.opts.ConfigHome,
+		Root:                         workspace.Root,
+		SessionDir:                   session.Directory,
+		AdditionalWorkingDirectories: envAdditional,
+		AgentPrompt:                  agent.Prompt,
+		Instructions:                 settings.Instructions,
+		Fetch:                        m.opts.Fetch,
+		MCPServers:                   enabledMCPNames(settings),
+		Skills:                       catalog,
+		AgentID:                      agent.ID,
+		Model:                        model,
+		Nonce:                        nonce,
 	})
 	var memoryRoots []string
 	if session.ParentID == "" && session.Depth == 0 {
@@ -276,17 +290,18 @@ func (m *Manager) Resolve(ctx context.Context, req ResolveRequest) (*Snapshot, e
 	diagnostics = append(diagnostics, prefix.Diagnostics...)
 	diagnostics = append(diagnostics, agentDiagnostics...)
 	return &Snapshot{
-		Agent:         agent,
-		Model:         model,
-		ContextWindow: contextWindow,
-		OutputLimit:   outputLimit,
-		Prefix:        prefix,
-		MemoryRoots:   memoryRoots,
-		MemoryNonce:   nonce,
-		Skills:        skill.New(m.opts.Store, permitted),
-		DenyTools:     deniedTools(agent, evaluator),
-		Commands:      set.Commands,
-		Diagnostics:   diagnostics,
+		Agent:                 agent,
+		Model:                 model,
+		ContextWindow:         contextWindow,
+		OutputLimit:           outputLimit,
+		Prefix:                prefix,
+		MemoryRoots:           memoryRoots,
+		MemoryNonce:           nonce,
+		AdditionalDirectories: additional,
+		Skills:                skill.New(m.opts.Store, permitted),
+		DenyTools:             deniedTools(agent, evaluator),
+		Commands:              set.Commands,
+		Diagnostics:           diagnostics,
 	}, nil
 }
 
@@ -294,16 +309,66 @@ func (m *Manager) Resolve(ctx context.Context, req ResolveRequest) (*Snapshot, e
 // definition catalog: the agents, commands, and skills the session's steps
 // resolve and the API lists read.
 func (m *Manager) loadDefinitions(ctx context.Context, root string) (*config.Resolved, *definition.Set) {
+	return m.loadDefinitionsWithAdditional(ctx, root, nil)
+}
+
+// loadDefinitionsWithAdditional merges namespaced skill/agent/command
+// definitions from additional working directories on top of the primary
+// workspace root's catalog. Project settings (permissions, MCP, hooks,
+// providers, instructions, inline agents/commands) still come only from root.
+func (m *Manager) loadDefinitionsWithAdditional(ctx context.Context, root string, additional []string) (*config.Resolved, *definition.Set) {
 	resolved := m.resolveConfig(root)
 	settings := resolved.Settings
+	defs := make([]config.Definition, 0, len(settings.Definitions))
+	defs = append(defs, settings.Definitions...)
+	if len(additional) > 0 {
+		defs = append(defs, config.AdditionalProjectDefinitions(additional)...)
+	}
 	set := definition.Load(ctx, definition.Options{
 		Home:        m.opts.Home,
 		Root:        root,
 		Settings:    settings,
-		Definitions: settings.Definitions,
+		Definitions: defs,
 		Fetch:       m.opts.Fetch,
 	})
 	return resolved, set
+}
+
+// SessionAdditionalDirectories resolves one session's additional working
+// directories against its current workspace roots (never against roots of a
+// different session with the same cwd in another project).
+func (m *Manager) SessionAdditionalDirectories(ctx context.Context, workspaceID, sessionID string) ([]string, error) {
+	workspace, err := m.opts.Store.GetWorkspace(ctx, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	if sessionID == "" {
+		primary := workspace.Root
+		return state.AdditionalDirectories(state.WorkspaceRootPaths(workspace), primary, "", ""), nil
+	}
+	session, err := m.opts.Store.GetSession(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if session.WorkspaceID != workspace.ID {
+		return nil, fmt.Errorf("contextsnapshot: session %s does not belong to workspace %s", sessionID, workspaceID)
+	}
+	return m.opts.Store.SessionAdditionalDirectories(ctx, workspace, session)
+}
+
+// DefinitionsForSession loads the definition catalog visible to one session
+// (or a draft at the project's primary root when sessionID is empty).
+func (m *Manager) DefinitionsForSession(ctx context.Context, workspaceID, sessionID string) (*definition.Set, error) {
+	workspace, err := m.opts.Store.GetWorkspace(ctx, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	additional, err := m.SessionAdditionalDirectories(ctx, workspaceID, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	_, set := m.loadDefinitionsWithAdditional(ctx, workspace.Root, additional)
+	return set, nil
 }
 
 // Definitions loads a workspace's definition catalog: the agents, commands,
@@ -509,7 +574,11 @@ func (m *Manager) SessionModelRequest(ctx context.Context, sessionID, workspaceI
 	if err != nil {
 		return ModelRequest{}, err
 	}
-	resolved, set := m.loadDefinitions(ctx, workspace.Root)
+	additional, err := m.opts.Store.SessionAdditionalDirectories(ctx, workspace, session)
+	if err != nil {
+		return ModelRequest{}, err
+	}
+	resolved, set := m.loadDefinitionsWithAdditional(ctx, workspace.Root, additional)
 	settings := resolved.Settings
 	agent, _ := selectAgent(set, session.AgentID)
 	mr := modelRequestFor(session, agent, settings, "", false)
@@ -538,7 +607,11 @@ func (m *Manager) EffectiveModel(ctx context.Context, sessionID, workspaceID, dr
 	if err != nil {
 		return "", err
 	}
-	resolved, set := m.loadDefinitions(ctx, workspace.Root)
+	additional, err := m.opts.Store.SessionAdditionalDirectories(ctx, workspace, session)
+	if err != nil {
+		return "", err
+	}
+	resolved, set := m.loadDefinitionsWithAdditional(ctx, workspace.Root, additional)
 	settings := resolved.Settings
 	agentID := draftAgent
 	if sessionID != "" {

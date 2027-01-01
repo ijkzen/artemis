@@ -14,11 +14,27 @@ import (
 // viewer. Both reads ride the connection's pinned client like every other
 // command.
 
-// ListWorkspaceFiles lists one directory inside a workspace root,
-// directories first then files, name-sorted, with symlinks listed but never
-// followed. An empty path lists the root. A non-empty cursor continues a
-// page; limit is the page size, 0 the server default.
-func (c *Connection) ListWorkspaceFiles(ctx context.Context, workspace protocol.ID, path, cursor string, limit int) (*protocol.WorkspaceFileList, error) {
+// FileScope optionally selects a project root (and session context) for the
+// workspace files endpoints. Zero value uses the workspace primary root.
+type FileScope struct {
+	Root      string
+	SessionID string
+}
+
+func (s FileScope) apply(query url.Values) {
+	if s.Root != "" {
+		query.Set("root", s.Root)
+	}
+	if s.SessionID != "" {
+		query.Set("sessionID", s.SessionID)
+	}
+}
+
+// ListWorkspaceFiles lists one directory inside a workspace root (or an
+// explicit project root from scope), directories first then files. An empty
+// path lists the root. A non-empty cursor continues a page; limit is the page
+// size, 0 the server default.
+func (c *Connection) ListWorkspaceFiles(ctx context.Context, workspace protocol.ID, path, cursor string, limit int, scope ...FileScope) (*protocol.WorkspaceFileList, error) {
 	query := url.Values{}
 	if path != "" {
 		query.Set("path", path)
@@ -29,8 +45,36 @@ func (c *Connection) ListWorkspaceFiles(ctx context.Context, workspace protocol.
 	if limit > 0 {
 		query.Set("limit", strconv.Itoa(limit))
 	}
+	for _, sc := range scope {
+		sc.apply(query)
+	}
 	var out protocol.WorkspaceFileList
 	endpoint := "/api/v1/workspaces/" + url.PathEscape(string(workspace)) + "/files?" + query.Encode()
+	if err := c.sendJSON(ctx, "GET", endpoint, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// SearchWorkspaceFiles searches files inside one project root (default
+// primary root when root is empty) matching query, returning up to limit
+// (0 -> server default 50).
+func (c *Connection) SearchWorkspaceFiles(ctx context.Context, workspace protocol.ID, root, query string, limit int, sessionID ...string) (*protocol.WorkspaceFileSearchList, error) {
+	q := url.Values{}
+	if root != "" {
+		q.Set("root", root)
+	}
+	if query != "" {
+		q.Set("query", query)
+	}
+	if limit > 0 {
+		q.Set("limit", strconv.Itoa(limit))
+	}
+	if len(sessionID) > 0 && sessionID[0] != "" {
+		q.Set("sessionID", sessionID[0])
+	}
+	var out protocol.WorkspaceFileSearchList
+	endpoint := "/api/v1/workspaces/" + url.PathEscape(string(workspace)) + "/files/search?" + q.Encode()
 	if err := c.sendJSON(ctx, "GET", endpoint, nil, &out); err != nil {
 		return nil, err
 	}
@@ -40,7 +84,7 @@ func (c *Connection) ListWorkspaceFiles(ctx context.Context, workspace protocol.
 // WorkspaceFileContent reads one file's text as UTF-8, byte-paged: an empty
 // cursor reads the first page, the returned cursor continues where it
 // ended, and an absent cursor ends the file.
-func (c *Connection) WorkspaceFileContent(ctx context.Context, workspace protocol.ID, path, cursor string, limit int) (*protocol.WorkspaceFileContent, error) {
+func (c *Connection) WorkspaceFileContent(ctx context.Context, workspace protocol.ID, path, cursor string, limit int, scope ...FileScope) (*protocol.WorkspaceFileContent, error) {
 	query := url.Values{}
 	query.Set("path", path)
 	if cursor != "" {
@@ -48,6 +92,9 @@ func (c *Connection) WorkspaceFileContent(ctx context.Context, workspace protoco
 	}
 	if limit > 0 {
 		query.Set("limit", strconv.Itoa(limit))
+	}
+	for _, sc := range scope {
+		sc.apply(query)
 	}
 	var out protocol.WorkspaceFileContent
 	endpoint := "/api/v1/workspaces/" + url.PathEscape(string(workspace)) + "/files/content?" + query.Encode()
@@ -72,13 +119,13 @@ type WorkspaceFileText struct {
 // ReadWorkspaceFileText pages WorkspaceFileContent until the last page so the
 // preview shows the whole file rather than the tool call's snippet. A NUL byte
 // in the sniffed prefix stops after the first page and marks the file binary.
-func ReadWorkspaceFileText(ctx context.Context, conn *Connection, workspace protocol.ID, path string) (WorkspaceFileText, error) {
+func ReadWorkspaceFileText(ctx context.Context, conn *Connection, workspace protocol.ID, path string, scope ...FileScope) (WorkspaceFileText, error) {
 	const pageBytes = 1 << 20
 	var out WorkspaceFileText
 	var b strings.Builder
 	cursor := ""
 	for pageNum := 0; ; pageNum++ {
-		page, err := conn.WorkspaceFileContent(ctx, workspace, path, cursor, pageBytes)
+		page, err := conn.WorkspaceFileContent(ctx, workspace, path, cursor, pageBytes, scope...)
 		if err != nil {
 			return WorkspaceFileText{}, err
 		}

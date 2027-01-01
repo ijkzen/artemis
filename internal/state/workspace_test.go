@@ -74,7 +74,7 @@ func TestRegisterWorkspaceResolvesTheCanonicalRoot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetWorkspace: %v", err)
 	}
-	if *stored != *workspace {
+	if !reflect.DeepEqual(*stored, *workspace) {
 		t.Errorf("stored = %+v, want %+v", *stored, *workspace)
 	}
 }
@@ -130,7 +130,7 @@ func TestUpdateWorkspaceRenamesRelocatesAndChecksRevision(t *testing.T) {
 	}
 }
 
-func TestRegisterWorkspaceRejectsAnAliasOfARoot(t *testing.T) {
+func TestRegisterWorkspaceAllowsSharedRootAcrossDistinctProjects(t *testing.T) {
 	t.Parallel()
 
 	if runtime.GOOS == "windows" {
@@ -138,7 +138,8 @@ func TestRegisterWorkspaceRejectsAnAliasOfARoot(t *testing.T) {
 	}
 	store := newStore(t)
 	root := t.TempDir()
-	if _, err := store.RegisterWorkspace(context.Background(), root); err != nil {
+	first, err := store.RegisterWorkspace(context.Background(), root)
+	if err != nil {
 		t.Fatalf("RegisterWorkspace: %v", err)
 	}
 
@@ -146,9 +147,19 @@ func TestRegisterWorkspaceRejectsAnAliasOfARoot(t *testing.T) {
 	if err := os.Symlink(root, alias); err != nil {
 		t.Fatalf("Symlink: %v", err)
 	}
-	_, err := store.RegisterWorkspace(context.Background(), alias)
-	if !errors.Is(err, state.ErrWorkspaceExists) {
-		t.Fatalf("RegisterWorkspace through a symlink = %v, want ErrWorkspaceExists", err)
+	second, err := store.RegisterWorkspace(context.Background(), alias)
+	if err != nil {
+		t.Fatalf("RegisterWorkspace through a symlink alias = %v, want a second project sharing the root", err)
+	}
+	if second.ID == first.ID {
+		t.Fatalf("shared root returned the same workspace ID %s, want distinct project IDs", first.ID)
+	}
+	canonical, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Root != canonical || second.Root != canonical {
+		t.Fatalf("roots = %q and %q, want canonical %q for both", first.Root, second.Root, canonical)
 	}
 }
 

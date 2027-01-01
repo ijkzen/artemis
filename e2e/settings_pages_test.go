@@ -123,7 +123,7 @@ func TestSettingsSearchJumpsToThePage(t *testing.T) {
 		return s.byKey("settings-search-panel") == nil &&
 			s.byKey("settings-search-query") == nil &&
 			s.byKey("agents-default-model-picker") != nil &&
-			s.byKey("agents-default-agent") != nil &&
+			s.byKey("agents-default-agent") == nil &&
 			s.byKey("servers-add") == nil
 	})
 
@@ -318,10 +318,19 @@ func TestSettingsAgentsCRUD(t *testing.T) {
 
 	// The row's switch disables the profile: the PATCH lands on the server
 	// and the row wears the disabled badge.
-	sw := f.waitTree(10*time.Second, "the row's switch", func(s *treeSnapshot) bool {
-		return s.byRole("switch", "Enabled") != nil
-	}).byRole("switch", "Enabled")
-	f.pressNode(sw)
+	findSwitch := func(s *treeSnapshot) *treeNode {
+		for i := range s.Nodes {
+			n := &s.Nodes[i]
+			if n.Role == "switch" && strings.HasPrefix(n.Label, "Enable E2E-Agent") {
+				return n
+			}
+		}
+		return nil
+	}
+	f.waitTree(10*time.Second, "the row's switch", func(s *treeSnapshot) bool {
+		return findSwitch(s) != nil
+	})
+	f.pressNode(findSwitch(f.client.tree(f.winID)))
 	f.waitTree(10*time.Second, "the row to disable", func(s *treeSnapshot) bool {
 		return f.client.tree(f.winID).hasText("Disabled")
 	})
@@ -346,7 +355,7 @@ func TestSettingsAgentsCRUD(t *testing.T) {
 		return false
 	})
 	// The switch re-enables it for the edit that follows.
-	sw2 := f.client.tree(f.winID).byRole("switch", "Enabled")
+	sw2 := findSwitch(f.client.tree(f.winID))
 	if sw2 == nil {
 		t.Fatal("the disabled row lost its switch")
 	}
@@ -355,9 +364,22 @@ func TestSettingsAgentsCRUD(t *testing.T) {
 		return !f.client.tree(f.winID).hasText("Disabled")
 	})
 
-	// The row's Edit opens the form prefilled from the server; a renamed
-	// description lands back on the row.
-	f.pressLabel("Edit")
+	// The row's Edit opens the form prefilled from the server; row buttons
+	// carry qualified labels ("Edit E2E-Agent (<group>)").
+	pressE2EAgentButton := func(labelPrefix string) bool {
+		snap := f.client.tree(f.winID)
+		for i := range snap.Nodes {
+			n := &snap.Nodes[i]
+			if n.Role == "button" && strings.HasPrefix(n.Label, labelPrefix) {
+				f.pressNode(n)
+				return true
+			}
+		}
+		return false
+	}
+	if !pressE2EAgentButton("Edit E2E-Agent") {
+		t.Fatal("no Edit control on the E2E-Agent row")
+	}
 	f.waitTree(5*time.Second, "the edit form", func(s *treeSnapshot) bool {
 		return s.byKey("agent-name") != nil
 	})
@@ -370,15 +392,12 @@ func TestSettingsAgentsCRUD(t *testing.T) {
 		return s.hasText("edited by the e2e suite")
 	})
 
-	// The row's own Delete control opens the confirmation. While no dialog
-	// is open it is the only "Delete" in the tree: the built-in rows show
-	// "Inherit default" menus instead. The press retries once — the row
-	// re-renders right after the edit save and can swallow a press.
-	f.pressLabel("Delete")
+	// The row's own Delete control opens the confirmation; press retries once.
+	pressE2EAgentButton("Delete E2E-Agent")
 	if !f.waitTreeOk(3*time.Second, func(s *treeSnapshot) bool {
 		return s.byKey("agents-delete-panel") != nil
 	}) {
-		f.pressLabel("Delete")
+		pressE2EAgentButton("Delete E2E-Agent")
 	}
 	f.waitTree(5*time.Second, "the agent delete confirmation", func(s *treeSnapshot) bool {
 		return s.byKey("agents-delete-panel") != nil

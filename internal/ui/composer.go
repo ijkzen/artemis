@@ -62,6 +62,8 @@ const (
 type ProjectOption struct {
 	ID   string
 	Name string
+	// MultiRoot marks a project with more than one root directory.
+	MultiRoot bool
 }
 
 // ComposerActions are the composer's effects, wired by the app.
@@ -132,8 +134,16 @@ type ComposerActions struct {
 	Projects func() []ProjectOption
 	// SelectProject opens another project's new-session draft.
 	SelectProject func(id string)
-	// AddProject opens the add-project flow.
+	// AddProject opens the create-project editor flow.
 	AddProject func()
+	// EditProject opens the edit-project dialog for the open draft's project.
+	EditProject func()
+	// Files returns the cached @file search matches for the current query.
+	Files func() []clientui.FileMentionItem
+	// FilesLoading reports whether an @file search is still in flight.
+	FilesLoading func() bool
+	// SearchFiles requests matches for query (shell deduplicates in-flight).
+	SearchFiles func(query string)
 	// WorktreeDraft returns the draft worktree controls for the repository
 	// row when the draft belongs to an eligible Git workspace. Nil or false
 	// hides them. Never rendered for real session composers.
@@ -229,6 +239,7 @@ type composer struct {
 	slashIndex   int
 	slashReset   bool
 	slashReveal  bool
+	fileState    fileMentionState
 	// slashWidth is the composer card's laid-out width, which the floating
 	// panel spans.
 	slashWidth float32
@@ -293,6 +304,7 @@ func (co *composer) Reset() {
 	co.slashDismissed = false
 	co.slashDoc = nil
 	co.slashVersion = 0
+	co.fileState = fileMentionState{}
 	co.histIndex = -1
 	co.histSeen = ""
 	co.commaSeen = ""
@@ -757,6 +769,9 @@ func (co *composer) view(c *ui.Context, inset float32) {
 		if co.slashActive() {
 			co.slashWidth = card.Bounds().W
 			co.slashOverlay(c, card)
+		} else if co.fileMentionActive() {
+			co.slashWidth = card.Bounds().W
+			co.fileMentionOverlay(c, card)
 		}
 		if todoShown && co.todoOpen {
 			co.todoPopoverOverlay(c, todoCapsule)
@@ -1040,8 +1055,21 @@ func (co *composer) projectChipButton(c *ui.Context, t *ui.Theme, projectID, nam
 	case chip.Hovered():
 		chip.Background(t.SurfaceHover)
 	}
+	multi := false
+	if co.actions.Projects != nil {
+		for _, p := range co.actions.Projects() {
+			if p.ID == projectID {
+				multi = p.MultiRoot
+				break
+			}
+		}
+	}
 	chip.Children(func() {
-		ui.Icon(c, icons.Folder).FontSize(14).TextColor(t.TextMuted)
+		icon := icons.Folder
+		if multi {
+			icon = icons.Folders
+		}
+		ui.Icon(c, icon).FontSize(14).TextColor(t.TextMuted)
 		ui.Text(c, name).FontSize(12)
 		ui.Icon(c, icons.ChevronDown).FontSize(12).TextColor(t.TextMuted)
 	})
@@ -1051,8 +1079,6 @@ func (co *composer) projectChipButton(c *ui.Context, t *ui.Theme, projectID, nam
 				project := project
 				item := m.Item(project.Name).Icon(icons.MenuFolder())
 				if project.ID == projectID {
-					// A trailing check, not Radio: a radio mark reserves its
-					// 16px gutter in every row, checked or not.
 					item.Trailing(menuCheckMark)
 				}
 				if item.Chosen() && project.ID != projectID && co.actions.SelectProject != nil {
@@ -1061,7 +1087,12 @@ func (co *composer) projectChipButton(c *ui.Context, t *ui.Theme, projectID, nam
 			}
 		}
 		m.Separator()
-		if m.Item(msg(c, "shell.addProject", nil)).Icon(icons.MenuPlus()).
+		if co.actions.EditProject != nil {
+			if m.Item(msg(c, "project.editor.edit", nil)).Icon(icons.MenuPencil()).Chosen() {
+				co.actions.EditProject()
+			}
+		}
+		if m.Item(msg(c, "project.editor.create", nil)).Icon(icons.MenuPlus()).
 			Chosen() && co.actions.AddProject != nil {
 			co.actions.AddProject()
 		}
@@ -1240,6 +1271,9 @@ func (co *composer) contextRow(c *ui.Context, menuTheme ui.Theme, label string, 
 // composition reaches the editor through its own path, so composition
 // never sends.
 func (co *composer) onKey(key ui.Key, mods ui.Modifiers) bool {
+	if co.handleFileMentionKey(key, mods) {
+		return true
+	}
 	switch {
 	case key == ui.KeyBackspace && mods == 0:
 		anchor, caret := co.doc.Selection()

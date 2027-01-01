@@ -26,6 +26,10 @@ import (
 type paneWorkspaceFile struct {
 	workspace string
 	path      string
+	root      string
+	sessionID string
+	kind      string
+	stateKey  string
 
 	loading bool
 	loaded  bool
@@ -79,62 +83,146 @@ func hasWindowsVolume(p string) bool {
 	return len(p) >= 2 && ((p[0] >= 'a' && p[0] <= 'z') || (p[0] >= 'A' && p[0] <= 'Z')) && p[1] == ':'
 }
 
-// openTranscriptFilePreview opens — or activates, deduped by workspace-relative
-// path — the side pane's file preview tab for rawPath.
+// pathInsideRootDir returns target's slash-separated path relative to root
+// when target is inside (or equal to) root.
+func pathInsideRootDir(root, target string) (string, bool) {
+	rootSlash := strings.TrimSuffix(filepath.ToSlash(filepath.Clean(root)), "/")
+	targetSlash := filepath.ToSlash(filepath.Clean(target))
+	if rootSlash == "" {
+		return "", false
+	}
+	if targetSlash == rootSlash {
+		return "", true
+	}
+	prefix := rootSlash + "/"
+	if strings.HasPrefix(targetSlash, prefix) {
+		return strings.TrimPrefix(targetSlash, prefix), true
+	}
+	if strings.HasPrefix(strings.ToLower(targetSlash), strings.ToLower(prefix)) {
+		return strings.TrimPrefix(targetSlash, prefix), true
+	}
+	return "", false
+}
+
+// resolveTranscriptFileLoc resolves rawPath to a dedupe key, server root
+// scope, sessionID, request path, and tab kind. Primary-root files keep their
+// workspace-relative tab kind/path (backwards compatible); files in another
+// root (or a worktree cwd outside roots) use their absolute path scoped to
+// that root so different roots never collide.
+func (d *Desktop) resolveTranscriptFileLoc(workspace, rawPath string) (stateKey, root, sessionID, reqPath, kind string) {
+	_, wsPrimary := d.workspaceInfo(workspace)
+	var wsRoots []string
+	server, _, hasServer := d.activeServer()
+	if hasServer && server != nil {
+		for _, item := range server.Workspaces() {
+			if string(item.ID) == workspace {
+				wsPrimary = item.Root
+				wsRoots = workspaceRootPaths(item)
+				break
+			}
+		}
+	}
+	cwd := wsPrimary
+	if _, proj, ok := d.activeSession(); ok && string(proj.Session.WorkspaceID) == workspace && proj.Session.Directory != "" {
+		cwd = proj.Session.Directory
+		sessionID = string(proj.Session.ID)
+	}
+	candidates := make([]string, 0, len(wsRoots)+1)
+	seenC := map[string]bool{}
+	for _, r := range append([]string{cwd}, wsRoots...) {
+		if r != "" && !seenC[r] {
+			seenC[r] = true
+			candidates = append(candidates, r)
+		}
+	}
+	var abs string
+	if filepath.IsAbs(rawPath) || strings.HasPrefix(rawPath, string(filepath.Separator)) {
+		abs = filepath.Clean(rawPath)
+	} else {
+		abs = filepath.Join(cwd, filepath.FromSlash(rawPath))
+	}
+	for _, r := range candidates {
+		if rel, ok := pathInsideRootDir(r, abs); ok && rel != "" {
+			if r == wsPrimary {
+				return workspaceFileStateKey(workspace, rel), "", sessionID, rel, clientui.WorkspaceFileTabKind(rel)
+			}
+			sk := workspaceFileStateKey(r, rel)
+			absInRoot := filepath.Join(r, filepath.FromSlash(rel))
+			return sk, r, sessionID, absInRoot, clientui.WorkspaceFileTabKind(absInRoot)
+		}
+	}
+	return "", "", "", "", ""
+}
+
+// openTranscriptFilePreview opens — or activates, deduped — the side pane's
+// file preview tab for rawPath across all project roots.
 func (d *Desktop) openTranscriptFilePreview(rawPath string) {
 	d.syncPane()
 	workspace := d.paneWorkspaceID()
 	if workspace == "" || rawPath == "" {
 		return
 	}
-	_, root := d.workspaceInfo(workspace)
-	rel := workspaceRelativePath(root, rawPath)
-	if rel == "" || rel == "." {
+	stateKey, root, sessionID, reqPath, kind := d.resolveTranscriptFileLoc(workspace, rawPath)
+	if stateKey == "" || reqPath == "" {
 		return
 	}
 	d.mu.Lock()
 	if d.paneFiles == nil {
 		d.paneFiles = map[string]*paneWorkspaceFile{}
 	}
-	if d.paneFiles[workspaceFileStateKey(workspace, rel)] == nil {
-		d.paneFiles[workspaceFileStateKey(workspace, rel)] = &paneWorkspaceFile{
-			workspace: workspace, path: rel,
+	if d.paneFiles[stateKey] == nil {
+		d.paneFiles[stateKey] = &paneWorkspaceFile{
+			workspace: workspace, path: reqPath, root: root, sessionID: sessionID,
+			kind: kind, stateKey: stateKey,
 		}
 	}
 	d.mu.Unlock()
-	d.openPaneWith(clientui.WorkspaceFileTabKind(rel))
+	d.openPaneWith(kind)
 }
 
 // ensureWorkspaceFileTab returns the live state for a wfile tab kind, creating
 // an unfetched entry when the tab came from saved tabs or recently closed.
 func (d *Desktop) ensureWorkspaceFileTab(kind string) *paneWorkspaceFile {
-	rel, ok := clientui.WorkspaceFileTabPath(kind)
+	parsed, ok := clientui.WorkspaceFileTabPath(kind)
 	if !ok {
 		return nil
 	}
 	fallbackWS := d.paneWorkspaceID()
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	workspace := d.paneWorkspace
 	if workspace == "" {
 		workspace = fallbackWS
 	}
 	if workspace == "" {
+		d.mu.Unlock()
 		return nil
 	}
+	d.mu.Unlock()
+
+	stateKey, root, sessionID, reqPath, parsedKind := d.resolveTranscriptFileLoc(workspace, parsed)
+	if stateKey == "" {
+		rel := workspaceRelativePath("", parsed)
+		_ = rel
+		stateKey = workspaceFileStateKey(workspace, parsed)
+		root = ""
+		sessionID = ""
+		reqPath = parsed
+	}
+	_ = parsedKind
+
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	if d.paneFiles == nil {
 		d.paneFiles = map[string]*paneWorkspaceFile{}
 	}
-	key := workspaceFileStateKey(workspace, rel)
-	if tab := d.paneFiles[key]; tab != nil {
+	if tab := d.paneFiles[stateKey]; tab != nil {
 		return tab
 	}
-	tab := &paneWorkspaceFile{workspace: workspace, path: rel}
-	d.paneFiles[key] = tab
+	tab := &paneWorkspaceFile{workspace: workspace, path: reqPath, root: root, sessionID: sessionID,
+		kind: kind, stateKey: stateKey}
+	d.paneFiles[stateKey] = tab
 	return tab
-}
-
-// loadWorkspaceFileTab starts one tab's full-file fetch once until it lands or
+} // loadWorkspaceFileTab starts one tab's full-file fetch once until it lands or
 // fails (refresh clears those marks and bumps gen to supersede in-flight reads).
 func (d *Desktop) loadWorkspaceFileTab(tab *paneWorkspaceFile, conn *clientkit.Connection) {
 	if tab == nil || conn == nil || tab.loading || tab.loaded || tab.failed {
@@ -154,7 +242,11 @@ func (d *Desktop) loadWorkspaceFileTab(tab *paneWorkspaceFile, conn *clientkit.C
 		}
 		d.onMain(func() {
 			d.mu.Lock()
-			live := d.paneFiles[workspaceFileStateKey(tab.workspace, tab.path)] == tab
+			key := tab.stateKey
+			if key == "" {
+				key = workspaceFileStateKey(tab.workspace, tab.path)
+			}
+			live := d.paneFiles[key] == tab
 			d.mu.Unlock()
 			if !live || tab.gen != gen {
 				return

@@ -26,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -861,23 +862,14 @@ func (f *appFixture) daemonPID() (int, error) {
 	return file.PID, nil
 }
 
-// quitViaMenu sends the quit menu item without waiting for its answer,
-// which may never come because the app exits while handling it.
+// quitViaMenu asks the app to quit gracefully without killing its daemon.
+// The File menu carries no Quit item on macOS (Quit lives in RoleAppMenu);
+// SIGTERM runs mygo.App's full OnBeforeQuit / finishQuit sequence, the same
+// path Dock Quit and Cmd+Q take.
 func (f *appFixture) quitViaMenu() {
-	c := f.client
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	_ = c.conn.SetDeadline(time.Now().Add(5 * time.Second))
-	c.n++
-	line, err := json.Marshal(map[string]any{
-		"id":     c.n,
-		"method": "menu",
-		"params": map[string]any{"window": f.winID, "path": []string{"File", "Quit Artemis"}},
-	})
-	if err != nil {
-		return
+	if f.cmd != nil && f.cmd.Process != nil {
+		_ = f.cmd.Process.Signal(syscall.SIGTERM)
 	}
-	_, _ = c.conn.Write(append(line, '\n'))
 }
 
 // waitTree polls the tree until pred holds, failing with the tree as
@@ -1230,6 +1222,9 @@ type stubRequest struct {
 	System      string
 	Messages    []stubMessage
 	HasTools    bool
+	// Maintenance marks out-of-band title or memory-extraction completions
+	// that never belong to the scripted user turn stream.
+	Maintenance bool
 	// ReasoningEffort is the request's reasoning_effort field, when set.
 	ReasoningEffort string
 	// ToolNames lists the tools the request offered.
@@ -1242,6 +1237,9 @@ type stubRequest struct {
 // userTexts extracts the plain text of the request's user messages, for
 // assertions on what the agent sent back (denied feedback, tool results).
 func (r stubRequest) userTexts() []string {
+	if r.Maintenance {
+		return nil
+	}
 	var out []string
 	for _, m := range r.Messages {
 		if m.Role != "user" {
@@ -1388,7 +1386,12 @@ func (s *stubServer) handle(w http.ResponseWriter, r *http.Request) {
 	system := ""
 	for _, m := range req.Messages {
 		if m.Role == "system" {
-			system = string(m.Content)
+			var text string
+			if json.Unmarshal(m.Content, &text) == nil {
+				system = text
+			} else {
+				system = string(m.Content)
+			}
 		}
 	}
 	var toolNames []string
@@ -1407,7 +1410,10 @@ func (s *stubServer) handle(w http.ResponseWriter, r *http.Request) {
 	}
 	// The daemon asks for a session title out of band; it carries the
 	// fixed title prompt and 256 max tokens, never a scripted turn.
-	isTitle := req.MaxTokens == 256 || strings.Contains(system, "session title")
+	// Title budget is 768 tokens (not 256); match its fixed title profile
+	// prompt as well as legacy markers.
+	isTitle := req.MaxTokens == 256 || strings.Contains(system, "session title") ||
+		strings.Contains(system, "You are a title generator. You output ONLY a thread title")
 	lastUser := ""
 	for i := len(req.Messages) - 1; i >= 0; i-- {
 		if req.Messages[i].Role != "user" {
@@ -1421,11 +1427,15 @@ func (s *stubServer) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		break
 	}
+	// Constant-on memory extraction (ADR-0042) fires after interactive turns
+	// off the turn loop; like title generation it must never consume a scripted
+	// user turn or bump completion counts.
+	isMemoryExtraction := strings.Contains(lastUser, "You are now acting as the memory extraction subagent.")
 	s.mu.Lock()
 	failAll := s.failAll
 	scriptIndex := -1
 	var turn *stubTurn
-	if !isTitle {
+	if !isTitle && !isMemoryExtraction {
 		// Content-matched turns win (concurrent runs do not arrive in
 		// script order); otherwise take the next unused scripted turn.
 		idx := -1
@@ -1455,9 +1465,9 @@ func (s *stubServer) handle(w http.ResponseWriter, r *http.Request) {
 	s.requests = append(s.requests, stubRequest{
 		Path: r.URL.Path, ScriptIndex: scriptIndex, Model: req.Model, System: system, ReasoningEffort: req.ReasoningEffort,
 		Messages: req.Messages, HasTools: len(req.Tools) > 0, ToolNames: toolNames,
-		ToolTexts: toolTexts,
+		ToolTexts: toolTexts, Maintenance: isTitle || isMemoryExtraction,
 	})
-	if !isTitle {
+	if !isTitle && !isMemoryExtraction {
 		s.nonTitle++
 	}
 	s.mu.Unlock()
@@ -1470,6 +1480,10 @@ func (s *stubServer) handle(w http.ResponseWriter, r *http.Request) {
 	}
 	if isTitle {
 		s.writeChat(w, stubTurn{Text: []string{s.title}})
+		return
+	}
+	if isMemoryExtraction {
+		s.writeChat(w, stubTurn{Text: []string{"Nothing to save."}})
 		return
 	}
 	if turn == nil {

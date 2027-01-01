@@ -1604,6 +1604,19 @@ func encodePatchSkillDefinitionResponse(response *SkillDefinition, w http.Respon
 	return nil
 }
 
+func encodePrepareWorkspaceSessionResponse(response *PrepareWorkspaceSessionResponse, w http.ResponseWriter, span trace.Span) error {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(200)
+
+	e := new(jx.Encoder)
+	response.Encode(e)
+	if _, err := e.WriteTo(w); err != nil {
+		return errors.Wrap(err, "write")
+	}
+
+	return nil
+}
+
 func encodePromoteInboxItemResponse(response *PromoteInboxItemAccepted, w http.ResponseWriter, span trace.Span) error {
 	w.WriteHeader(202)
 
@@ -1770,6 +1783,19 @@ func encodeRunAutomationNowResponse(response *RunAutomationResponse, w http.Resp
 }
 
 func encodeRunProjectionMaintenanceResponse(response *ProjectionMaintenanceReport, w http.ResponseWriter, span trace.Span) error {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(200)
+
+	e := new(jx.Encoder)
+	response.Encode(e)
+	if _, err := e.WriteTo(w); err != nil {
+		return errors.Wrap(err, "write")
+	}
+
+	return nil
+}
+
+func encodeSearchWorkspaceFilesResponse(response *WorkspaceFileSearchList, w http.ResponseWriter, span trace.Span) error {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(200)
 

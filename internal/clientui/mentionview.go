@@ -95,6 +95,9 @@ func promptStartsSpaced(parts []PromptPart) bool {
 // reference's two label paths do (mentionMarkdown.ts:167-181,
 // ConversationUserInputContent.tsx:63-65).
 func promptBubbleLabel(part PromptPart) string {
+	if part.Kind == PromptFileToken {
+		return part.Text
+	}
 	if part.Kind == PromptSkillToken {
 		return FormatSkillMentionLabel(part.Text)
 	}

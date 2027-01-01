@@ -14,10 +14,21 @@ import (
 
 // CreateWorkspace implements POST /api/v1/workspaces.
 func (h *Handler) CreateWorkspace(ctx context.Context, req *protocol.CreateWorkspaceRequest) (*protocol.Workspace, error) {
-	workspace, err := h.store.RegisterWorkspace(ctx, req.Root)
+	input := state.WorkspaceCreate{
+		Root:        req.Root.Or(""),
+		PrimaryRoot: req.PrimaryRoot.Or(""),
+		Name:        req.Name.Or(""),
+		DefaultName: req.DefaultName.Or(""),
+	}
+	if req.Roots != nil {
+		input.Roots = req.Roots
+	}
+	workspace, err := h.store.CreateWorkspace(ctx, input)
 	switch {
 	case err == nil:
-		h.watchWorkspace(workspace.Root)
+		if workspace.Root != "" {
+			h.watchWorkspace(workspace.Root)
+		}
 		// The workspace may declare MCP servers. Connecting them here would
 		// delay registration behind a slow server, so the refresh runs in the
 		// background and reports through the status event.
@@ -34,15 +45,29 @@ func (h *Handler) CreateWorkspace(ctx context.Context, req *protocol.CreateWorks
 		wire := toWorkspace(workspace)
 		h.publishWorkspace(protocol.EventWorkspaceCreated, "", workspace.ID, &protocol.WorkspaceCreatedData{Workspace: *wire})
 		return wire, nil
-	case errors.Is(err, state.ErrWorkspaceExists):
-		return nil, apierr.New(http.StatusConflict, apierr.TypeConflict,
-			"workspace_exists", "a workspace is already registered for this root")
 	case errors.Is(err, state.ErrRootInvalid):
 		return nil, apierr.New(http.StatusBadRequest, apierr.TypeInvalidRequest,
 			"invalid_root", "root must be an existing directory")
+	case errors.Is(err, state.ErrInvalidPrimaryRoot):
+		return nil, apierr.New(http.StatusBadRequest, apierr.TypeInvalidRequest,
+			"invalid_primary_root", "primaryRoot must be one of roots")
 	default:
 		return nil, err
 	}
+}
+
+// PrepareWorkspaceSession implements POST /api/v1/workspaces/{id}/prepare-session.
+func (h *Handler) PrepareWorkspaceSession(ctx context.Context, params protocol.PrepareWorkspaceSessionParams) (*protocol.PrepareWorkspaceSessionResponse, error) {
+	ws, err := h.prepareProjectDirectory(ctx, string(params.ID))
+	if err != nil {
+		return nil, err
+	}
+	additional := state.AdditionalDirectories(state.WorkspaceRootPaths(ws), ws.Root, "", "")
+	return &protocol.PrepareWorkspaceSessionResponse{
+		Workspace:             *toWorkspace(ws),
+		Directory:             ws.Root,
+		AdditionalDirectories: additional,
+	}, nil
 }
 
 // ListWorkspaces implements GET /api/v1/workspaces.
@@ -55,8 +80,9 @@ func (h *Handler) ListWorkspaces(ctx context.Context, params protocol.ListWorksp
 		return nil, err
 	}
 	list := &protocol.WorkspaceList{Items: make([]protocol.Workspace, len(workspaces))}
+	statuses := map[string]protocol.WorkspacePrimaryRootStatus{}
 	for i := range workspaces {
-		list.Items[i] = *toWorkspace(&workspaces[i])
+		list.Items[i] = *toWorkspaceCached(&workspaces[i], statuses)
 	}
 	if next != "" {
 		list.NextCursor = protocol.NewOptString(next)
@@ -90,6 +116,13 @@ func (h *Handler) UpdateWorkspace(ctx context.Context, req *protocol.UpdateWorks
 				"workspace_active", "stop active executions, jobs, and terminals before relocating the workspace")
 		}
 	}
+	if req.Roots != nil {
+		roots := req.Roots
+		update.Roots = &roots
+	}
+	if value, ok := req.PrimaryRoot.Get(); ok {
+		update.PrimaryRoot = &value
+	}
 	previous, workspace, err := h.store.UpdateWorkspace(ctx, workspaceID, update)
 	switch {
 	case errors.Is(err, state.ErrNotFound):
@@ -97,20 +130,22 @@ func (h *Handler) UpdateWorkspace(ctx context.Context, req *protocol.UpdateWorks
 	case errors.Is(err, state.ErrWorkspaceConflict):
 		return nil, apierr.New(http.StatusConflict, apierr.TypeConflict,
 			"workspace_conflict", "the workspace changed since it was read")
-	case errors.Is(err, state.ErrWorkspaceExists):
-		return nil, apierr.New(http.StatusConflict, apierr.TypeConflict,
-			"workspace_exists", "a workspace is already registered for this root")
 	case errors.Is(err, state.ErrRootInvalid):
 		return nil, apierr.New(http.StatusBadRequest, apierr.TypeInvalidRequest,
 			"invalid_root", "root must be an existing directory")
+	case errors.Is(err, state.ErrInvalidPrimaryRoot):
+		return nil, apierr.New(http.StatusBadRequest, apierr.TypeInvalidRequest,
+			"invalid_primary_root", "primaryRoot must be one of roots")
 	case errors.Is(err, state.ErrWorkspaceManaged):
 		return nil, managedWorkspaceError()
 	case err != nil:
 		return nil, err
 	}
 	if previous.Root != workspace.Root {
-		h.unwatchWorkspace(previous.Root)
-		h.watchWorkspace(workspace.Root)
+		h.unwatchWorkspace(ctx, previous.Root, workspace.ID)
+		if workspace.Root != "" {
+			h.watchWorkspace(workspace.Root)
+		}
 		if h.mcp != nil {
 			go func() {
 				refreshCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -192,7 +227,12 @@ func (h *Handler) DeleteWorkspace(ctx context.Context, params protocol.DeleteWor
 	if err != nil {
 		return notFound(err, "workspace_not_found", "workspace not found")
 	}
-	h.unwatchWorkspace(workspace.Root)
+	for _, r := range workspace.Roots {
+		h.unwatchWorkspace(ctx, r.Root, workspace.ID)
+	}
+	if len(workspace.Roots) == 0 {
+		h.unwatchWorkspace(ctx, workspace.Root, workspace.ID)
+	}
 	if h.mcp != nil {
 		// Dropping the workspace's servers closes their connections and
 		// clears the cached set; the state rows cascade with the workspace.
@@ -227,13 +267,29 @@ func (h *Handler) publishWorkspace(eventType, sessionID, workspaceID string, dat
 }
 
 func toWorkspace(w *state.Workspace) *protocol.Workspace {
+	return toWorkspaceCached(w, map[string]protocol.WorkspacePrimaryRootStatus{})
+}
+
+func toWorkspaceCached(w *state.Workspace, statuses map[string]protocol.WorkspacePrimaryRootStatus) *protocol.Workspace {
+	roots := make([]protocol.WorkspaceRoot, 0, len(w.Roots))
+	for _, r := range w.Roots {
+		roots = append(roots, protocol.WorkspaceRoot{Root: r.Root, IsPrimary: r.IsPrimary})
+	}
+	status, ok := statuses[w.Root]
+	if !ok {
+		status = primaryRootStatusOf(w)
+		statuses[w.Root] = status
+	}
 	return &protocol.Workspace{
-		ID:       protocol.ID(w.ID),
-		Root:     w.Root,
-		Name:     w.Name,
-		Revision: w.Revision,
-		Created:  w.CreatedMs,
-		Model:    protocol.NewOptString(w.Model),
+		ID:                protocol.ID(w.ID),
+		Root:              w.Root,
+		Roots:             roots,
+		PrimaryRootStatus: protocol.NewOptWorkspacePrimaryRootStatus(status),
+		NameOverridden:    protocol.NewOptBool(w.CustomName),
+		Name:              w.Name,
+		Revision:          w.Revision,
+		Created:           w.CreatedMs,
+		Model:             protocol.NewOptString(w.Model),
 	}
 }
 

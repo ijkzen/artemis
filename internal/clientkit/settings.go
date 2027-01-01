@@ -692,8 +692,15 @@ func mcpServerPath(workspace, server string) string {
 // AgentDefinitions reads one workspace's resolved agent profiles — the
 // built-ins, the definition files, and the inline configuration agents
 // merged by ID: GET /api/v1/workspaces/{id}/agents.
-func (c *Connection) AgentDefinitions(ctx context.Context, workspace string) (*protocol.AgentDefinitionList, error) {
-	path := "/api/v1/workspaces/" + url.PathEscape(workspace) + "/agents"
+func withRootQuery(path string, root []string) string {
+	if len(root) > 0 && root[0] != "" {
+		return path + "?root=" + url.QueryEscape(root[0])
+	}
+	return path
+}
+
+func (c *Connection) AgentDefinitions(ctx context.Context, workspace string, root ...string) (*protocol.AgentDefinitionList, error) {
+	path := withRootQuery("/api/v1/workspaces/"+url.PathEscape(workspace)+"/agents", root)
 	var out protocol.AgentDefinitionList
 	if err := c.sendJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
 		return nil, err
@@ -712,6 +719,8 @@ type AgentInput struct {
 	ThoughtLevel string
 	Tools        []string
 	Prompt       string
+	// Scope selects global (empty default) or project definition file scope.
+	Scope string
 }
 
 // agentInput converts the client's shape onto the wire request. A nil Tools
@@ -738,13 +747,16 @@ func agentInput(in AgentInput) *protocol.AgentDefinitionWriteRequest {
 	if in.Tools != nil {
 		req.Tools = in.Tools
 	}
+	if in.Scope == "project" {
+		req.Scope = protocol.NewOptAgentDefinitionWriteRequestScope(protocol.AgentDefinitionWriteRequestScopeProject)
+	}
 	return req
 }
 
 // CreateAgentDefinition writes a new user agent definition file:
 // POST /api/v1/workspaces/{id}/agents.
-func (c *Connection) CreateAgentDefinition(ctx context.Context, workspace string, in AgentInput) (*protocol.AgentDefinition, error) {
-	path := "/api/v1/workspaces/" + url.PathEscape(workspace) + "/agents"
+func (c *Connection) CreateAgentDefinition(ctx context.Context, workspace string, in AgentInput, root ...string) (*protocol.AgentDefinition, error) {
+	path := withRootQuery("/api/v1/workspaces/"+url.PathEscape(workspace)+"/agents", root)
 	var out protocol.AgentDefinition
 	if err := c.sendJSON(ctx, http.MethodPost, path, agentInput(in), &out); err != nil {
 		return nil, err
@@ -760,9 +772,9 @@ func agentDefinitionPath(workspace, agent string) string {
 
 // UpdateAgentDefinition rewrites a user agent definition file, renaming it
 // when the name changed: PUT /api/v1/workspaces/{id}/agents/{agent}.
-func (c *Connection) UpdateAgentDefinition(ctx context.Context, workspace, agent string, in AgentInput) (*protocol.AgentDefinition, error) {
+func (c *Connection) UpdateAgentDefinition(ctx context.Context, workspace, agent string, in AgentInput, root ...string) (*protocol.AgentDefinition, error) {
 	var out protocol.AgentDefinition
-	if err := c.sendJSON(ctx, http.MethodPut, agentDefinitionPath(workspace, agent), agentInput(in), &out); err != nil {
+	if err := c.sendJSON(ctx, http.MethodPut, withRootQuery(agentDefinitionPath(workspace, agent), root), agentInput(in), &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -770,10 +782,10 @@ func (c *Connection) UpdateAgentDefinition(ctx context.Context, workspace, agent
 
 // SetAgentEnabled enables or disables a user agent by splicing the global
 // configuration's disabled list: PATCH /api/v1/workspaces/{id}/agents/{agent}.
-func (c *Connection) SetAgentEnabled(ctx context.Context, workspace, agent string, enabled bool) (*protocol.AgentDefinition, error) {
+func (c *Connection) SetAgentEnabled(ctx context.Context, workspace, agent string, enabled bool, root ...string) (*protocol.AgentDefinition, error) {
 	req := &protocol.AgentDefinitionPatch{Enabled: protocol.NewOptBool(enabled)}
 	var out protocol.AgentDefinition
-	if err := c.sendJSON(ctx, http.MethodPatch, agentDefinitionPath(workspace, agent), req, &out); err != nil {
+	if err := c.sendJSON(ctx, http.MethodPatch, withRootQuery(agentDefinitionPath(workspace, agent), root), req, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -781,13 +793,13 @@ func (c *Connection) SetAgentEnabled(ctx context.Context, workspace, agent strin
 
 // SetAgentOverride writes a built-in or inline configuration profile's model
 // and thought-level override; an empty value follows the default.
-func (c *Connection) SetAgentOverride(ctx context.Context, workspace, agent, model, thoughtLevel string) (*protocol.AgentDefinition, error) {
+func (c *Connection) SetAgentOverride(ctx context.Context, workspace, agent, model, thoughtLevel string, root ...string) (*protocol.AgentDefinition, error) {
 	req := &protocol.AgentDefinitionPatch{
 		Model:        protocol.NewOptString(model),
 		ThoughtLevel: protocol.NewOptString(thoughtLevel),
 	}
 	var out protocol.AgentDefinition
-	if err := c.sendJSON(ctx, http.MethodPatch, agentDefinitionPath(workspace, agent), req, &out); err != nil {
+	if err := c.sendJSON(ctx, http.MethodPatch, withRootQuery(agentDefinitionPath(workspace, agent), root), req, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -795,16 +807,16 @@ func (c *Connection) SetAgentOverride(ctx context.Context, workspace, agent, mod
 
 // DeleteAgentDefinition removes a user agent definition file:
 // DELETE /api/v1/workspaces/{id}/agents/{agent}.
-func (c *Connection) DeleteAgentDefinition(ctx context.Context, workspace, agent string) error {
-	return c.sendJSON(ctx, http.MethodDelete, agentDefinitionPath(workspace, agent), nil, nil)
+func (c *Connection) DeleteAgentDefinition(ctx context.Context, workspace, agent string, root ...string) error {
+	return c.sendJSON(ctx, http.MethodDelete, withRootQuery(agentDefinitionPath(workspace, agent), root), nil, nil)
 }
 
 // CommandDefinitions reads one workspace's command definitions for the
 // settings page — the built-ins excluded, the disabled file definitions
 // included so the page can re-enable them:
 // GET /api/v1/workspaces/{id}/command-definitions.
-func (c *Connection) CommandDefinitions(ctx context.Context, workspace string) (*protocol.CommandDefinitionList, error) {
-	path := "/api/v1/workspaces/" + url.PathEscape(workspace) + "/command-definitions"
+func (c *Connection) CommandDefinitions(ctx context.Context, workspace string, root ...string) (*protocol.CommandDefinitionList, error) {
+	path := withRootQuery("/api/v1/workspaces/"+url.PathEscape(workspace)+"/command-definitions", root)
 	var out protocol.CommandDefinitionList
 	if err := c.sendJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
 		return nil, err
@@ -815,8 +827,8 @@ func (c *Connection) CommandDefinitions(ctx context.Context, workspace string) (
 // SkillDefinitions reads one workspace's skill catalog for the settings
 // page — the resolved skills, the disabled entries, and the findings:
 // GET /api/v1/workspaces/{id}/skill-definitions.
-func (c *Connection) SkillDefinitions(ctx context.Context, workspace string) (*protocol.SkillDefinitionList, error) {
-	path := "/api/v1/workspaces/" + url.PathEscape(workspace) + "/skill-definitions"
+func (c *Connection) SkillDefinitions(ctx context.Context, workspace string, root ...string) (*protocol.SkillDefinitionList, error) {
+	path := withRootQuery("/api/v1/workspaces/"+url.PathEscape(workspace)+"/skill-definitions", root)
 	var out protocol.SkillDefinitionList
 	if err := c.sendJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
 		return nil, err
@@ -858,8 +870,8 @@ func commandInput(in CommandInput) *protocol.CommandDefinitionWriteRequest {
 
 // CreateCommandDefinition writes a new command definition file:
 // POST /api/v1/workspaces/{id}/command-definitions.
-func (c *Connection) CreateCommandDefinition(ctx context.Context, workspace string, in CommandInput) (*protocol.CommandDefinition, error) {
-	path := "/api/v1/workspaces/" + url.PathEscape(workspace) + "/command-definitions"
+func (c *Connection) CreateCommandDefinition(ctx context.Context, workspace string, in CommandInput, root ...string) (*protocol.CommandDefinition, error) {
+	path := withRootQuery("/api/v1/workspaces/"+url.PathEscape(workspace)+"/command-definitions", root)
 	var out protocol.CommandDefinition
 	if err := c.sendJSON(ctx, http.MethodPost, path, commandInput(in), &out); err != nil {
 		return nil, err
@@ -872,13 +884,17 @@ type SkillInput struct {
 	Name        string
 	Description string
 	Body        string
+	Scope       string
 }
 
 // CreateSkillDefinition writes a new user skill, <name>/SKILL.md under the
 // server's skills directory: POST /api/v1/workspaces/{id}/skill-definitions.
-func (c *Connection) CreateSkillDefinition(ctx context.Context, workspace string, in SkillInput) (*protocol.SkillDefinition, error) {
-	path := "/api/v1/workspaces/" + url.PathEscape(workspace) + "/skill-definitions"
+func (c *Connection) CreateSkillDefinition(ctx context.Context, workspace string, in SkillInput, root ...string) (*protocol.SkillDefinition, error) {
+	path := withRootQuery("/api/v1/workspaces/"+url.PathEscape(workspace)+"/skill-definitions", root)
 	req := &protocol.SkillDefinitionWriteRequest{Name: in.Name, Description: in.Description, Body: in.Body}
+	if in.Scope == "project" {
+		req.Scope = protocol.NewOptSkillDefinitionWriteRequestScope(protocol.SkillDefinitionWriteRequestScopeProject)
+	}
 	var out protocol.SkillDefinition
 	if err := c.sendJSON(ctx, http.MethodPost, path, req, &out); err != nil {
 		return nil, err
@@ -894,9 +910,9 @@ func commandDefinitionPath(workspace, command string) string {
 
 // UpdateCommandDefinition rewrites a command's Markdown definition file:
 // PUT /api/v1/workspaces/{id}/command-definitions/{command}.
-func (c *Connection) UpdateCommandDefinition(ctx context.Context, workspace, command string, in CommandInput) (*protocol.CommandDefinition, error) {
+func (c *Connection) UpdateCommandDefinition(ctx context.Context, workspace, command string, in CommandInput, root ...string) (*protocol.CommandDefinition, error) {
 	var out protocol.CommandDefinition
-	if err := c.sendJSON(ctx, http.MethodPut, commandDefinitionPath(workspace, command), commandInput(in), &out); err != nil {
+	if err := c.sendJSON(ctx, http.MethodPut, withRootQuery(commandDefinitionPath(workspace, command), root), commandInput(in), &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -911,10 +927,10 @@ func skillDefinitionPath(workspace, skill string) string {
 // SetSkillEnabled enables or disables a workspace skill by splicing the
 // global configuration's disabled list:
 // PATCH /api/v1/workspaces/{id}/skill-definitions/{skill}.
-func (c *Connection) SetSkillEnabled(ctx context.Context, workspace, skill string, enabled bool) (*protocol.SkillDefinition, error) {
+func (c *Connection) SetSkillEnabled(ctx context.Context, workspace, skill string, enabled bool, root ...string) (*protocol.SkillDefinition, error) {
 	req := &protocol.SkillDefinitionPatch{Enabled: enabled}
 	var out protocol.SkillDefinition
-	if err := c.sendJSON(ctx, http.MethodPatch, skillDefinitionPath(workspace, skill), req, &out); err != nil {
+	if err := c.sendJSON(ctx, http.MethodPatch, withRootQuery(skillDefinitionPath(workspace, skill), root), req, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -923,10 +939,10 @@ func (c *Connection) SetSkillEnabled(ctx context.Context, workspace, skill strin
 // SetCommandEnabled enables or disables a command by splicing the global
 // configuration's disabled list:
 // PATCH /api/v1/workspaces/{id}/command-definitions/{command}.
-func (c *Connection) SetCommandEnabled(ctx context.Context, workspace, command string, enabled bool) (*protocol.CommandDefinition, error) {
+func (c *Connection) SetCommandEnabled(ctx context.Context, workspace, command string, enabled bool, root ...string) (*protocol.CommandDefinition, error) {
 	req := &protocol.CommandDefinitionPatch{Enabled: enabled}
 	var out protocol.CommandDefinition
-	if err := c.sendJSON(ctx, http.MethodPatch, commandDefinitionPath(workspace, command), req, &out); err != nil {
+	if err := c.sendJSON(ctx, http.MethodPatch, withRootQuery(commandDefinitionPath(workspace, command), root), req, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -934,14 +950,14 @@ func (c *Connection) SetCommandEnabled(ctx context.Context, workspace, command s
 
 // DeleteCommandDefinition removes a command definition file:
 // DELETE /api/v1/workspaces/{id}/command-definitions/{command}.
-func (c *Connection) DeleteCommandDefinition(ctx context.Context, workspace, command string) error {
-	return c.sendJSON(ctx, http.MethodDelete, commandDefinitionPath(workspace, command), nil, nil)
+func (c *Connection) DeleteCommandDefinition(ctx context.Context, workspace, command string, root ...string) error {
+	return c.sendJSON(ctx, http.MethodDelete, withRootQuery(commandDefinitionPath(workspace, command), root), nil, nil)
 }
 
 // DeleteSkillDefinition removes a workspace skill's definition file:
 // DELETE /api/v1/workspaces/{id}/skill-definitions/{skill}.
-func (c *Connection) DeleteSkillDefinition(ctx context.Context, workspace, skill string) error {
-	return c.sendJSON(ctx, http.MethodDelete, skillDefinitionPath(workspace, skill), nil, nil)
+func (c *Connection) DeleteSkillDefinition(ctx context.Context, workspace, skill string, root ...string) error {
+	return c.sendJSON(ctx, http.MethodDelete, withRootQuery(skillDefinitionPath(workspace, skill), root), nil, nil)
 }
 
 // TrimEndpoint normalizes an endpoint the way every caller does: the

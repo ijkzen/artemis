@@ -230,29 +230,26 @@ func TestSidebarSessionContextMenuRenameCopyDelete(t *testing.T) {
 	})
 }
 
-// TestSidebarProjectPickerCRUD protects the project picker: Add project
-// opens the picker dialog, which takes the folder from the server's list —
-// never a typed path — and entering a folder enables Add; the row appears,
-// and the project renames and deletes through its own context menu and
-// dialog.
-func TestSidebarProjectPickerCRUD(t *testing.T) {
-	// Not parallel: real key / inline-focus edits need OS window focus.
+// TestSidebarProjectEditorCreateRenameDelete protects the sidebar's project
+// editor: + opens the unified create modal (not a bare folder picker), the
+// chosen folder stays unsaved until Create, the row's context menu Edit project
+// renames through the modal's name field, and Delete project confirms and
+// hard-deletes through the confirmation dialog.
+func TestSidebarProjectEditorCreateRenameDelete(t *testing.T) {
+	t.Parallel()
 
 	f := startApp(t, startOptions{
 		stub:              []stubTurn{{Text: []string{"a reply"}}},
 		workspaceFiles:    map[string]string{"README.md": "# e2e workspace\n"},
 		registerWorkspace: true,
 	})
-	// A second folder on disk, not yet a project, under the daemon's home
-	// where the picker starts.
 	extra := f.home + "/project-extra"
 	if err := writeFiles(extra, map[string]string{"NOTES.md": "# extra\n"}); err != nil {
 		t.Fatal(err)
 	}
 	extra = evalSymlinks(t, extra)
 
-	// Add project through the picker. The + control only renders while the
-	// Projects section is hovered.
+	// Add project through the sidebar's + control (hover-revealed).
 	header := f.client.tree(f.winID).byKey("projects-toggle")
 	if header == nil {
 		t.Fatal("the Projects section header is missing")
@@ -262,39 +259,63 @@ func TestSidebarProjectPickerCRUD(t *testing.T) {
 		return s.byKey("add-workspace") != nil
 	}).byKey("add-workspace")
 	f.pressNode(add)
-	f.waitTree(5*time.Second, "the picker dialog to open", func(s *treeSnapshot) bool {
-		return s.byKey("workspace-picker-panel") != nil
+	f.waitTree(5*time.Second, "the ProjectEditor modal to open with a 0-root block", func(s *treeSnapshot) bool {
+		return s.byKey("project-editor-panel") != nil && s.byKey("project-editor-browse-empty") != nil
 	})
 	if f.client.tree(f.winID).byRolePrefix("textField", "Folder path") != nil {
-		t.Error("the picker still takes a folder path as typed text")
+		t.Error("the editor still takes a folder path as typed text")
 	}
 
-	// Entering the extra folder makes it the picker's choice and arms Add.
-	f.pickProjectFolder("workspace-picker", extra)
-	addButton := f.waitTree(5*time.Second, "Add to arm", func(s *treeSnapshot) bool {
-		button := s.byKey("workspace-picker-add")
-		return button != nil && !button.Disabled()
-	}).byKey("workspace-picker-add")
-	f.pressNode(addButton)
-	f.waitTree(15*time.Second, "the new project row", func(s *treeSnapshot) bool {
-		return f.client.tree(f.winID).byLabel("Project project-extra") != nil
+	// Browse inside the same modal and Choose folder A into the draft.
+	f.press("project-editor-browse-empty")
+	f.waitTree(5*time.Second, "embedded browse view", func(s *treeSnapshot) bool {
+		return s.byKey("project-editor-browse-open-"+extra) != nil
+	})
+	f.pickProjectFolder("project-editor-browse", extra)
+	f.pressNode(f.waitTree(5*time.Second, "browse Choose enabled", func(s *treeSnapshot) bool {
+		b := s.byKey("project-editor-dialog-browse-choose")
+		return b != nil && !b.Disabled()
+	}).byKey("project-editor-dialog-browse-choose"))
+	f.waitTree(5*time.Second, "folder back in form with Primary badge", func(s *treeSnapshot) bool {
+		return s.byKey("project-editor-panel") != nil && s.byKey("project-editor-primary-badge-0") != nil
 	})
 
-	// Rename the project through its context menu.
+	// Cancel on form closes without creating; reopen and finish to verify cancel purity.
+	f.press("project-editor-dialog-cancel")
+	f.waitTree(5*time.Second, "editor closed on Cancel", func(s *treeSnapshot) bool {
+		return s.byKey("project-editor-panel") == nil
+	})
+	if rows := f.client.tree(f.winID).byLabel("Project project-extra"); rows != nil {
+		t.Fatal("Cancel still created the project")
+	}
+
+	header = f.client.tree(f.winID).byKey("projects-toggle")
+	f.hover(header)
+	f.pressNode(f.waitTree(5*time.Second, "add control again", func(s *treeSnapshot) bool { return s.byKey("add-workspace") != nil }).byKey("add-workspace"))
+	f.waitTree(5*time.Second, "fresh editor open", func(s *treeSnapshot) bool { return s.byKey("project-editor-browse-empty") != nil })
+	f.press("project-editor-browse-empty")
+	f.waitTree(5*time.Second, "browse open", func(s *treeSnapshot) bool { return s.byKey("project-editor-browse-open-"+extra) != nil })
+	f.pickProjectFolder("project-editor-browse", extra)
+	pressDesktopBrowseChoose(f)
+	f.waitTree(5*time.Second, "draft root listed", func(s *treeSnapshot) bool { return s.byKey("project-editor-primary-badge-0") != nil })
+	f.press("project-editor-dialog-save")
+	f.waitTree(15*time.Second, "the new project row", func(s *treeSnapshot) bool {
+		return s.byLabel("Project project-extra") != nil && s.byKey("project-editor-panel") == nil
+	})
+
+	// Edit project from the context menu replaces Rename project: set a custom name.
 	projectRow := f.waitTree(5*time.Second, "the project row button", func(s *treeSnapshot) bool {
-		return s.byLabelPrefix("Project project-extra") != nil
+		return s.byLabel("Project project-extra") != nil
 	}).byLabel("Project project-extra")
 	f.rightClick(projectRow)
-	f.chooseMenuItem("Rename project")
-	input := f.waitTree(5*time.Second, "the project rename editor", func(s *treeSnapshot) bool {
-		return s.byKey("ws-rename-input") != nil
-	}).byKey("ws-rename-input")
-	// A real click arms the input's focus, the typing lands, and a real
-	// click away commits on focus loss.
-	f.client.actIDText(f.winID, input.ID, "setValue", "Extra Project")
-	f.commitRename("ws-rename-input")
+	f.chooseMenuItem("Edit project")
+	f.waitTree(5*time.Second, "the edit project modal", func(s *treeSnapshot) bool {
+		return s.byKey("project-editor-name") != nil && s.byKey("project-editor-panel") != nil
+	})
+	f.typeInto("project-editor-name", "Extra Project")
+	f.press("project-editor-dialog-save")
 	f.waitTree(15*time.Second, "the renamed project row", func(s *treeSnapshot) bool {
-		return f.client.tree(f.winID).byLabel("Project Extra Project") != nil
+		return f.client.tree(f.winID).byLabel("Project Extra Project") != nil && s.byKey("project-editor-panel") == nil
 	})
 
 	// Delete the project through its context menu and confirm.
@@ -302,9 +323,9 @@ func TestSidebarProjectPickerCRUD(t *testing.T) {
 	f.rightClick(projectRow)
 	f.chooseMenuItem("Delete project")
 	f.waitTree(5*time.Second, "the project delete dialog", func(s *treeSnapshot) bool {
-		return s.byKey("project-delete-panel") != nil || s.byLabelPrefix("Delete “") != nil
+		return s.byKey("project-delete-panel") != nil
 	})
-	f.pressLabel("Delete")
+	f.pressInDialog("project-delete-panel", "Delete")
 	f.waitTree(15*time.Second, "the deleted project row to vanish", func(s *treeSnapshot) bool {
 		return f.client.tree(f.winID).byLabel("Project Extra Project") == nil
 	})

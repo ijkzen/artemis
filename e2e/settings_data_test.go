@@ -3,6 +3,7 @@
 package e2e_test
 
 import (
+	"encoding/json"
 	"path/filepath"
 	"testing"
 	"time"
@@ -47,12 +48,12 @@ func (f *appFixture) waitServerRoot(workspaceID, root string) {
 	})
 }
 
-// TestProjectsAddRenameRelocateDetails protects the Projects page: the
-// listing carries no folder form; + opens the add page, whose picker adds a
-// real folder; the row renames through its display name; the relocate page
-// points the same workspace at another folder; and the details view
-// summarizes it.
-func TestProjectsAddRenameRelocateDetails(t *testing.T) {
+// TestProjectsEditorAddRenameRootsDetails protects the Projects settings page:
+// + opens the multi-directory create page (never a typed path field), roots and
+// primary selection stay in the draft until Create, the auto name follows the
+// first root while root is the chosen primary, the row's Edit project page
+// renames it through the shared editor, and Details summarizes it.
+func TestProjectsEditorAddRenameRootsDetails(t *testing.T) {
 	t.Parallel()
 
 	f := startApp(t, startOptions{
@@ -67,107 +68,125 @@ func TestProjectsAddRenameRelocateDetails(t *testing.T) {
 	if err := writeFiles(extraB, map[string]string{"B.md": "# b\n"}); err != nil {
 		t.Fatal(err)
 	}
-	// The daemon records the resolved root: macOS resolves /var/folders
-	// through /private/var.
 	extraA = evalSymlinks(t, extraA)
 	extraB = evalSymlinks(t, extraB)
 
 	openSettings(f)
 	gotoSettingsPage(f, "workspaces", "workspaces-add")
-	if tree := f.client.tree(f.winID); tree.hasText("No projects yet") == false {
+	if tree := f.client.tree(f.winID); !tree.hasText("No projects yet") {
 		t.Errorf("the empty page does not say so\n%s", tree.summarize(80))
 	}
-	if tree := f.client.tree(f.winID); tree.byKey("workspace-form-home") != nil ||
-		tree.byRolePrefix("textField", "Folder path") != nil {
-		t.Errorf("the Projects listing carries a folder form of its own\n%s", tree.summarize(80))
-	}
 
-	// + opens the add page: the server's picker and no path field.
+	// + opens the third-level create editor in its form view (0-root Choose folder).
 	f.press("workspaces-add")
-	f.waitTree(10*time.Second, "the add page", func(s *treeSnapshot) bool {
-		return s.byKey("workspace-submit-folder") != nil && s.byKey("workspace-form-home") != nil
+	f.waitTree(10*time.Second, "the create editor page", func(s *treeSnapshot) bool {
+		return s.byKey("project-editor-browse-empty") != nil && s.byKey("project-editor-name") != nil
 	})
 	if tree := f.client.tree(f.winID); tree.byRolePrefix("textField", "Folder path") != nil {
-		t.Errorf("the add page still takes a folder path as typed text\n%s", tree.summarize(80))
+		t.Errorf("the create editor still takes a folder path as typed text\n%s", tree.summarize(80))
 	}
 
-	// Entering the folder makes it the choice — the page names it under the
-	// list — and the primary action follows.
-	f.pickProjectFolder("workspace-form", extraA)
-	submit := f.waitTree(10*time.Second, "the picked folder to become the choice", func(s *treeSnapshot) bool {
-		button := s.byKey("workspace-submit-folder")
-		return button != nil && !button.Disabled() && s.hasText(extraA)
-	}).byKey("workspace-submit-folder")
-	f.pressNode(submit)
-	f.waitTree(15*time.Second, "back on the listing with the registered row", func(s *treeSnapshot) bool {
-		return s.hasText("extra-a") && s.byKey("workspaces-add") != nil && s.hasText("Project added")
+	// Add folder A, then folder B: each Choose only appends to the draft and
+	// returns to the form; nothing is written to the server yet.
+	f.press("project-editor-browse-empty")
+	f.waitTree(10*time.Second, "the browse sub-view", func(s *treeSnapshot) bool {
+		return s.byKey("project-editor-dialog-browse-choose") != nil || s.byKey("project-editor-page-browse-choose") != nil || s.byKey("project-editor-browse-open-"+extraA) != nil
+	})
+	f.pickProjectFolder("project-editor-page-browse", extraA)
+	pressDesktopBrowseChoose(f)
+	f.waitTree(10*time.Second, "root A in the form's draft list", func(s *treeSnapshot) bool {
+		return s.byKey("project-editor-primary-badge-0") != nil
+	})
+
+	f.press("project-editor-add-folder")
+	f.waitTree(10*time.Second, "reopened browse sub-view", func(s *treeSnapshot) bool {
+		return s.byKey("project-editor-page-browse-open-"+extraB) != nil
+	})
+	f.pickProjectFolder("project-editor-page-browse", extraB)
+	pressDesktopBrowseChoose(f)
+	f.waitTree(10*time.Second, "both roots in draft with A still primary", func(s *treeSnapshot) bool {
+		return s.byKey("project-editor-set-primary-1") != nil && s.byKey("project-editor-primary-badge-0") != nil
+	})
+
+	// Switch primary to B in the draft; server still has no project.
+	f.press("project-editor-set-primary-1")
+	f.waitTree(5*time.Second, "primary badge moved to root B", func(s *treeSnapshot) bool {
+		return s.byKey("project-editor-primary-badge-1") != nil
+	})
+	var beforeCreate struct {
+		Items []json.RawMessage `json:"items"`
+	}
+	if err := f.api.do("GET", "/api/v1/workspaces", nil, &beforeCreate); err != nil {
+		t.Fatalf("list workspaces before create: %v", err)
+	}
+	if len(beforeCreate.Items) != 0 {
+		t.Fatalf("ProjectEditor wrote to the server before Create: %s", string(beforeCreate.Items[0]))
+	}
+
+	f.press("project-editor-page-save")
+	f.waitTree(15*time.Second, "back on the listing with the new project", func(s *treeSnapshot) bool {
+		return s.byKey("workspaces-add") != nil && s.hasText("extra-a")
 	})
 	var list struct {
 		Items []struct {
-			ID   string `json:"id"`
-			Name string `json:"name"`
-			Root string `json:"root"`
+			ID         string `json:"id"`
+			Name       string `json:"name"`
+			Root       string `json:"root"`
+			NameCustom bool   `json:"nameOverridden"`
+			Roots      []struct {
+				Root      string `json:"root"`
+				IsPrimary bool   `json:"isPrimary"`
+			} `json:"roots"`
 		} `json:"items"`
 	}
 	if err := f.api.do("GET", "/api/v1/workspaces", nil, &list); err != nil {
 		t.Fatalf("list workspaces: %v", err)
 	}
-	if len(list.Items) != 1 || list.Items[0].Root != extraA {
-		t.Fatalf("the server carries %+v, want one workspace at %s", list.Items, extraA)
+	if len(list.Items) != 1 || list.Items[0].Root != extraB || list.Items[0].Name != "extra-a" ||
+		list.Items[0].NameCustom || len(list.Items[0].Roots) != 2 {
+		t.Fatalf("the server carries %+v, want roots [A,B], primary B, auto name extra-a", list.Items)
 	}
 	workspaceID := list.Items[0].ID
 
-	// Rename through the row's form: the display name changes, the folder
-	// does not. The press waits for the row's control — the row's render
-	// can land a frame before its buttons do.
-	f.pressNode(f.waitTree(5*time.Second, "the row's rename control", func(s *treeSnapshot) bool {
-		return s.byKey("workspace-rename") != nil
-	}).byKey("workspace-rename"))
-	f.waitTree(5*time.Second, "the rename form", func(s *treeSnapshot) bool {
-		return s.byKey("workspace-name") != nil
+	// Edit project from the row: change only the display name through the shared page.
+	f.press("workspace-edit")
+	f.waitTree(10*time.Second, "the edit project page", func(s *treeSnapshot) bool {
+		return s.byKey("project-editor-name") != nil && s.byKey("project-editor-page-delete") != nil
 	})
-	f.typeInto("workspace-name", "Extra Project")
-	f.press("workspace-submit-name")
-	f.waitTree(10*time.Second, "the renamed row", func(s *treeSnapshot) bool {
-		return s.hasText("Extra Project")
+	f.typeInto("project-editor-name", "Extra Project")
+	f.press("project-editor-page-save")
+	f.waitTree(15*time.Second, "the renamed row back on the listing", func(s *treeSnapshot) bool {
+		return s.byKey("workspaces-add") != nil && s.hasText("Extra Project")
 	})
-
-	// Relocate through its own page: the same picker, pointed at the other
-	// folder. The press waits for the row's control and retries once — the
-	// page's re-renders can swallow a press that lands between two frames.
-	f.pressNode(f.waitTree(5*time.Second, "the row's relocate control", func(s *treeSnapshot) bool {
-		return s.byKey("workspace-relocate") != nil
-	}).byKey("workspace-relocate"))
-	if !f.waitTreeOk(10*time.Second, func(s *treeSnapshot) bool {
-		return s.byKey("workspace-form-home") != nil
-	}) {
-		f.pressNode(f.client.tree(f.winID).byKey("workspace-relocate"))
-		f.waitTree(10*time.Second, "the relocate page", func(s *treeSnapshot) bool {
-			return s.byKey("workspace-form-home") != nil
-		})
-	}
-	if !f.client.tree(f.winID).hasText("Choose a new folder for Extra Project.") {
-		t.Errorf("the relocate page does not name the project\n%s", f.client.tree(f.winID).summarize(80))
-	}
-	f.pickProjectFolder("workspace-form", extraB)
-	f.pressNode(f.waitTree(10*time.Second, "the new folder to become the choice", func(s *treeSnapshot) bool {
-		button := s.byKey("workspace-submit-folder")
-		return button != nil && !button.Disabled() && s.hasText(extraB)
-	}).byKey("workspace-submit-folder"))
 	f.waitServerRoot(workspaceID, extraB)
-	f.waitTree(10*time.Second, "back on the listing with the relocation's note", func(s *treeSnapshot) bool {
-		return s.hasText("Project folder updated") && s.byKey("workspaces-add") != nil
-	})
 
-	// The details view summarizes the workspace: real counts from the
-	// server's overview. The row itself is a keyed column with no role —
-	// it emits no a11y node — so the row's presence is its name.
+	// The details view summarizes the workspace with real overview counts.
 	f.press("workspace-view")
 	f.waitTree(15*time.Second, "the summary line", func(s *treeSnapshot) bool {
 		return s.hasText("Sessions ") && s.hasText("Worktrees ")
 	})
 	if !f.client.tree(f.winID).hasText("Extra Project") {
 		t.Error("the workspace row vanished during the overview")
+	}
+}
+
+// pressDesktopBrowseChoose taps the browse sub-view's Choose footer button,
+// which exists under either the dialog or the settings page key prefix.
+func pressDesktopBrowseChoose(f *appFixture) {
+	f.t.Helper()
+	snap := f.waitTree(10*time.Second, "an enabled browse Choose button", func(s *treeSnapshot) bool {
+		for _, key := range []string{"project-editor-dialog-browse-choose", "project-editor-page-browse-choose"} {
+			if b := s.byKey(key); b != nil && !b.Disabled() {
+				return true
+			}
+		}
+		return false
+	})
+	for _, key := range []string{"project-editor-dialog-browse-choose", "project-editor-page-browse-choose"} {
+		if b := snap.byKey(key); b != nil && !b.Disabled() {
+			f.pressNode(b)
+			return
+		}
 	}
 }
 

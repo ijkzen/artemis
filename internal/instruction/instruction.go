@@ -93,6 +93,10 @@ type Options struct {
 	// may be a worktree outside Root.
 	Root       string
 	SessionDir string
+	// AdditionalWorkingDirectories are the session's project roots other
+	// than its cwd. Listed by path only inside <env> when non-empty; callers
+	// pass nil for ordinary child subagent sessions.
+	AdditionalWorkingDirectories []string
 	// AgentPrompt is the selected agent profile's prompt.
 	AgentPrompt string
 	// Instructions are the configured globs and URLs in source order.
@@ -423,7 +427,15 @@ func environmentPart(opts Options) Part {
 	body.WriteString("Here is some useful information about the environment you are running in:\n")
 	body.WriteString("<env>\n")
 	fmt.Fprintf(&body, "  Working directory: %s\n", working)
-	fmt.Fprintf(&body, "  Workspace root folder: %s\n", opts.Root)
+	if opts.Root != "" {
+		fmt.Fprintf(&body, "  Workspace root folder: %s\n", singleLine(opts.Root, 4096))
+	}
+	if len(opts.AdditionalWorkingDirectories) > 0 {
+		body.WriteString("  Additional working directories:\n")
+		for _, dir := range opts.AdditionalWorkingDirectories {
+			fmt.Fprintf(&body, "    - %s\n", singleLine(dir, 4096))
+		}
+	}
 	fmt.Fprintf(&body, "  Is directory a git repo: %s\n", gitRepo)
 	fmt.Fprintf(&body, "  Platform: %s\n", runtime.GOOS)
 	fmt.Fprintf(&body, "  Today's date: %s\n", opts.Now().Format("Mon Jan 02 2006"))

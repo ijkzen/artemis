@@ -113,12 +113,12 @@ func StaticBuiltinToolNames(allow, deny []string) []string {
 // appends the callable subagent profiles to the subagent description. An
 // automation turn also hides the mutation tools: a scheduled run may read its
 // own task and pause itself, but must not create, change, or delete one.
-func (r *Runtime) toolDefinitionsFor(ctx context.Context, profile toolProfile, workspaceID, agentID string,
+func (r *Runtime) toolDefinitionsFor(ctx context.Context, profile toolProfile, workspaceID, sessionID, agentID string,
 	agentRules []permission.Rule, automationTurn bool, automationID string) []provider.ToolDefinition {
 	definitions := filterToolDefinitions(r.toolDefinitionsIn(workspaceID), profile, automationTurn, automationID)
 	for i := range definitions {
 		if definitions[i].Name == "task" {
-			definitions[i].Description = r.subagentToolDescription(ctx, definitions[i].Description, workspaceID, agentID, agentRules)
+			definitions[i].Description = r.subagentToolDescription(ctx, definitions[i].Description, workspaceID, sessionID, agentID, agentRules)
 		}
 	}
 	return definitions
@@ -826,15 +826,20 @@ func (r *Runtime) toolEnv(ctx context.Context, sessionID, workspaceID string, sk
 		memoryRoots = nil
 	}
 	memoryRoots = memory.CanonicalRoots(memoryRoots)
+	additionalRoots, err := r.store.SessionAdditionalDirectories(ctx, workspace, session)
+	if err != nil {
+		return nil, err
+	}
 	jail, err := pathjail.New(pathjail.Options{
 		SessionDir:           session.Directory,
 		WorkspaceRoot:        workspace.Root,
-		ExcludeWorkspaceRoot: session.WorktreeRoot != "",
+		ExcludeWorkspaceRoot: session.WorktreeRoot != "" || workspace.Root == "",
 		ReadOnlyRoots: []string{
 			filepath.Join(r.store.Dir, "tool-output"),
 			filepath.Join(r.store.Dir, "attachments"),
 		},
-		WritableRoots: memoryRoots,
+		WritableRoots:   memoryRoots,
+		AdditionalRoots: additionalRoots,
 	})
 	if err != nil {
 		return nil, err

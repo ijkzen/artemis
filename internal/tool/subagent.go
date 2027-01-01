@@ -88,7 +88,7 @@ type SubagentStarter interface {
 // profile before the permission gate evaluates action=subagent. It returns the
 // canonical profile ID.
 type SubagentAgentResolver interface {
-	ResolveSubagentAgent(ctx context.Context, workspaceID, agentID string) (string, error)
+	ResolveSubagentAgent(ctx context.Context, workspaceID, sessionID, agentID string) (string, error)
 }
 
 // Subagent is the subagent tool: it delegates work to a child session with its
@@ -206,7 +206,7 @@ func (*Subagent) PrepareContext(ctx context.Context, input json.RawMessage, env 
 	agentID := payload.Agent
 	if env != nil && env.Subagents != nil {
 		if resolver, ok := env.Subagents.(SubagentAgentResolver); ok {
-			resolved, err := resolver.ResolveSubagentAgent(ctx, env.WorkspaceID, payload.Agent)
+			resolved, err := resolver.ResolveSubagentAgent(ctx, env.WorkspaceID, env.SessionID, payload.Agent)
 			if err != nil {
 				return nil, err
 			}

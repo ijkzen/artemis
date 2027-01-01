@@ -42,6 +42,8 @@ type ModelOption = clientui.ModelOption
 type ProjectOption struct {
 	ID   string
 	Name string
+	// MultiRoot marks a project with more than one root directory.
+	MultiRoot bool
 }
 
 // ComposerActions are the composer's effects, wired by the app.
@@ -104,8 +106,13 @@ type ComposerActions struct {
 	Projects func() []ProjectOption
 	// SelectProject opens another project's new-session draft.
 	SelectProject func(id string)
-	// AddProject opens the add-project flow.
+	// AddProject opens the create-project editor flow.
 	AddProject func()
+	// EditProject opens the edit-project sheet for the current draft project.
+	EditProject  func()
+	Files        func() []clientui.FileMentionItem
+	FilesLoading func() bool
+	SearchFiles  func(query string)
 	// WorktreeDraft returns the draft worktree controls for the repository
 	// row when ok is true; ok=false hides them.
 	WorktreeDraft func() (clientui.WorktreeDraftBarOptions, bool)
@@ -269,6 +276,7 @@ type mobileComposer struct {
 	// slashWidth is the composer column's laid-out width, which the
 	// floating panel spans.
 	slashWidth float32
+	fileState  mobileFileMentionState
 
 	// contextOpen is the context usage sheet's state.
 	contextOpen bool
@@ -314,6 +322,7 @@ func (co *mobileComposer) Reset() {
 	co.histSeen = ""
 	co.slashDismissed = false
 	co.slashSeen = ""
+	co.fileState = mobileFileMentionState{}
 	co.contextOpen = false
 	co.projectOpen = false
 	co.todos = nil
@@ -733,6 +742,10 @@ func (co *mobileComposer) view(c *ui.Context, foldable bool) {
 				co.slashWidth = card.Bounds().W
 				co.slashOverlay(c, card)
 			}
+			if co.fileMentionActive() && !co.slashActive() {
+				co.slashWidth = card.Bounds().W
+				co.fileMentionOverlay(c, card)
+			}
 		} else {
 			if co.composerExpanded {
 				co.statusMessages(c)
@@ -799,6 +812,10 @@ func (co *mobileComposer) view(c *ui.Context, foldable bool) {
 			if co.composerExpanded && co.slashActive() {
 				co.slashWidth = card.Bounds().W
 				co.slashOverlay(c, card)
+			}
+			if co.composerExpanded && co.fileMentionActive() && !co.slashActive() {
+				co.slashWidth = card.Bounds().W
+				co.fileMentionOverlay(c, card)
 			}
 		}
 		if co.focusPending {
@@ -1222,7 +1239,16 @@ func (co *mobileComposer) projectChip(c *ui.Context, name string) {
 		chip.Background(t.SurfaceHover)
 	}
 	chip.Children(func() {
-		ui.Icon(c, icons.Folder).FontSize(14).TextColor(t.TextMuted)
+		icon := icons.Folder
+		if co.actions.Project != nil && co.actions.Projects != nil {
+			pid, _, _ := co.actions.Project()
+			for _, item := range co.actions.Projects() {
+				if item.ID == pid && item.MultiRoot {
+					icon = icons.Folders
+				}
+			}
+		}
+		ui.Icon(c, icon).FontSize(14).TextColor(t.TextMuted)
 		ui.Text(c, name).FontSize(14).TextColor(t.Text).SingleLine()
 		ui.Icon(c, icons.ChevronDown).FontSize(14).TextColor(t.TextMuted)
 	})
@@ -1254,7 +1280,11 @@ func (co *mobileComposer) projectSheet(c *ui.Context) {
 						Padding(4, 8).Radius(8).AlignItems(ui.Center).Justify(ui.Start).Gap(8).
 						Label(project.Name)
 					row.Children(func() {
-						ui.Icon(c, icons.Folder).FontSize(16).TextColor(t.TextMuted)
+						icon := icons.Folder
+						if project.MultiRoot {
+							icon = icons.Folders
+						}
+						ui.Icon(c, icon).FontSize(16).TextColor(t.TextMuted)
 						ui.Text(c, project.Name).FontSize(16).TextColor(t.Text).Grow(1).SingleLine()
 						if project.ID == currentID {
 							ui.Icon(c, icons.Check).FontSize(16).TextColor(t.Text)
@@ -1268,7 +1298,20 @@ func (co *mobileComposer) projectSheet(c *ui.Context) {
 					}
 				}
 			}
-			addLabel := msg(c, "shell.addProject", nil)
+			if co.actions.EditProject != nil && currentID != "" {
+				editLabel := msg(c, "project.editor.edit", nil)
+				edit := ui.ButtonBase(c.Key("project-edit")).FillWidth().Height(44).Shrink(0).Padding(4, 8).
+					Radius(8).AlignItems(ui.Center).Justify(ui.Start).Gap(8).Label(editLabel)
+				edit.Children(func() {
+					ui.Icon(c, icons.Pencil).FontSize(16).TextColor(t.TextMuted)
+					ui.Text(c, editLabel).FontSize(16).TextColor(t.Text)
+				})
+				if edit.Clicked() {
+					co.projectOpen = false
+					co.actions.EditProject()
+				}
+			}
+			addLabel := msg(c, "project.editor.create", nil)
 			add := ui.ButtonBase(c.Key("project-add")).FillWidth().Height(44).Shrink(0).Padding(4, 8).
 				Radius(8).AlignItems(ui.Center).Justify(ui.Start).Gap(8).Label(addLabel)
 			add.Children(func() {

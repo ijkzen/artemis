@@ -92,9 +92,14 @@ func (h *Handler) CreateAttachmentListing(ctx context.Context, req *protocol.Cre
 	if err != nil {
 		return nil, notFound(err, "workspace_not_found", "workspace not found")
 	}
+	additionalRoots, addErr := h.store.SessionAdditionalDirectories(ctx, workspace, session)
+	if addErr != nil {
+		return nil, addErr
+	}
 	jail, err := pathjail.New(pathjail.Options{
-		SessionDir:    session.Directory,
-		WorkspaceRoot: workspace.Root,
+		SessionDir:      session.Directory,
+		WorkspaceRoot:   workspace.Root,
+		AdditionalRoots: additionalRoots,
 	})
 	if err != nil {
 		return nil, err

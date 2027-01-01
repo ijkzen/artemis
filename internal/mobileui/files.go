@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/ijkzen/artemis/internal/clientcore"
+	"github.com/ijkzen/artemis/internal/clientkit"
 	"github.com/ijkzen/artemis/internal/clientui"
 )
 
@@ -74,6 +75,7 @@ type mobileViewerSnapshot struct {
 // goroutines mutate dirs and viewer through onMain under the shell lock.
 type mobilePanelFiles struct {
 	workspace      string
+	root           string
 	dirs           map[string]*mobileDirNode
 	open           map[string]bool
 	selected       string
@@ -96,7 +98,7 @@ type mobilePanelFiles struct {
 func (m *Mobile) syncFiles() {
 	workspace := m.panelWorkspace()
 	m.mu.Lock()
-	if m.filesPanel != nil && m.filesPanel.workspace == workspace {
+	if m.filesPanel != nil && m.filesPanel.workspace == workspace && m.filesPanel.root == m.filesPanelRoot {
 		root := m.filesPanel.dirs[""]
 		fetch := m.panelOpen && m.panelTab == mobilePanelTabFiles && workspace != "" &&
 			(root == nil || (!root.loaded && !root.loading && root.err == ""))
@@ -110,6 +112,7 @@ func (m *Mobile) syncFiles() {
 	if workspace != "" {
 		m.filesPanel = &mobilePanelFiles{
 			workspace: workspace,
+			root:      m.filesPanelRoot,
 			dirs:      map[string]*mobileDirNode{},
 			open:      map[string]bool{},
 			navOpen:   true,
@@ -133,12 +136,12 @@ func joinFileTreePath(dir, name string) string {
 // listDirectory reads every page of one directory, so the tree renders the
 // whole listing the way the reference's readdir does rather than exposing
 // the API's pages as load-more rows.
-func listDirectory(server *clientcore.ServerCore, workspace, dirPath string) ([]mobileFileEntry, string) {
+func listDirectory(server *clientcore.ServerCore, workspace, rootDir, dirPath string) ([]mobileFileEntry, string) {
 	var entries []mobileFileEntry
 	cursor := ""
 	for pages := 0; pages < 1000; pages++ {
 		list, err := server.Connection().ListWorkspaceFiles(context.Background(),
-			clientcore.ParseID(workspace), dirPath, cursor, 0)
+			clientcore.ParseID(workspace), dirPath, cursor, 0, clientkit.FileScope{Root: rootDir})
 		if err != nil {
 			return nil, apiDetail(err)
 		}
@@ -170,6 +173,12 @@ func toMobileFileEntries(list *clientcore.WorkspaceFileList) []mobileFileEntry {
 // reference's single-child chain preload. A failure keeps the node's old
 // rows and records the error for the row mark or blocking notice.
 func (m *Mobile) fetchDir(workspace, dirPath string, force, silent bool) {
+	m.mu.Lock()
+	rootDir := ""
+	if p := m.filesPanel; p != nil {
+		rootDir = p.root
+	}
+	m.mu.Unlock()
 	m.mu.Lock()
 	panel := m.filesPanel
 	if panel == nil || panel.workspace != workspace {
@@ -208,7 +217,7 @@ func (m *Mobile) fetchDir(workspace, dirPath string, force, silent bool) {
 		return
 	}
 	go func() {
-		entries, errText := listDirectory(server, workspace, dirPath)
+		entries, errText := listDirectory(server, workspace, rootDir, dirPath)
 		m.onMain(func() {
 			var preload string
 			m.mu.Lock()
@@ -245,6 +254,12 @@ func (m *Mobile) fetchDir(workspace, dirPath string, force, silent bool) {
 // keeping the rows visible while the toolbar refresh mark turns, like the
 // reference's refreshLoadedDirectories.
 func (m *Mobile) refreshFiles(workspace string) {
+	m.mu.Lock()
+	rootDir := ""
+	if p := m.filesPanel; p != nil {
+		rootDir = p.root
+	}
+	m.mu.Unlock()
 	m.mu.Lock()
 	panel := m.filesPanel
 	if panel == nil || panel.workspace != workspace || panel.refreshing {
@@ -310,7 +325,7 @@ func (m *Mobile) refreshFiles(workspace string) {
 	}
 	go func() {
 		for _, job := range jobs {
-			entries, errText := listDirectory(server, workspace, job.path)
+			entries, errText := listDirectory(server, workspace, rootDir, job.path)
 			m.onMain(func() {
 				var preload string
 				m.mu.Lock()
@@ -391,9 +406,15 @@ func (m *Mobile) fetchFile(workspace string, viewer *mobileFileViewer) {
 		return
 	}
 	gen := viewer.gen
+	m.mu.Lock()
+	rootDir := ""
+	if p := m.filesPanel; p != nil {
+		rootDir = p.root
+	}
+	m.mu.Unlock()
 	go func() {
 		page, err := server.Connection().WorkspaceFileContent(context.Background(),
-			clientcore.ParseID(workspace), viewer.path, "", clientui.FilesPreviewMaxBytes)
+			clientcore.ParseID(workspace), viewer.path, "", clientui.FilesPreviewMaxBytes, clientkit.FileScope{Root: rootDir})
 		m.onMain(func() {
 			m.mu.Lock()
 			defer m.mu.Unlock()

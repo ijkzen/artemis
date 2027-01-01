@@ -119,6 +119,7 @@ func TestAuditMobileScreenInvariantsOnEveryFixture(t *testing.T) {
 			}
 			settleMobileRoute(tt)
 			tapTouchControl(t, tt, "Add project")
+			tapTouchControl(t, tt, "Choose folder")
 			waitMobileText(t, tt, "project-beta")
 			auditSettle(tt, auditMotionPrefs)
 			return tt

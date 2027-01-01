@@ -76,7 +76,7 @@ func (m *Mobile) workspacesBar(c *ui.Context) {
 					m.switcherOpen = true
 				}
 				if menu.Item(addLabel).ID("workspaces-add").Chosen() {
-					m.openWorkspaceEditor("register", clientcore.Workspace{})
+					m.openMobileProjectEditorCreate()
 				}
 			}
 			if menu.Item(scanLabel).ID("workspaces-more-scan").Chosen() {
@@ -219,25 +219,34 @@ func (m *Mobile) workspaceActionSheet(c *ui.Context) {
 	}
 	newAction := clientui.MobileAction{
 		Label:    msg(c, "shell.newSessionIn", map[string]any{"workspace": workspace.Name}),
-		Disabled: m.composer.sending,
-		OnTap:    func() { m.openDraft(string(workspace.ID)) },
+		Disabled: m.composer.sending || mobilePrimaryUnavailable(workspace),
+		OnTap:    func() { m.prepareMobileProjectDraft(string(workspace.ID)) },
 	}
 	if m.composer.sending {
 		newAction.Hint = msg(c, "mobile.sessions.newSendingHint", nil)
+	} else if hint := mobilePrimaryDisabledHint(workspace); hint != "" {
+		newAction.Hint = hint
 	}
-	clientui.MobileActionSheet(c, &m.actionSheetOpen, clientui.MobileActionSheetOptions{Title: workspace.Name},
+	actions := []clientui.MobileAction{
 		newAction,
-		clientui.MobileAction{
-			Label: msg(c, "common.rename", nil),
-			OnTap: func() { m.openWorkspaceEditor("rename", workspace) },
+		{
+			Label: msg(c, "project.editor.edit", nil),
+			OnTap: func() { m.openMobileProjectEditorEdit(workspace) },
 		},
+	}
+	for _, rootPath := range mobileWorkspaceRootPaths(workspace) {
+		rootPath := rootPath
+		actions = append(actions, clientui.MobileAction{
+			Label:    msg(c, "project.viewFilesIn", map[string]any{"path": rootPath}),
+			Disabled: mobilePrimaryUnavailable(workspace),
+			OnTap:    func() { m.openProjectFilesInRoot(workspace.ID, rootPath) },
+		})
+	}
+	actions = append(actions,
 		clientui.MobileAction{
-			Label: msg(c, "settings.workspaces.relocate", nil),
-			OnTap: func() { m.openWorkspaceEditor("relocate", workspace) },
-		},
-		clientui.MobileAction{
-			Label: msg(c, "sidebar.copyProjectPath", nil),
-			OnTap: func() { m.copyRowText(c, workspace.Root) },
+			Label:    msg(c, "sidebar.copyProjectPath", nil),
+			Disabled: workspace.Root == "",
+			OnTap:    func() { m.copyRowText(c, workspace.Root) },
 		},
 		clientui.MobileAction{
 			Label: msg(c, "common.manage", nil),
@@ -249,6 +258,7 @@ func (m *Mobile) workspaceActionSheet(c *ui.Context) {
 			OnTap:       func() { m.openWorkspaceEditor("delete", workspace) },
 		},
 	)
+	clientui.MobileActionSheet(c, &m.actionSheetOpen, clientui.MobileActionSheetOptions{Title: workspace.Name}, actions...)
 	if !m.actionSheetOpen && m.menuFor == target {
 		// The sheet went away by a tap outside or a drag: the menu closes
 		// with it.

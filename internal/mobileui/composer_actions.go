@@ -9,6 +9,7 @@ import (
 
 	"github.com/egoist/mygo"
 
+	"github.com/egoist/mygo/ui"
 	"github.com/ijkzen/artemis/internal/clientcore"
 	"github.com/ijkzen/artemis/internal/clientui"
 )
@@ -40,10 +41,12 @@ func (m *Mobile) composerActions() ComposerActions {
 		Project:         m.composerProject,
 		Projects:        m.composerProjects,
 		SelectProject:   m.selectDraftProject,
-		AddProject: func() {
-			m.openWorkspaceEditor("register", clientcore.Workspace{})
-		},
-		WorktreeDraft: m.worktreeDraftOptionsForComposer,
+		AddProject:      m.openMobileProjectEditorCreate,
+		EditProject:     m.editDraftProjectMobile,
+		Files:           m.composerFiles,
+		FilesLoading:    m.composerFilesLoading,
+		SearchFiles:     m.searchComposerFiles,
+		WorktreeDraft:   m.worktreeDraftOptionsForComposer,
 		Activity: clientui.ActivityActions{
 			OnCancelJob:      m.cancelActivityJob,
 			OnOpenJob:        m.openActivityJob,
@@ -815,12 +818,45 @@ func (m *Mobile) composerProjects() []ProjectOption {
 	workspaces := server.Workspaces()
 	projects := make([]ProjectOption, 0, len(workspaces))
 	for _, item := range workspaces {
-		projects = append(projects, ProjectOption{ID: string(item.ID), Name: item.Name})
+		projects = append(projects, ProjectOption{ID: string(item.ID), Name: item.Name, MultiRoot: len(item.Roots) > 1})
 	}
 	return projects
 }
 
 func (m *Mobile) selectDraftProject(id string) {
+	top, active := m.draftActive()
+	if !active || id == "" || string(top.workspace) == id || m.composer.sending {
+		return
+	}
+	m.prepareProjectDraftForSwitch(string(top.workspace), id)
+}
+
+func (m *Mobile) prepareProjectDraftForSwitch(fromID, id string) {
+	server, _, ok := m.activeServer()
+	if !ok {
+		return
+	}
+	go func() {
+		_, err := server.Connection().PrepareWorkspaceSession(context.Background(), clientcore.ParseID(id))
+		m.onMain(func() {
+			if err != nil {
+				m.mu.Lock()
+				m.pendingToast = &ui.Toast{Title: mobileProjectToastError(err), Type: "error"}
+				m.mu.Unlock()
+				return
+			}
+			// Re-check the draft we started from is still open (or already switched).
+			curTop, stillDraft := m.draftActive()
+			if !stillDraft || string(curTop.workspace) != fromID {
+				return
+			}
+			// Flush on the UI thread in m.view (never push Router from m.onMain).
+			m.queueSessionsNav("switch-draft", id, fromID)
+		})
+	}()
+}
+
+func (m *Mobile) selectDraftProjectNow(id string) {
 	top, active := m.draftActive()
 	if !active || id == "" || string(top.workspace) == id || m.composer.sending {
 		return

@@ -72,7 +72,11 @@ func (h *Handler) ListAgentDefinitions(ctx context.Context, params protocol.List
 	if err != nil {
 		return nil, notFound(err, "workspace_not_found", "workspace not found")
 	}
-	return &protocol.AgentDefinitionList{Items: h.agentViews(workspace.ID, workspace.Root)}, nil
+	root, err := h.definitionSettingsRoot(workspace, params.Root.Or(""))
+	if err != nil {
+		return nil, err
+	}
+	return &protocol.AgentDefinitionList{Items: h.agentViews(workspace.ID, root)}, nil
 }
 
 // agentViews resolves the workspace's agent profiles for the settings page.
@@ -219,15 +223,29 @@ func (h *Handler) CreateAgentDefinition(ctx context.Context, req *protocol.Agent
 	if err != nil {
 		return nil, err
 	}
-	resolved := h.resolveConfig(workspace.Root)
-	if err := h.checkAgentIDFree(resolved, spec.Name); err != nil {
-		return nil, err
-	}
-	markdown, target, err := h.renderAgent(spec, resolved)
+	root, err := h.definitionSettingsRoot(workspace, params.Root.Or(""))
 	if err != nil {
 		return nil, err
 	}
-	if err := definition.WriteAgent(h.agentFiles, spec.Name, markdown, false); err != nil {
+	dir := h.agentFiles
+	scope := config.ScopeGlobal
+	if req != nil && req.Scope.Or(protocol.AgentDefinitionWriteRequestScopeGlobal) == protocol.AgentDefinitionWriteRequestScopeProject {
+		if root == "" {
+			return nil, apierr.New(http.StatusBadRequest, apierr.TypeInvalidRequest,
+				"invalid_root", "select a project root before creating a project agent")
+		}
+		scope = config.ScopeProject
+		dir = filepath.Join(root, ".artemis", "agents")
+	}
+	resolved := h.resolveConfig(root)
+	if err := h.checkAgentIDFree(resolved, spec.Name); err != nil {
+		return nil, err
+	}
+	markdown, target, err := h.renderAgent(spec, dir, scope, resolved)
+	if err != nil {
+		return nil, err
+	}
+	if err := definition.WriteAgent(dir, spec.Name, markdown, false); err != nil {
 		if errors.Is(err, definition.ErrAgentFileExists) {
 			return nil, agentConflict(fmt.Sprintf("an agent file named %q already exists", definition.AgentFileName(spec.Name)))
 		}
@@ -236,6 +254,7 @@ func (h *Handler) CreateAgentDefinition(ctx context.Context, req *protocol.Agent
 	id := strings.ToLower(spec.Name)
 	h.security("agent.created", "agent", id, "workspace", workspace.ID)
 	profile := agentSpecProfile(spec, id, target)
+	profile.Scope = scope
 	item := h.withAgentTools(workspace.ID, resolved.Settings, profile,
 		toAgentDefinition(profile, !disabledSet(resolved)[id]))
 	return &item, nil
@@ -260,8 +279,12 @@ func (h *Handler) UpdateAgentDefinition(ctx context.Context, req *protocol.Agent
 	if err != nil {
 		return nil, err
 	}
-	resolved := h.resolveConfig(workspace.Root)
-	old, ok := agentFileDefinition(resolved, params.Agent)
+	root, err := h.definitionSettingsRoot(workspace, params.Root.Or(""))
+	if err != nil {
+		return nil, err
+	}
+	resolved := h.resolveConfig(root)
+	old, ok := agentFileDefinition(resolved, params.Agent, root, h.agentFiles)
 	if !ok {
 		return nil, agentNotFound()
 	}
@@ -272,20 +295,17 @@ func (h *Handler) UpdateAgentDefinition(ctx context.Context, req *protocol.Agent
 			return nil, err
 		}
 	}
-	// The supported fields the page does not edit are carried over from the
-	// file being replaced, never dropped silently. A legacy steps key is not
-	// carried over. A file that no longer parses is rewritten from the
-	// request alone: it was already broken.
 	carry, err := definition.LoadAgent(old)
 	if err == nil {
 		spec.DenyTools, spec.Hidden, spec.Rules =
 			carry.DenyTools, carry.Hidden, carry.Rules
 	}
-	markdown, target, err := h.renderAgent(spec, resolved)
+	dir := filepath.Dir(old.Path)
+	markdown, target, err := h.renderAgent(spec, dir, old.Scope, resolved)
 	if err != nil {
 		return nil, err
 	}
-	if err := definition.WriteAgent(h.agentFiles, spec.Name, markdown, newID == oldID); err != nil {
+	if err := definition.WriteAgent(dir, spec.Name, markdown, newID == oldID); err != nil {
 		if errors.Is(err, definition.ErrAgentFileExists) {
 			return nil, agentConflict(fmt.Sprintf("an agent file named %q already exists", definition.AgentFileName(spec.Name)))
 		}
@@ -295,8 +315,6 @@ func (h *Handler) UpdateAgentDefinition(ctx context.Context, req *protocol.Agent
 		if err := os.Remove(old.Path); err != nil && !os.IsNotExist(err) {
 			return nil, err
 		}
-		// The disabled state is keyed by ID, so a rename migrates the entry:
-		// a profile the user disabled stays disabled under its new name.
 		disabled := disabledSet(resolved)
 		if disabled[oldID] || disabled[newID] {
 			if err := h.config.SetAgentDisabled(oldID, false); err != nil {
@@ -311,6 +329,7 @@ func (h *Handler) UpdateAgentDefinition(ctx context.Context, req *protocol.Agent
 	}
 	h.security("agent.updated", "agent", newID, "workspace", workspace.ID)
 	profile := agentSpecProfile(spec, newID, target)
+	profile.Scope = old.Scope
 	item := h.withAgentTools(workspace.ID, resolved.Settings, profile,
 		toAgentDefinition(profile, !disabledSet(resolved)[newID]))
 	return &item, nil
@@ -335,13 +354,17 @@ func (h *Handler) PatchAgentDefinition(ctx context.Context, req *protocol.AgentD
 	if req == nil {
 		return nil, agentInvalid("a request body is required")
 	}
-	resolved := h.resolveConfig(workspace.Root)
+	root, err := h.definitionSettingsRoot(workspace, params.Root.Or(""))
+	if err != nil {
+		return nil, err
+	}
+	resolved := h.resolveConfig(root)
 	pre := resolved
 	id := params.Agent
-	kind := agentKind(resolved, id)
+	kind := agentKind(resolved, id, root)
 	switch kind {
 	case agentKindProject:
-		return nil, agentConflict("only a user agent file may be toggled")
+		return nil, agentConflict("only a managed agent file in this root may be toggled")
 	case agentKindMissing:
 		return nil, agentNotFound()
 	}
@@ -352,11 +375,9 @@ func (h *Handler) PatchAgentDefinition(ctx context.Context, req *protocol.AgentD
 	if req.Enabled.Set && kind == agentKindBuiltin {
 		return nil, agentConflict("a built-in agent cannot be disabled")
 	}
-	// Resolve and validate the coupled model + thought-level pair before any
-	// config splice so a rejected pair leaves no partial change behind.
 	ovModel, ovThought := "", ""
 	if (req.Model.Set || req.ThoughtLevel.Set) && !file {
-		if current, ok := mergedAgent(pre, workspace.Root, id); ok {
+		if current, ok := mergedAgent(pre, root, id); ok {
 			ovModel, ovThought = current.Model, current.ThoughtLevel
 		} else if inline, has := pre.Settings.Agents[id]; has {
 			ovModel, ovThought = inline.Model, inline.ThoughtLevel
@@ -393,13 +414,9 @@ func (h *Handler) PatchAgentDefinition(ctx context.Context, req *protocol.AgentD
 			h.security("agent.thought_overridden", "agent", id, "workspace", workspace.ID)
 		}
 	}
-	// The response carries the post-change merged profile, re-resolved. A
-	// profile the change disabled may have left every view of the values — a
-	// disabled file keeps its discovered definition, a disabled inline agent
-	// leaves none — so the pre-change resolution supplies the shape.
-	resolved = h.resolveConfig(workspace.Root)
+	resolved = h.resolveConfig(root)
 	disabled := disabledSet(resolved)
-	agent, ok := mergedAgent(resolved, workspace.Root, id)
+	agent, ok := mergedAgent(resolved, root, id)
 	if !ok {
 		inline, has := pre.Settings.Agents[id]
 		if !has {
@@ -424,7 +441,7 @@ func mergedAgent(resolved *config.Resolved, root, id string) (definition.Agent, 
 		return agent, true
 	}
 	for _, def := range resolved.Discovered {
-		if def.Kind != config.DefinitionAgent || def.Scope != config.ScopeGlobal || def.ID != id {
+		if def.Kind != config.DefinitionAgent || (def.Scope != config.ScopeGlobal && def.Scope != config.ScopeProject) || def.ID != id {
 			continue
 		}
 		agent, err := definition.LoadAgent(def)
@@ -448,7 +465,7 @@ const (
 // agentKind classifies an ID against the resolution: a global definition
 // file, a built-in profile, an inline configuration agent, a project file,
 // or nothing.
-func agentKind(resolved *config.Resolved, id string) int {
+func agentKind(resolved *config.Resolved, id, projectRoot string) int {
 	for _, def := range resolved.Discovered {
 		if def.Kind != config.DefinitionAgent || !strings.EqualFold(def.ID, id) {
 			continue
@@ -460,6 +477,9 @@ func agentKind(resolved *config.Resolved, id string) int {
 			// A case-insensitive match of a different spelling: the file's
 			// ID keeps its own case, so this spelling names nothing yet.
 			continue
+		}
+		if def.ID == id && filepath.Dir(def.Path) == filepath.Join(projectRoot, ".artemis", "agents") {
+			return agentKindFile
 		}
 		return agentKindProject
 	}
@@ -485,8 +505,12 @@ func (h *Handler) DeleteAgentDefinition(ctx context.Context, params protocol.Del
 	if h.config == nil {
 		return configUnavailable()
 	}
-	resolved := h.resolveConfig(workspace.Root)
-	def, err := h.userAgentFile(resolved, params.Agent)
+	root, err := h.definitionSettingsRoot(workspace, params.Root.Or(""))
+	if err != nil {
+		return err
+	}
+	resolved := h.resolveConfig(root)
+	def, err := h.userAgentFile(resolved, params.Agent, root, h.agentFiles)
 	if err != nil {
 		return err
 	}
@@ -503,16 +527,18 @@ func (h *Handler) DeleteAgentDefinition(ctx context.Context, params protocol.Del
 // userAgentFile resolves an ID to the global agent definition file the
 // resolver discovered, enabled or disabled. A built-in, project, or inline
 // configuration profile is refused as managed; an unknown ID is not found.
-func (h *Handler) userAgentFile(resolved *config.Resolved, id string) (config.Definition, error) {
-	var project, inline, unknown bool
+func (h *Handler) userAgentFile(resolved *config.Resolved, id, projectRoot, globalDir string) (config.Definition, error) {
+	var foreign, inline, unknown bool
 	for _, def := range resolved.Discovered {
 		if def.Kind != config.DefinitionAgent || !strings.EqualFold(def.ID, id) {
 			continue
 		}
-		if def.Scope == config.ScopeGlobal && def.ID == id {
+		dir := filepath.Dir(def.Path)
+		if def.ID == id && (def.Scope == config.ScopeGlobal && dir == globalDir ||
+			def.Scope == config.ScopeProject && dir == filepath.Join(projectRoot, ".artemis", "agents")) {
 			return def, nil
 		}
-		project = true
+		foreign = true
 	}
 	if _, ok := resolved.Settings.Agents[id]; ok {
 		inline = true
@@ -521,19 +547,23 @@ func (h *Handler) userAgentFile(resolved *config.Resolved, id string) (config.De
 		unknown = true
 	}
 	switch {
-	case project || inline || unknown:
-		return config.Definition{}, agentConflict("only a user agent file may be changed")
+	case foreign || inline || unknown:
+		return config.Definition{}, agentConflict("only a managed agent definition file in this root may be deleted")
 	default:
 		return config.Definition{}, agentNotFound()
 	}
 }
 
-// agentFileDefinition resolves an ID to the global agent definition file the
-// resolver discovered, by exact ID. It backs the update path, where the ID
-// names the file being replaced.
-func agentFileDefinition(resolved *config.Resolved, id string) (config.Definition, bool) {
+// agentFileDefinition resolves an ID to the managed agent definition file
+// (global or directly inside the selected project's .artemis/agents) by ID.
+func agentFileDefinition(resolved *config.Resolved, id, projectRoot, globalDir string) (config.Definition, bool) {
 	for _, def := range resolved.Discovered {
-		if def.Kind == config.DefinitionAgent && def.Scope == config.ScopeGlobal && def.ID == id {
+		if def.Kind != config.DefinitionAgent || def.ID != id {
+			continue
+		}
+		dir := filepath.Dir(def.Path)
+		if def.Scope == config.ScopeGlobal && dir == globalDir ||
+			def.Scope == config.ScopeProject && dir == filepath.Join(projectRoot, ".artemis", "agents") {
 			return def, true
 		}
 	}
@@ -604,16 +634,16 @@ func (h *Handler) agentWriteSpec(ctx context.Context, req *protocol.AgentDefinit
 
 // renderAgent renders and parses back one file's content, so a serializer
 // regression cannot persist an unparseable profile.
-func (h *Handler) renderAgent(spec definition.AgentFileSpec, resolved *config.Resolved) (string, string, error) {
+func (h *Handler) renderAgent(spec definition.AgentFileSpec, dir string, scope config.Scope, resolved *config.Resolved) (string, string, error) {
 	markdown, err := definition.RenderAgentMarkdown(spec)
 	if err != nil {
 		return "", "", agentInvalid(err.Error())
 	}
-	target := filepath.Join(h.agentFiles, definition.AgentFileName(spec.Name))
+	target := filepath.Join(dir, definition.AgentFileName(spec.Name))
 	def := config.Definition{
 		ID:    strings.ToLower(spec.Name),
 		Kind:  config.DefinitionAgent,
-		Scope: config.ScopeGlobal,
+		Scope: scope,
 		Path:  target,
 	}
 	if ok, _ := definition.ValidateDefinition(def, []byte(markdown), resolved.Settings.Providers); !ok {

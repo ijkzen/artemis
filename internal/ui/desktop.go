@@ -300,8 +300,6 @@ type Desktop struct {
 	// action feedback.
 	wsCollapsed        map[string]bool
 	wsMenuOpen         map[string]*bool
-	wsRename           string
-	wsRenameDraft      string
 	wsDelete           clientcore.Workspace
 	wsDeleteOpen       bool
 	sessionRename      string
@@ -726,15 +724,10 @@ type Desktop struct {
 	skillFormTried   bool
 	skillDiagOpen    bool
 
-	// The Projects page. workspaceMode is the listing page's own form:
-	// "overview" shows the selected project's summary under the top bar,
-	// "rename" its name form. The folder forms are the page's third level:
-	// workspaceFormOpen replaces the listing, workspaceFormMode names the
-	// add or the relocate, and workspaceFormTarget the relocated project.
-	// workspaceSelectedPath is the folder the picker chose.
-	workspaceMode         string
+	// The Projects page. workspaceFormOpen replaces the listing with the
+	// third-level create ProjectEditor page (d.projectEditor holds its
+	// unsaved draft); workspaceSelected selects a row for its overview.
 	workspaceSelected     string
-	workspaceName         string
 	workspaceBusy         bool
 	workspaceErr          string
 	workspaceNote         string
@@ -742,8 +735,16 @@ type Desktop struct {
 	workspaceOverview     *clientcore.WorkspaceOverview
 	workspaceOverviewGate clientcore.FetchGate
 	workspaceFormOpen     bool
-	workspaceFormMode     string
-	workspaceFormTarget   string
+	// projectEditor is the active ProjectEditor draft (dialog or page); nil
+	// when neither editor is open. projectEditorGen invalidates stale opens.
+	fileSearch            fileSearchCache
+	projectEditor         *clientui.ProjectEditorDraft
+	defRootSel            map[string]string
+	defRootOpen           map[string]*bool
+	projectEditorGen      uint64
+	pendingToast          string
+	prepareDraftGen       uint64
+	panelFilesRoot        string
 	workspaceBrowse       *clientcore.ServerDirectoryList
 	workspaceBrowseTarget string
 	workspaceBrowseGen    uint64
@@ -1450,8 +1451,12 @@ func (d *Desktop) composerActions() ComposerActions {
 		ProviderTitle:   d.providerTitle,
 		Project:         d.composerProject,
 		Projects:        d.composerProjects,
-		SelectProject:   d.startDraft,
+		SelectProject:   d.prepareProjectDraft,
 		AddProject:      d.quickAddWorkspace,
+		EditProject:     d.editDraftProject,
+		Files:           d.composerFiles,
+		FilesLoading:    d.composerFilesLoading,
+		SearchFiles:     d.searchComposerFiles,
 		WorktreeDraft:   d.worktreeDraftOptionsForComposer,
 		Activity: clientui.ActivityActions{
 			OnCancelJob:      d.cancelActivityJob,
@@ -1621,7 +1626,7 @@ func (d *Desktop) composerProjects() []ProjectOption {
 	workspaces := server.Workspaces()
 	projects := make([]ProjectOption, 0, len(workspaces))
 	for _, item := range workspaces {
-		projects = append(projects, ProjectOption{ID: string(item.ID), Name: item.Name})
+		projects = append(projects, ProjectOption{ID: string(item.ID), Name: item.Name, MultiRoot: len(item.Roots) > 1})
 	}
 	return projects
 }
@@ -2223,11 +2228,11 @@ func (d *Desktop) createDefaultSession() {
 		return
 	}
 	if d.draftWorkspace != "" {
-		d.startDraft(d.draftWorkspace)
+		d.prepareProjectDraft(d.draftWorkspace)
 		return
 	}
 	if _, proj, open := d.activeSession(); open {
-		d.startDraft(string(proj.Session.WorkspaceID))
+		d.prepareProjectDraft(string(proj.Session.WorkspaceID))
 		return
 	}
 	workspaces := server.Workspaces()
@@ -2235,7 +2240,7 @@ func (d *Desktop) createDefaultSession() {
 		d.quickAddWorkspace()
 		return
 	}
-	d.startDraft(string(workspaces[0].ID))
+	d.prepareProjectDraft(string(workspaces[0].ID))
 }
 
 // selectSession focuses one session: the connection syncs it and the

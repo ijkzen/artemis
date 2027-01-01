@@ -63,12 +63,18 @@ const (
 	// PromptCommandToken is the `/command` the server expanded the prompt
 	// from.
 	PromptCommandToken
+	// PromptFileToken is an `@` file mention carrying a target path (a
+	// markdown `[label](path)` link in the canonical prompt).
+	PromptFileToken
 )
 
 // sigil returns the character a token's canonical text starts with.
 func (k PromptTokenKind) sigil() string {
 	if k == PromptSkillToken {
 		return "$"
+	}
+	if k == PromptFileToken {
+		return ""
 	}
 	return "/"
 }
@@ -78,6 +84,9 @@ func (k PromptTokenKind) sigil() string {
 func (k PromptTokenKind) Tag(id string) string {
 	if k == PromptSkillToken {
 		return "skill:" + id
+	}
+	if k == PromptFileToken {
+		return "file:" + id
 	}
 	return "command:" + id
 }
@@ -90,6 +99,9 @@ func PromptTokenOfTag(tag string) (kind PromptTokenKind, id string, ok bool) {
 	}
 	if id, ok := strings.CutPrefix(tag, "command:"); ok && id != "" {
 		return PromptCommandToken, id, true
+	}
+	if id, ok := strings.CutPrefix(tag, "file:"); ok && id != "" {
+		return PromptFileToken, id, true
 	}
 	return PromptTokenText, "", false
 }
@@ -119,6 +131,10 @@ var promptGlyphs = map[PromptTokenKind][]string{
 	PromptCommandToken: {
 		"M21 5v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2Z",
 		"m9 15 6-6",
+	},
+	PromptFileToken: {
+		"M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z",
+		"M14 2v4a2 2 0 0 0 2 2h4",
 	},
 }
 
@@ -184,90 +200,203 @@ func PaintPromptGlyph(p *ui.Painter, x, y float32, kind PromptTokenKind, color u
 // token the prompt names by label.
 type PromptPart struct {
 	Kind PromptTokenKind
-	// Text is the segment's own text, or a token's label without its
-	// sigil.
+	// Text is the segment's own text, a token's label without its sigil, or
+	// for PromptFileToken the file's display label (base name).
 	Text string
+	// Target is the file mention's destination path (relative to the
+	// session cwd for cwd-root files, absolute for other project roots).
+	Target string
 }
 
 // Token reports whether the part is a mention token.
 func (p PromptPart) Token() bool { return p.Kind != PromptTokenText }
 
 // ParsePromptMentions splits a prompt's text into its plain segments and
-// the tokens the reference's parser finds in it (mentionMarkdown.ts:5-6,
-// 184-223): a token starts the text or follows whitespace and ends before
-// whitespace or the text's end, its ID made of letters, digits, dots,
-// underscores and dashes. `$review` is a skill token wherever it stands;
-// a slash token is the command only when commands says so, which the
-// transcript reserves for the invocation the server recorded and a
-// draft's restore for the text's leading word — a `/path` inside expanded
-// text is never one.
+// mention tokens: bounded `$skill` tokens (including namespaced `root/name`
+// IDs), a leading `/command` when commands is true (including `root/name`
+// IDs), and local markdown file links `[label](path)` (never http/https URLs).
 func ParsePromptMentions(text string, commands bool) []PromptPart {
 	var parts []PromptPart
 	cursor := 0
-	for cursor < len(text) {
-		start, kind := nextToken(text, cursor, commands)
-		if start < 0 {
-			break
+	appendText := func(s string) {
+		if s != "" {
+			parts = append(parts, PromptPart{Kind: PromptTokenText, Text: s})
 		}
-		end := start + 1
-		for end < len(text) && promptTokenRune(text[end]) {
-			end++
-		}
-		if start > cursor {
-			parts = append(parts, PromptPart{Kind: PromptTokenText, Text: text[cursor:start]})
-		}
-		parts = append(parts, PromptPart{Kind: kind, Text: text[start+1 : end]})
-		cursor = end
 	}
-	if cursor < len(text) {
-		parts = append(parts, PromptPart{Kind: PromptTokenText, Text: text[cursor:]})
+	for i := 0; i < len(text); {
+		switch {
+		case text[i] == '$' && tokenBoundedRun(text, i, promptSkillTokenRune):
+			end := tokenRunEnd(text, i+1, promptSkillTokenRune)
+			appendText(text[cursor:i])
+			parts = append(parts, PromptPart{Kind: PromptSkillToken, Text: text[i+1 : end]})
+			cursor, i = end, end
+		case text[i] == '/' && commands && i == 0 && tokenBoundedRun(text, i, promptCommandTokenRune):
+			end := tokenRunEnd(text, i+1, promptCommandTokenRune)
+			appendText(text[cursor:i])
+			parts = append(parts, PromptPart{Kind: PromptCommandToken, Text: text[i+1 : end]})
+			cursor, i = end, end
+		case text[i] == '[' && (i == 0 || promptIsSpace(text[i-1])):
+			label, dest, end, ok := parseFileMentionLink(text, i)
+			if !ok {
+				i++
+				continue
+			}
+			appendText(text[cursor:i])
+			parts = append(parts, PromptPart{Kind: PromptFileToken, Text: label, Target: dest})
+			cursor, i = end, end
+		default:
+			i++
+		}
 	}
+	appendText(text[cursor:])
 	return parts
 }
 
-// nextToken returns the byte offset of the next token's sigil from, or -1.
-func nextToken(text string, from int, commands bool) (int, PromptTokenKind) {
-	for i := from; i < len(text); i++ {
-		switch c := text[i]; {
-		case c == '$':
-			if !tokenBounded(text, i) {
-				continue
-			}
-			return i, PromptSkillToken
-		case c == '/' && commands && i == 0:
-			if !tokenBounded(text, i) {
-				continue
-			}
-			return i, PromptCommandToken
-		}
-	}
-	return -1, PromptTokenText
+// BuildFileMentionMarkdown renders one file mention token as the canonical
+// `[label](path)` markdown (mentionMarkdown.ts:61-68). Relative destinations
+// that are not `./` or `../` get a `./` prefix so markdown renderers do not
+// mistake a folder name for a URL scheme.
+func BuildFileMentionMarkdown(label, target string) string {
+	dest := normalizeMentionDestination(strings.TrimSpace(target))
+	labelEsc := strings.NewReplacer(`\`, `\\`, `[`, `\[`, `]`, `\]`).Replace(label)
+	destEsc := strings.NewReplacer(`\`, `\\`, `>`, `\>`).Replace(dest)
+	return "[" + labelEsc + "](" + destEsc + ")"
 }
 
-// tokenBounded reports whether the sigil at i opens a token: the first
-// character after it is a token character, and the run stops at
-// whitespace or the text's end, as the reference's look-ahead does.
-func tokenBounded(text string, i int) bool {
-	if i+1 >= len(text) || !promptTokenRune(text[i+1]) {
+func normalizeMentionDestination(dest string) string {
+	if strings.HasSuffix(dest, "/") && len(dest) > 1 {
+		dest = strings.TrimRight(dest, "/") + "/"
+	}
+	if dest == "" || strings.HasPrefix(dest, "/") || strings.HasPrefix(dest, "./") ||
+		strings.HasPrefix(dest, "../") || strings.HasPrefix(dest, "#") || mentionHasScheme(dest) {
+		return dest
+	}
+	return "./" + dest
+}
+
+func mentionHasScheme(dest string) bool {
+	if len(dest) < 2 || !isMentionAlphaByte(dest[0]) {
 		return false
 	}
-	end := i + 1
-	for end < len(text) && promptTokenRune(text[end]) {
-		end++
+	for i := 1; i < len(dest); i++ {
+		c := dest[i]
+		if c == ':' {
+			return i > 0
+		}
+		if !isMentionSchemeByte(c) {
+			return false
+		}
 	}
-	return end == len(text) || promptIsSpace(text[end])
+	return false
 }
 
-// promptTokenRune reports whether c may appear in a token's ID, the
-// reference's [a-zA-Z0-9._-]+.
+func isMentionAlphaByte(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+}
+
+func isMentionSchemeByte(c byte) bool {
+	return isMentionAlphaByte(c) || c >= '0' && c <= '9' || c == '+' || c == '.' || c == '-'
+}
+
+// parseFileMentionLink parses `[label](dest)` starting at text[start] == '['.
+// Only local file destinations (no :// URL scheme, no mailto:) match.
+func parseFileMentionLink(text string, start int) (string, string, int, bool) {
+	j := start + 1
+	for j < len(text) {
+		if text[j] == '\\' && j+1 < len(text) {
+			j += 2
+			continue
+		}
+		if text[j] == '\n' || text[j] == '\r' {
+			return "", "", 0, false
+		}
+		if text[j] == ']' {
+			break
+		}
+		j++
+	}
+	if j <= start+1 || j+1 >= len(text) || text[j] != ']' || text[j+1] != '(' {
+		return "", "", 0, false
+	}
+	rawLabel := text[start+1 : j]
+	openParen := j + 2
+	k := openParen
+	for k < len(text) {
+		if text[k] == '\\' && k+1 < len(text) {
+			k += 2
+			continue
+		}
+		if text[k] == '\n' || text[k] == '\r' {
+			return "", "", 0, false
+		}
+		if text[k] == ')' {
+			break
+		}
+		k++
+	}
+	if k >= len(text) || text[k] != ')' {
+		return "", "", 0, false
+	}
+	rawDest := text[openParen:k]
+	if rawDest == "" {
+		return "", "", 0, false
+	}
+	lowerDest := strings.ToLower(rawDest)
+	if strings.Contains(lowerDest, "://") || strings.HasPrefix(lowerDest, "mailto:") {
+		return "", "", 0, false
+	}
+	label := unescapeMentionText(rawLabel)
+	dest := unescapeMentionText(rawDest)
+	return label, dest, k + 1, true
+}
+
+func unescapeMentionText(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+1 < len(s) {
+			b.WriteByte(s[i+1])
+			i++
+			continue
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
+// promptTokenRune reports whether c may appear in a token's ID: letters,
+// digits, dots, underscores, and dashes.
 func promptTokenRune(c byte) bool {
 	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' ||
 		c == '.' || c == '_' || c == '-'
 }
 
-// promptIsSpace is the reference's whitespace class for token bounds.
 func promptIsSpace(c byte) bool {
 	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f'
+}
+
+func tokenRunEnd(text string, from int, runeOK func(byte) bool) int {
+	end := from
+	for end < len(text) && runeOK(text[end]) {
+		end++
+	}
+	return end
+}
+
+func tokenBoundedRun(text string, i int, runeOK func(byte) bool) bool {
+	if i+1 >= len(text) || !promptTokenRune(text[i+1]) {
+		return false
+	}
+	end := tokenRunEnd(text, i+1, runeOK)
+	return end == len(text) || promptIsSpace(text[end])
+}
+
+func promptSkillTokenRune(c byte) bool {
+	return promptTokenRune(c) || c == '/'
+}
+
+func promptCommandTokenRune(c byte) bool {
+	return promptTokenRune(c) || c == '/'
 }
 
 // FormatSkillMentionLabel turns a skill slug into the bubble's readable
@@ -278,6 +407,9 @@ func FormatSkillMentionLabel(label string) string {
 	t := strings.TrimSpace(label)
 	if t == "" {
 		return label
+	}
+	if strings.Contains(t, "/") {
+		return t
 	}
 	if strings.Contains(t, " ") && !strings.ContainsAny(t, "-_") {
 		return t
@@ -323,9 +455,14 @@ func CapitalizeCommandLabel(label string) string {
 
 // glyphFile names one glyph bitmap: the token's kind in one appearance.
 func glyphFile(kind PromptTokenKind, dark bool) string {
-	name := "square-slash"
-	if kind == PromptSkillToken {
+	var name string
+	switch kind {
+	case PromptSkillToken:
 		name = "wand-sparkles"
+	case PromptFileToken:
+		name = "file"
+	default:
+		name = "square-slash"
 	}
 	if dark {
 		name += "-dark"

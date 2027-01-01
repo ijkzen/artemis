@@ -74,14 +74,24 @@ func (m *Mobile) sessionsView(c *ui.Context, workspaceID string) {
 				}
 				ui.Text(c, m.workspaceName(c, server, wsID)).FontSize(14).FontWeight(600).
 					Grow(1).SingleLine().MinWidth(48).Shrink(1).Role(ui.RoleHeading).Level(1)
-				add := clientui.QuietIcon(c, "sessions-new", newLabel, newTooltip, icons.Plus,
+				primaryBlocked := false
+				primaryTip := newTooltip
+				for _, w := range server.Workspaces() {
+					if string(w.ID) == workspaceID && mobilePrimaryUnavailable(w) {
+						primaryBlocked = true
+						primaryTip = mobilePrimaryDisabledHint(w)
+					}
+				}
+				if primaryBlocked {
+					newLabel = primaryTip
+				}
+				add := clientui.QuietIcon(c, "sessions-new", newLabel, primaryTip, icons.Plus,
 					clientui.QuietIconOptions{Density: clientui.DensityComfortable})
-				// A send in flight holds the composer; a second draft would
-				// race it, and without a server a session cannot be created
-				// (IA-08, STA-05: disabled with its reason in the tooltip).
-				add.Disabled(m.composer.sending || !ok)
+				// A send in flight holds the composer; a missing primary root
+				// refuses new sessions with its reason in the tooltip.
+				add.Disabled(m.composer.sending || !ok || primaryBlocked)
 				if add.Clicked() {
-					m.openDraft(workspaceID)
+					m.prepareMobileProjectDraft(workspaceID)
 				}
 			})
 			ui.Column(c.Key("sessions-filter-bar")).FillWidth().
@@ -679,6 +689,9 @@ func (m *Mobile) openSessionFiles(id string) {
 		if !m.activeSessionIs(id) {
 			m.selectSession(string(summary.WorkspaceID), id)
 		}
+		m.mu.Lock()
+		m.filesPanelRoot = ""
+		m.mu.Unlock()
 		m.openPanelTab(mobilePanelTabFiles)
 		return
 	}

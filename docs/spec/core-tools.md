@@ -385,6 +385,20 @@ contract, keeping Artemis's `<subagent>` result envelope and #2/#3 event orderin
   or `~` is expanded. The result is canonicalized and jailed (§7).
 - A path inside a trusted root needs the `read` permission; a path outside needs
   `external_directory` then `read` (#10 §4). Sensitive files (`.env`, keys) hit the built-in asks.
+  Session trusted roots (`pathjail.Options`) comprise the session `directory`, the workspace
+  `root` (unless excluded for worktree sessions), `AdditionalRoots` derived from the project's
+  current roots minus session cwd (worktree-mapped additional roots for worktree sessions),
+  read-only Artemis roots, and writable memory roots (ADR-0043). Additional roots are trusted
+  writable roots (`RootAdditional`): read/write/edit/patch/glob/grep and shell workdir/`cd`
+  checks treat them as internal for `external_directory` purposes, while `read`/`edit`/`shell`
+  rules, sensitive-file rules, hard-deny policy, and `PathLocks` still apply.
+- Additional roots never contribute `AGENTS.md`/`CLAUDE.md` instructions (preload or lazy discovery),
+  `artemis.json` permissions/MCP/hooks, or project memory. They contribute only top-level skills,
+  subagents, and commands namespaced `<basename>/<id>` plus, for root sessions only, an
+  `Additional working directories:` path list inside `<env>` (re-resolved at each Step boundary;
+  no separate environment-update event; ADR-0043). Roots edits apply on the next Step without
+  moving `session.directory` or requiring an active-execution stop. `/sessions/{id}/move` still
+  changes `session.directory` and re-derives additional directories against the new cwd.
 - `offset` is 1-based. `limit` values above 2 000 are clamped to 2 000.
 - Only regular files and directories are accepted. FIFOs, sockets, devices, and other special
   files fail with `not_a_regular_file` (#21 WS-5).

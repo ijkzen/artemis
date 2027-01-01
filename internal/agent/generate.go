@@ -71,7 +71,7 @@ func (r *Runtime) GenerateSession(ctx context.Context, sessionID, prompt string)
 		WorkspaceID:     workspaceID,
 		System:          resolved.System,
 		Messages:        append(append([]provider.Message(nil), messages...), provider.Message{Role: provider.RoleUser, Text: prompt}),
-		Tools:           r.toolDefinitionsFor(ctx, toolProfile{allow: resolved.Tools, deny: resolved.DenyTools}, workspaceID, agentID, resolved.AgentRules, false, ""),
+		Tools:           r.toolDefinitionsFor(ctx, toolProfile{allow: resolved.Tools, deny: resolved.DenyTools}, workspaceID, sessionID, agentID, resolved.AgentRules, false, ""),
 		MaxOutputTokens: 0,
 		// Variant reasoning settings come from resolved.Model's #variant in
 		// the provider registry, never a separate profile effort overlay.

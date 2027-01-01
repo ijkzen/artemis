@@ -127,8 +127,8 @@ func TestMobileHomeMoreMenuContentsAndUnconnectedCentering(t *testing.T) {
 		overlaySettle(tt)
 
 		chooseHomeMoreAction(t, tt, "Add project")
-		if _, ok := tt.AccessByRole(ui.RoleDialog, "Add project"); !ok {
-			t.Fatalf("menu Add project did not open add-project sheet: %q", tt.Texts())
+		if _, ok := tt.AccessByRole(ui.RoleDialog, "Create project"); !ok {
+			t.Fatalf("menu Add project did not open create-project editor sheet: %q", tt.Texts())
 		}
 		tt.Key(0, ui.KeyEscape)
 		overlaySettle(tt)
@@ -251,7 +251,7 @@ func TestMobileWorkspaceRowLongPressOpensManageMenu(t *testing.T) {
 	if menu := h.tt.Menu(); menu != nil {
 		t.Fatalf("long-press opened the native context menu %q instead of the action sheet", menu)
 	}
-	for _, label := range []string{"Manage", "Rename", "Change folder", "Delete"} {
+	for _, label := range []string{"Manage", "Edit project", "Copy project path", "Delete"} {
 		if _, ok := h.tt.AccessByRole(ui.RoleButton, label); !ok {
 			t.Fatalf("action sheet is missing %q: %q", label, h.tt.Texts())
 		}

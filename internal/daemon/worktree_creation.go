@@ -213,6 +213,14 @@ func (h *Handler) ListWorktreeRefs(ctx context.Context, params protocol.ListWork
 	if h.worktrees == nil {
 		return nil, worktreesUnavailable()
 	}
+	if ws, err := h.store.GetWorkspace(ctx, string(params.ID)); err == nil &&
+		(ws.Root == "" || primaryRootPathStatus(ws.Root) != protocol.WorkspacePrimaryRootStatusAvailable) {
+		return &protocol.WorktreeRefs{
+			LocalBranches:  []string{},
+			RemoteBranches: []string{},
+			IncludeEntries: []string{},
+		}, nil
+	}
 	refs, err := h.worktrees.StartRefs(ctx, string(params.ID))
 	if err != nil {
 		if errors.Is(err, state.ErrNotFound) {
@@ -258,8 +266,13 @@ func (h *Handler) StartWorktreeCreation(ctx context.Context, req *protocol.Start
 	if workspaceID == "" {
 		return nil, apierr.New(http.StatusBadRequest, apierr.TypeInvalidRequest, "invalid_body", "workspaceID is required")
 	}
-	if _, err := h.store.GetWorkspace(ctx, workspaceID); err != nil {
+	ws, err := h.store.GetWorkspace(ctx, workspaceID)
+	if err != nil {
 		return nil, notFound(err, "workspace_not_found", "workspace not found")
+	}
+	if ws.Root == "" || primaryRootPathStatus(ws.Root) != protocol.WorkspacePrimaryRootStatusAvailable {
+		return nil, apierr.New(http.StatusConflict, apierr.TypeConflict,
+			"worktree_unavailable", "the project's primary folder must be available to create a worktree")
 	}
 
 	h.worktreeCreationsMu.Lock()
@@ -359,9 +372,11 @@ func (h *Handler) ActOnWorktreeCreation(ctx context.Context, req *protocol.Workt
 			return &snap, nil
 		}
 		h.cleanupRecordWorktree(sctx, rec)
-		workspace, err := h.store.GetWorkspace(sctx, rec.workspaceID)
+		workspace, err := h.prepareProjectDirectory(sctx, rec.workspaceID)
 		if err != nil {
-			return nil, notFound(err, "workspace_not_found", "workspace not found")
+			rec.fail("session_failed", err)
+			snap := rec.toWire(false)
+			return &snap, nil
 		}
 		rec.phase = protocol.WorktreeCreationPhaseStartingSession
 		h.publishWorktreeCreation(rec, true)

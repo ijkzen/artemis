@@ -108,7 +108,7 @@ func TestMobileProjectsAddPagePicksAFolder(t *testing.T) {
 
 	mf := startMobile(t, mobileOptions{})
 	// A folder on disk, not yet a project, under the daemon's home where the
-	// add page's list starts.
+	// browser sub-view starts.
 	extra := mf.primary.home + "/settings-added"
 	if err := writeFiles(extra, map[string]string{"NOTES.md": "# added\n"}); err != nil {
 		t.Fatal(err)
@@ -124,28 +124,33 @@ func TestMobileProjectsAddPagePicksAFolder(t *testing.T) {
 		t.Errorf("the Projects listing carries a folder form or the unadded folder\n%s", tree.summarize(80))
 	}
 
-	// + pushes the add page: the server's folder list and no path field.
+	// + pushes the create ProjectEditor page in its form view (0-root block),
+	// not a bare directory list.
 	mf.press("workspaces-add")
-	mf.waitTree(10*time.Second, "the add page listing the folder", func(s *treeSnapshot) bool {
-		return s.byKey("workspace-add-submit") != nil && s.byKey("mobile-dir-pick-"+extra) != nil
+	mf.waitTree(10*time.Second, "the create editor page form view", func(s *treeSnapshot) bool {
+		return s.byKey("mobile-project-editor-page-browse-empty") != nil && s.byKey("mobile-ws-page-save") != nil
 	})
 	if tree := mf.client.tree(mf.winID); tree.byRolePrefix("textField", "Folder path") != nil {
-		t.Errorf("the add page still takes a folder path as typed text\n%s", tree.summarize(80))
+		t.Errorf("the create editor still takes a folder path as typed text\n%s", tree.summarize(80))
 	}
 
-	// Tapping the folder's row makes it the choice and arms the primary
-	// action; the add pops back to the listing, which carries the project.
-	pickMobileFolder(mf, "mobile-dir-pick-"+extra, extra)
-	mf.press("workspace-add-submit")
-	mf.waitTree(15*time.Second, "back on the listing with the added project", func(s *treeSnapshot) bool {
-		return s.byKey("workspace-add-submit") == nil && s.byKey("workspaces-add") != nil &&
-			s.hasText("settings-added") && s.hasText(extra)
+	// Choose folder enters the embedded browser; picking a row and tapping
+	// Choose appends to the draft and returns to the form view.
+	mf.press("mobile-project-editor-page-browse-empty")
+	mf.waitTree(10*time.Second, "the browser sub-view listing the folder", func(s *treeSnapshot) bool {
+		return s.byKey("mobile-ws-page-browse-choose") != nil && s.byKey("mobile-dir-pick-"+extra) != nil
 	})
-	if !mf.waitTreeOk(3*time.Second, func(s *treeSnapshot) bool {
-		return s.hasText("Project added")
-	}) {
-		t.Errorf("the completed add did not report itself\n%s", mf.client.tree(mf.winID).summarize(80))
-	}
+	pickMobileFolder(mf, "mobile-dir-pick-"+extra, extra)
+	mf.press("mobile-ws-page-browse-choose")
+	mf.waitTree(10*time.Second, "back on the form with the folder in draft", func(s *treeSnapshot) bool {
+		return s.byKey("mobile-project-editor-page-primary-badge-0") != nil && s.byKey("mobile-ws-page-save") != nil
+	})
+	// Nothing written before Create.
+	mf.press("mobile-ws-page-save")
+	mf.waitTree(15*time.Second, "back on the listing with the added project", func(s *treeSnapshot) bool {
+		return s.byKey("mobile-project-editor-page-name") == nil && s.byKey("workspaces-add") != nil &&
+			s.hasText("settings-added")
+	})
 	mf.waitServerWorkspaceRoot("settings-added", extra)
 }
 

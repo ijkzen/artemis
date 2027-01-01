@@ -265,7 +265,7 @@ func TestStepBoundaryRefreshesSelectionToolsRulesAndSubagents(t *testing.T) {
 		Hooks:      registry,
 		RetryDelay: func(int) time.Duration { return time.Millisecond },
 		MaxRetries: 2,
-		SubagentProfiles: func(context.Context, string) (map[string]definition.Agent, error) {
+		SubagentProfiles: func(context.Context, string, string) (map[string]definition.Agent, error) {
 			mu.Lock()
 			defer mu.Unlock()
 			out := make(map[string]definition.Agent, len(profiles))

@@ -993,7 +993,7 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, tu
 			WorkspaceID: workspaceID,
 			System:      execution.system,
 			Messages:    attempt,
-			Tools: r.toolDefinitionsFor(ctx, execution.profile, workspaceID, executionAgentID(execution),
+			Tools: r.toolDefinitionsFor(ctx, execution.profile, workspaceID, sessionID, executionAgentID(execution),
 				execution.agentRules, execution.automationTurn, execution.automationID),
 			MaxOutputTokens: r.outputBudget(execution, attempt),
 			// Reasoning/thinking parameters belong to the selected model's

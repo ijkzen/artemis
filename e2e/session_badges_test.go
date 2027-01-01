@@ -3,6 +3,7 @@
 package e2e_test
 
 import (
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -68,8 +69,7 @@ func TestSessionBadgesShowOnTheSidebar(t *testing.T) {
 
 	// --- Segment two: a running row keeps its time. ---
 	f.press("new-session")
-	f.waitComposer()
-	f.typeComposer("slow badge prompt")
+	f.typeFreshDraftPrompt("slow badge prompt")
 	f.press("primary-send")
 	slowID := f.latestSessionID()
 	slowRow := "ses-shell-" + slowID
@@ -88,8 +88,7 @@ func TestSessionBadgesShowOnTheSidebar(t *testing.T) {
 	// marker rides the row while the failure banner names the reason, and
 	// the time stays beside it.
 	f.press("new-session")
-	f.waitComposer()
-	f.typeComposer("failing badge prompt")
+	f.typeFreshDraftPrompt("failing badge prompt")
 	f.press("primary-send")
 	f.waitTree(20*time.Second, "the failure banner", func(s *treeSnapshot) bool {
 		return s.byKey("session-failure-dismiss") != nil
@@ -125,4 +124,26 @@ func (f *appFixture) latestSessionID() string {
 		f.t.Fatalf("no sessions after the composer send")
 	}
 	return ids[0]
+}
+
+// typeFreshDraftPrompt waits until the composer belongs to a fresh draft page
+// (new-session's async prepare finishes asynchronously, and the previous
+// session's composer is already mounted while prepare is in flight), types
+// text, and verifies it survived in the editor before returning.
+func (f *appFixture) typeFreshDraftPrompt(text string) {
+	f.t.Helper()
+	f.waitTree(15*time.Second, "fresh draft composer page", func(s *treeSnapshot) bool {
+		n := s.byRolePrefix("textField", composerInputPrefix)
+		return n != nil && strings.Contains(n.Placeholder, "Ask Artemis")
+	})
+	for attempt := 0; attempt < 3; attempt++ {
+		f.typeComposer(text)
+		if f.waitTreeOk(3*time.Second, func(s *treeSnapshot) bool {
+			n := s.byRolePrefix("textField", composerInputPrefix)
+			return n != nil && strings.Contains(n.Value, text) && composerIdle(s)
+		}) {
+			return
+		}
+	}
+	f.t.Fatalf("draft text %q did not stick in composer", text)
 }

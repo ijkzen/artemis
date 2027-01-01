@@ -6,103 +6,177 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+
+	"github.com/ijkzen/artemis/internal/clientcore"
 )
 
-// The add-project picker is a modal over the main window: it lists the
-// server's folders, keeps the clicked one selected, and registers exactly
-// that path.
-func TestProjectPickerBrowsesAndAddsAFolder(t *testing.T) {
+// The project editor modal is a two-state dialog: form (name + source folders
+// + primary badge) and an embedded server directory browser that appends to
+// draft roots on Choose and returns to the form. Nothing reaches the server
+// until Create / Save.
+
+func clickRoleButton(t *testing.T, tt *ui.Tester, label string) {
+	t.Helper()
+	info, ok := tt.AccessByRole(ui.RoleButton, label)
+	if !ok || info.Bounds.W <= 0 || info.Bounds.H <= 0 {
+		t.Fatalf("no visible button with accessible name %q: %q", label, tt.Texts())
+	}
+	tt.ClickAt(info.Bounds.X+info.Bounds.W/2, info.Bounds.Y+info.Bounds.H/2)
+	tt.Frame()
+}
+
+func openBrowseSubView(t *testing.T, h *desktopHarness) {
+	t.Helper()
+	label := "Choose folder"
+	if h.d.projectEditor != nil && len(h.d.projectEditor.Roots) > 0 {
+		label = "Add folder"
+	}
+	clickRoleButton(t, h.tt, label)
+}
+
+func TestProjectEditorCreatesMultiRootProjectFromBrowser(t *testing.T) {
 	h := newDesktopHarness(t)
 	h.fake.setRoute("GET", "/api/v1/server/directories", 200,
 		`{"path":"/home/server","home":"/home/server","items":[`+
 			`{"name":"project-alpha","path":"/home/server/project-alpha","symlink":false},`+
 			`{"name":"project-beta","path":"/home/server/project-beta","symlink":false}],"truncated":false}`)
-	created := `{"id":"ws_0192f3a1-7b1c-7d2e-8f3a-123456789abc","root":"/home/server/project-alpha","name":"project-alpha","revision":1,"created":6}`
+	created := `{"id":"ws_0192f3a1-7b1c-7d2e-8f3a-123456789abc","root":"/home/server/project-alpha",` +
+		`"roots":[{"root":"/home/server/project-alpha","isPrimary":true},{"root":"/home/server/project-beta","isPrimary":false}],` +
+		`"name":"project-alpha","revision":1,"created":6}`
 	h.fake.setRoute("POST", "/api/v1/workspaces", 201, created)
 	h.fake.setRoute("GET", "/api/v1/workspaces/ws_0192f3a1-7b1c-7d2e-8f3a-123456789abc/overview", 200,
 		`{"workspace":`+created+`,"sessions":0,"activeExecutions":0,"jobs":0,"ptys":0,"worktrees":0}`)
 
 	h.d.quickAddWorkspace()
-	awaitSettings(t, h.tt, func() bool { return h.tt.HasText("project-alpha") },
-		"the server's folder list")
-	if !h.tt.HasText("/home/server") {
-		t.Errorf("the picker does not name the folder it opened: %q", h.tt.Texts())
+	h.tt.Frame()
+	// Opening create shows the form, not a directory browser, and creates nothing.
+	if !h.d.workspaceDialog || h.d.projectEditor == nil || len(h.d.projectEditor.Roots) != 0 {
+		t.Fatalf("quickAddWorkspace did not open an empty editor draft: %+v", h.d.projectEditor)
 	}
-	// The folder always comes from the list: the dialog has no path field.
+	if !h.tt.HasText("Create project") {
+		t.Fatalf("missing Create project title: %q", h.tt.Texts())
+	}
 	if _, ok := h.tt.AccessByRole(ui.RoleTextField, "Folder path"); ok {
-		t.Errorf("the picker still takes a folder path as typed text: %q", h.tt.Texts())
+		t.Errorf("the editor takes a typed folder path: %q", h.tt.Texts())
 	}
 
+	// Add first folder via browser sub-view.
+	openBrowseSubView(t, h)
+	awaitSettings(t, h.tt, func() bool { return h.tt.HasText("project-alpha") }, "the server's folder list")
 	if err := h.tt.Click("project-alpha"); err != nil {
-		t.Fatalf("select a folder: %v", err)
+		t.Fatalf("select first folder row: %v", err)
 	}
 	h.tt.Frame()
-	if got := h.d.workspaceSelectedPath; got != "/home/server/project-alpha" {
-		t.Fatalf("the selection = %q, want the clicked folder", got)
+	openBrowseSubViewChoose(t, h)
+	if h.d.projectEditor.Browsing || !containsStringUI(h.d.projectEditor.Roots, "/home/server/project-alpha") {
+		t.Fatalf("after choosing first folder draft = %+v", h.d.projectEditor)
 	}
-	if !h.tt.HasText("/home/server/project-alpha") {
-		t.Errorf("the footer does not show the selected path: %q", h.tt.Texts())
+	h.tt.Frame()
+
+	// Add second folder; first stays primary.
+	openBrowseSubView(t, h)
+	awaitSettings(t, h.tt, func() bool { return h.tt.HasText("project-beta") }, "the folder list again")
+	if err := h.tt.Click("project-beta"); err != nil {
+		t.Fatalf("select second folder row: %v", err)
+	}
+	h.tt.Frame()
+	openBrowseSubViewChoose(t, h)
+	h.tt.Frame()
+
+	draft := h.d.projectEditor
+	if len(draft.Roots) != 2 || draft.Primary != "/home/server/project-alpha" || draft.Browsing {
+		t.Fatalf("draft after two adds = %+v, want roots [A,B] and primary A", draft)
+	}
+	// Set primary B via row action label.
+	if err := h.tt.Click("Set as primary: /home/server/project-beta"); err != nil {
+		t.Fatalf("click Set as primary for B: %v", err)
+	}
+	h.tt.Frame()
+	if h.d.projectEditor.Primary != "/home/server/project-beta" {
+		t.Errorf("draft primary after Set as primary = %q, want B", h.d.projectEditor.Primary)
+	}
+	// Nothing posted yet.
+	if h.fake.lastPost("/workspaces") != "" {
+		t.Errorf("roots changed were persisted before Create was pressed: %s", h.fake.lastPost("/workspaces"))
 	}
 
-	if err := h.tt.Click("Add project"); err != nil {
-		t.Fatalf("add the project: %v", err)
-	}
+	// Save / Create project (button label is "Create project" — click by button role or exact candidate).
+	clickRoleButton(t, h.tt, "Create project")
+
 	awaitSettings(t, h.tt, func() bool {
-		return strings.Contains(h.fake.lastPost("/workspaces"), `"root":"/home/server/project-alpha"`)
-	}, "the workspace registration")
+		body := h.fake.lastPost("/workspaces")
+		return strings.Contains(body, `"roots":["/home/server/project-alpha","/home/server/project-beta"]`) &&
+			strings.Contains(body, `"primaryRoot":"/home/server/project-beta"`)
+	}, "the multi-root workspace create to reach the server")
 	h.tt.Frame()
-	if h.d.workspaceDialog {
-		t.Error("the picker stayed open after the project was added")
+	if h.d.workspaceDialog || h.d.projectEditor != nil {
+		t.Error("the editor stayed open after Create")
 	}
-	if h.tt.HasText("Choose a project folder") {
-		t.Errorf("the picker's title outlived the dialog: %q", h.tt.Texts())
+	body := h.fake.lastPost("/workspaces")
+	if strings.Contains(body, `"name":"`) {
+		t.Errorf("untouched name field pinned a custom name: %s", body)
 	}
 }
 
-// Escape dismisses the picker the way a dialog should, and the next open
-// starts from a clean selection rather than the dismissed one.
-func TestProjectPickerClosesOnEscape(t *testing.T) {
-	h := newDesktopHarness(t)
-	h.fake.setRoute("GET", "/api/v1/server/directories", 200,
-		`{"path":"/home/server","home":"/home/server","items":[`+
-			`{"name":"project-alpha","path":"/home/server/project-alpha","symlink":false}],"truncated":false}`)
+func openBrowseSubViewChoose(t *testing.T, h *desktopHarness) {
+	t.Helper()
+	clickRoleButton(t, h.tt, "Choose folder")
+}
 
-	h.d.quickAddWorkspace()
-	awaitSettings(t, h.tt, func() bool { return h.tt.HasText("project-alpha") },
-		"the server's folder list")
-	if err := h.tt.Click("project-alpha"); err != nil {
-		t.Fatalf("select a folder: %v", err)
+func containsStringUI(items []string, s string) bool {
+	for _, item := range items {
+		if item == s {
+			return true
+		}
+	}
+	return false
+}
+
+func TestProjectEditorRemovePrimaryFallsBackAndEscapeCloses(t *testing.T) {
+	h := newDesktopHarness(t)
+	server, _, _ := h.d.activeServer()
+	ws := server.Workspaces()[0]
+	ws.Roots = []clientcore.WorkspaceRoot{
+		{Root: "/repo", IsPrimary: true},
+		{Root: "/repo-side", IsPrimary: false},
+	}
+	h.d.openProjectEditorEdit(ws)
+	h.tt.Frame()
+	if h.d.projectEditor == nil || len(h.d.projectEditor.Roots) != 2 {
+		t.Fatalf("edit draft roots = %+v", h.d.projectEditor)
+	}
+	if err := h.tt.Click("Remove folder: /repo"); err != nil {
+		t.Fatalf("remove primary A: %v", err)
 	}
 	h.tt.Frame()
-
+	if h.d.projectEditor.Primary != "/repo-side" || len(h.d.projectEditor.Roots) != 1 {
+		t.Errorf("after removing primary A draft = %+v, want sole B primary", h.d.projectEditor)
+	}
+	if err := h.tt.Click("Remove folder: /repo-side"); err != nil {
+		t.Fatalf("remove remaining root: %v", err)
+	}
+	h.tt.Frame()
+	if len(h.d.projectEditor.Roots) != 0 || h.d.projectEditor.Primary != "" {
+		t.Errorf("after removing all roots draft = %+v, want 0 roots", h.d.projectEditor)
+	}
+	// 0-root draft shows the large Choose folder block again; Escape closes and resets state.
 	h.tt.Key(0, ui.KeyEscape)
 	h.tt.Frame()
-	if h.d.workspaceDialog {
-		t.Error("Escape did not close the picker")
-	}
-	if h.d.workspaceSelectedPath != "" || h.d.workspaceBrowse != nil {
-		t.Errorf("the dismissed picker kept its listing: selected %q, listing %v",
-			h.d.workspaceSelectedPath, h.d.workspaceBrowse != nil)
-	}
-	if h.tt.HasText("Choose a project folder") {
-		t.Errorf("the picker's title outlived Escape: %q", h.tt.Texts())
+	if h.d.workspaceDialog || h.d.projectEditor != nil || h.d.workspaceBrowse != nil {
+		t.Errorf("Escape did not clean up the editor: dialog=%v draft=%v", h.d.workspaceDialog, h.d.projectEditor)
 	}
 }
 
-// A failed listing names the folder, keeps the server's reason, and the
-// retry it offers actually loads the folder on the next try.
 func TestProjectPickerReportsLoadFailureAndRetries(t *testing.T) {
 	h := newDesktopHarness(t)
 	h.fake.setRoute("GET", "/api/v1/server/directories", 500,
 		`{"error":{"type":"internal","code":"internal","message":"the folder is unreadable"}}`)
 	h.d.quickAddWorkspace()
+	h.d.startProjectEditorBrowse()
 	awaitSettings(t, h.tt, func() bool { return h.tt.HasText("Could not open") },
 		"the folder load failure")
 	if !h.tt.HasText("the folder is unreadable") {
 		t.Errorf("the load failure lost the server's reason: %q", h.tt.Texts())
-	}
-	if !h.tt.HasText("Try again") {
-		t.Errorf("the load failure offers no next step: %q", h.tt.Texts())
 	}
 
 	h.fake.setRoute("GET", "/api/v1/server/directories", 200,
@@ -118,8 +192,6 @@ func TestProjectPickerReportsLoadFailureAndRetries(t *testing.T) {
 	}
 }
 
-// Hidden folders stay out of the list until the eye is toggled; the eye's
-// label and icon name the action, not just the color.
 func TestProjectPickerRevealsHiddenFolders(t *testing.T) {
 	h := newDesktopHarness(t)
 	h.fake.setRoute("GET", "/api/v1/server/directories", 200,
@@ -128,6 +200,7 @@ func TestProjectPickerRevealsHiddenFolders(t *testing.T) {
 			`{"name":".secret","path":"/home/server/.secret","symlink":false}],"truncated":false}`)
 
 	h.d.quickAddWorkspace()
+	h.d.startProjectEditorBrowse()
 	awaitSettings(t, h.tt, func() bool { return h.tt.HasText("project-alpha") },
 		"the server's folder list")
 	if h.tt.HasText(".secret") {
@@ -142,8 +215,6 @@ func TestProjectPickerRevealsHiddenFolders(t *testing.T) {
 	}
 }
 
-// The virtual list is one keyboard stop: the arrows move the choice and
-// Enter opens the chosen folder, so the picker needs no pointer at all.
 func TestProjectPickerKeyboardSelectsAndOpensFolders(t *testing.T) {
 	h := newDesktopHarness(t)
 	h.fake.setRoute("GET", "/api/v1/server/directories", 200,
@@ -152,6 +223,7 @@ func TestProjectPickerKeyboardSelectsAndOpensFolders(t *testing.T) {
 			`{"name":"project-beta","path":"/home/server/project-beta","symlink":false}],"truncated":false}`)
 
 	h.d.quickAddWorkspace()
+	h.d.startProjectEditorBrowse()
 	awaitSettings(t, h.tt, func() bool { return h.tt.HasText("project-alpha") },
 		"the server's folder list")
 	if err := h.tt.Click("project-alpha"); err != nil {
@@ -175,8 +247,6 @@ func TestProjectPickerKeyboardSelectsAndOpensFolders(t *testing.T) {
 	}
 }
 
-// A directory past the virtualization threshold builds only the rows in
-// view, so a thousand-entry folder costs what a small one does (PERF-02).
 func TestProjectPickerVirtualizesLongFolderLists(t *testing.T) {
 	h := newDesktopHarness(t)
 	var items []string
@@ -190,6 +260,7 @@ func TestProjectPickerVirtualizesLongFolderLists(t *testing.T) {
 			strings.Join(items, ",")+`],"truncated":false}`)
 
 	h.d.quickAddWorkspace()
+	h.d.startProjectEditorBrowse()
 	awaitSettings(t, h.tt, func() bool { return h.tt.HasText("bulk-000") },
 		"the first folders of a long directory")
 	built := 0

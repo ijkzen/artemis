@@ -211,6 +211,11 @@ func (m *Mobile) closeMobilePanelTab(index int) {
 	if rel, ok := clientui.WorkspaceFileTabPath(kind); ok {
 		m.mu.Lock()
 		delete(m.panelWFiles, mobileWorkspaceFileKey(wsKey, rel))
+		for k, entry := range m.panelWFiles {
+			if entry != nil && entry.kind == kind {
+				delete(m.panelWFiles, k)
+			}
+		}
 		m.mu.Unlock()
 	}
 	m.updateSessionFocus()

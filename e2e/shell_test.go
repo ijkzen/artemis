@@ -78,14 +78,14 @@ func TestShellAppMenuDrivesTheShell(t *testing.T) {
 		return f.client.tree(f.winID).byKey("settings-nav") == nil
 	})
 
-	// File's Add project opens the picker over the main window.
+	// File's Add project opens the unified create-project editor modal.
 	f.chooseAppMenu("File", "Add project")
-	f.waitTree(5*time.Second, "the add-project picker to open", func(s *treeSnapshot) bool {
-		return s.byKey("workspace-picker-panel") != nil
+	f.waitTree(5*time.Second, "the create-project editor modal to open", func(s *treeSnapshot) bool {
+		return s.byKey("project-editor-panel") != nil
 	})
-	f.pressEscape()
-	f.waitTree(5*time.Second, "the picker to close", func(s *treeSnapshot) bool {
-		return f.client.tree(f.winID).byKey("workspace-picker-panel") == nil
+	f.press("project-editor-dialog-cancel")
+	f.waitTree(5*time.Second, "the editor modal to close", func(s *treeSnapshot) bool {
+		return f.client.tree(f.winID).byKey("project-editor-panel") == nil
 	})
 }
 

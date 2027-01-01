@@ -63,8 +63,12 @@ func (h *Handler) ListSkillDefinitions(ctx context.Context, params protocol.List
 	if err != nil {
 		return nil, notFound(err, "workspace_not_found", "workspace not found")
 	}
-	resolved := h.resolveConfig(workspace.Root)
-	set := h.loadDefinitions(ctx, string(params.ID), resolved)
+	root, err := h.definitionSettingsRoot(workspace, params.Root.Or(""))
+	if err != nil {
+		return nil, err
+	}
+	resolved := h.resolveConfig(root)
+	set := h.loadDefinitionsForRoot(ctx, root, resolved)
 	list := &protocol.SkillDefinitionList{Items: h.skillViews(resolved, set)}
 	for _, diagnostic := range set.Diagnostics {
 		// The banner carries the findings a scan or load produced, not the
@@ -86,14 +90,14 @@ func (h *Handler) ListSkillDefinitions(ctx context.Context, params protocol.List
 // loadDefinitions resolves the catalog the settings page lists. The context
 // snapshot manager's set is the same one a turn pins; a handler without it
 // loads directly, dropping URL skills with a diagnostic.
-func (h *Handler) loadDefinitions(ctx context.Context, workspaceID string, resolved *config.Resolved) *definition.Set {
+func (h *Handler) loadDefinitionsForRoot(ctx context.Context, root string, resolved *config.Resolved) *definition.Set {
+	home := ""
 	if h.contexts != nil {
-		set, err := h.contexts.Definitions(ctx, workspaceID)
-		if err == nil {
-			return set
-		}
+		home = h.contexts.HomeDir()
 	}
 	return definition.Load(ctx, definition.Options{
+		Home:        home,
+		Root:        root,
 		Settings:    resolved.Settings,
 		Definitions: resolved.Settings.Definitions,
 	})
@@ -181,15 +185,31 @@ func (h *Handler) CreateSkillDefinition(ctx context.Context, req *protocol.Skill
 	if err != nil {
 		return nil, err
 	}
-	resolved := h.resolveConfig(workspace.Root)
-	if err := checkSkillIDFree(resolved, spec.Name); err != nil {
-		return nil, err
-	}
-	markdown, target, id, err := renderSkill(spec, h.skillFiles)
+	root, err := h.definitionSettingsRoot(workspace, params.Root.Or(""))
 	if err != nil {
 		return nil, err
 	}
-	if err := definition.WriteSkill(h.skillFiles, spec.Name, markdown); err != nil {
+	skillsDir := h.skillFiles
+	scope := protocol.SkillDefinitionScopeGlobal
+	cfgScope := config.ScopeGlobal
+	if req != nil && req.Scope.Or(protocol.SkillDefinitionWriteRequestScopeGlobal) == protocol.SkillDefinitionWriteRequestScopeProject {
+		if root == "" {
+			return nil, apierr.New(http.StatusBadRequest, apierr.TypeInvalidRequest,
+				"invalid_root", "select a project root before creating a project skill")
+		}
+		scope = protocol.SkillDefinitionScopeProject
+		cfgScope = config.ScopeProject
+		skillsDir = filepath.Join(root, ".artemis", "skills")
+	}
+	resolved := h.resolveConfig(root)
+	if err := checkSkillIDFree(resolved, spec.Name); err != nil {
+		return nil, err
+	}
+	markdown, target, id, err := renderSkill(spec, skillsDir, cfgScope)
+	if err != nil {
+		return nil, err
+	}
+	if err := definition.WriteSkill(skillsDir, spec.Name, markdown); err != nil {
 		if errors.Is(err, definition.ErrSkillFileExists) {
 			return nil, skillConflict(fmt.Sprintf("a skill named %q already exists", definition.SkillDirName(spec.Name)))
 		}
@@ -200,7 +220,7 @@ func (h *Handler) CreateSkillDefinition(ctx context.Context, req *protocol.Skill
 		ID:          id,
 		Name:        spec.Name,
 		Description: spec.Description,
-		Scope:       protocol.SkillDefinitionScopeGlobal,
+		Scope:       scope,
 		Source:      protocol.SkillDefinitionSourceFile,
 		Path:        protocol.NewOptString(target),
 		Enabled:     !disabledSet(resolved)[id],
@@ -226,8 +246,12 @@ func (h *Handler) PatchSkillDefinition(ctx context.Context, req *protocol.SkillD
 	if req == nil {
 		return nil, skillInvalid("a request body is required")
 	}
-	resolved := h.resolveConfig(workspace.Root)
-	def, err := managedSkillFile(resolved, params.Skill, h.skillFiles, workspace.Root)
+	root, err := h.definitionSettingsRoot(workspace, params.Root.Or(""))
+	if err != nil {
+		return nil, err
+	}
+	resolved := h.resolveConfig(root)
+	def, err := managedSkillFile(resolved, params.Skill, h.skillFiles, root)
 	if err != nil {
 		return nil, err
 	}
@@ -262,8 +286,12 @@ func (h *Handler) DeleteSkillDefinition(ctx context.Context, params protocol.Del
 	if h.config == nil {
 		return configUnavailable()
 	}
-	resolved := h.resolveConfig(workspace.Root)
-	def, err := managedSkillFile(resolved, params.Skill, h.skillFiles, workspace.Root)
+	root, err := h.definitionSettingsRoot(workspace, params.Root.Or(""))
+	if err != nil {
+		return err
+	}
+	resolved := h.resolveConfig(root)
+	def, err := managedSkillFile(resolved, params.Skill, h.skillFiles, root)
 	if err != nil {
 		return err
 	}
@@ -356,7 +384,7 @@ func skillWriteSpec(req *protocol.SkillDefinitionWriteRequest) (definition.Skill
 
 // renderSkill renders and parses back one file's content, so a renderer
 // regression cannot persist an unparseable skill.
-func renderSkill(spec definition.SkillFileSpec, skillsDir string) (string, string, string, error) {
+func renderSkill(spec definition.SkillFileSpec, skillsDir string, scope config.Scope) (string, string, string, error) {
 	markdown, err := definition.RenderSkillMarkdown(spec)
 	if err != nil {
 		return "", "", "", skillInvalid(err.Error())
@@ -366,7 +394,7 @@ func renderSkill(spec definition.SkillFileSpec, skillsDir string) (string, strin
 	def := config.Definition{
 		ID:    id,
 		Kind:  config.DefinitionSkill,
-		Scope: config.ScopeGlobal,
+		Scope: scope,
 		Path:  target,
 	}
 	if !definition.ValidateSkill(def, []byte(markdown)) {

@@ -30,7 +30,7 @@ func (r *Runtime) StartSubagent(ctx context.Context, req tool.SubagentRequest) (
 	if !r.Accepting() {
 		return nil, &tool.Error{Type: "subagent_unavailable", Message: "The server is shutting down and cannot start a subagent."}
 	}
-	profiles, err := r.subagentProfiles(ctx, parent.WorkspaceID)
+	profiles, err := r.subagentProfiles(ctx, parent.WorkspaceID, parent.ID)
 	if err != nil {
 		return nil, &tool.Error{Type: "subagent_unavailable", Message: "The subagent profiles could not be loaded."}
 	}
@@ -110,8 +110,8 @@ func (r *Runtime) StartSubagent(ctx context.Context, req tool.SubagentRequest) (
 
 // ResolveSubagentAgent implements tool.SubagentAgentResolver for permission
 // checks that run before StartSubagent.
-func (r *Runtime) ResolveSubagentAgent(ctx context.Context, workspaceID, agentID string) (string, error) {
-	profiles, err := r.subagentProfiles(ctx, workspaceID)
+func (r *Runtime) ResolveSubagentAgent(ctx context.Context, workspaceID, sessionID, agentID string) (string, error) {
+	profiles, err := r.subagentProfiles(ctx, workspaceID, sessionID)
 	if err != nil {
 		return "", &tool.Error{Type: "subagent_unavailable", Message: "The subagent profiles could not be loaded."}
 	}
@@ -122,9 +122,9 @@ func (r *Runtime) ResolveSubagentAgent(ctx context.Context, workspaceID, agentID
 	return selected.ID, nil
 }
 
-func (r *Runtime) subagentProfiles(ctx context.Context, workspaceID string) (map[string]definition.Agent, error) {
+func (r *Runtime) subagentProfiles(ctx context.Context, workspaceID, sessionID string) (map[string]definition.Agent, error) {
 	if r.opts.SubagentProfiles != nil {
-		return r.opts.SubagentProfiles(ctx, workspaceID)
+		return r.opts.SubagentProfiles(ctx, workspaceID, sessionID)
 	}
 	set := definition.LoadAgents(definition.Options{})
 	return set.Agents, nil
@@ -560,8 +560,8 @@ func (r *Runtime) childOutcome(ctx context.Context, childID string) *tool.Subage
 
 // subagentToolDescription appends the sorted non-primary, non-hidden profiles
 // that the current agent's permission rules do not deny.
-func (r *Runtime) subagentToolDescription(ctx context.Context, base, workspaceID, agentID string, agentRules []permission.Rule) string {
-	profiles, err := r.subagentProfiles(ctx, workspaceID)
+func (r *Runtime) subagentToolDescription(ctx context.Context, base, workspaceID, sessionID, agentID string, agentRules []permission.Rule) string {
+	profiles, err := r.subagentProfiles(ctx, workspaceID, sessionID)
 	if err != nil {
 		r.log.Warn("agent: load subagent profiles for tool description", "workspace", workspaceID, "error", err)
 		return base

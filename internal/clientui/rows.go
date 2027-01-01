@@ -12,9 +12,15 @@ import (
 // ProjectRowOptions describes a project row without exposing its visual
 // implementation. Actions builds the platform's row actions.
 type ProjectRowOptions struct {
-	Key               string
-	Name              string
-	Root              string
+	Key  string
+	Name string
+	Root string
+	// Roots lists all project roots in order; when non-empty the folder icon
+	// shows Folder for one root and Folders for multiple, and tooltip lists
+	// every root path.
+	Roots []string
+	// PrimaryMissing dims the project title while leaving the row clickable.
+	PrimaryMissing    bool
 	Active            bool
 	Pending           int
 	Density           Density
@@ -48,12 +54,23 @@ func ProjectRow(c *ui.Context, o ProjectRowOptions) ui.Element {
 		header := ui.ButtonBase(c.Key("ws-row-"+o.Key)).Justify(ui.Start).
 			AlignItems(ui.Center).Gap(8).Height(height).Radius(8).
 			Padding(0, padding).Grow(1)
-		if o.Root != "" {
-			Tooltip(c, header, o.Root)
+		tooltipText := o.Root
+		if len(o.Roots) > 0 {
+			tooltipText = strings.Join(o.Roots, "\n")
+		}
+		if tooltipText != "" {
+			Tooltip(c, header, tooltipText)
 		}
 		header.Children(func() {
-			ui.Icon(c, icons.Folder).FontSize(iconSize).TextColor(t.TextMuted)
+			folderIcon := icons.Folder
+			if len(o.Roots) > 1 {
+				folderIcon = icons.Folders
+			}
+			ui.Icon(c, folderIcon).FontSize(iconSize).TextColor(t.TextMuted)
 			name := ui.Text(c, o.Name).TextColor(t.TextMuted).Grow(1).SingleLine()
+			if o.PrimaryMissing {
+				name.Opacity(0.65)
+			}
 			if comfortable {
 				name.FontSize(16 * scale)
 			}

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -378,11 +379,20 @@ func TestPatchAgentDefinitionToggles(t *testing.T) {
 		t.Errorf("disabled = %v, want [reviewer]", disabled)
 	}
 
-	for _, id := range []string{"build", "projected"} {
-		status, _ = configRequest(t, http.MethodPatch, base+"/"+id, `{"enabled": false}`)
-		if status != http.StatusConflict {
-			t.Errorf("toggle of %s = %d, want 409", id, status)
-		}
+	status, _ = configRequest(t, http.MethodPatch, base+"/build", `{"enabled": false}`)
+	if status != http.StatusConflict {
+		t.Errorf("toggle of built-in = %d, want 409", status)
+	}
+	// A project definition file in the selected root now toggles like a global
+	// file via the global disabled list; an outside `root` param is refused.
+	status, body = configRequest(t, http.MethodPatch, base+"/projected", `{"enabled": false}`)
+	if status != http.StatusOK {
+		t.Fatalf("toggle of project file in root = %d (%s), want 200", status, body)
+	}
+	outsideRoot := t.TempDir()
+	status, _ = configRequest(t, http.MethodPatch, base+"/reviewer?root="+url.QueryEscape(outsideRoot), `{"enabled": true}`)
+	if status != http.StatusBadRequest {
+		t.Errorf("patch with a root outside the project's roots = %d, want 400", status)
 	}
 	// An inline configuration agent toggles like a file: the disabled list
 	// removes it from the resolution.
@@ -398,8 +408,14 @@ func TestPatchAgentDefinitionToggles(t *testing.T) {
 	}
 	tree = readJSONFile(t, filepath.Join(configHome, "artemis.jsonc"))
 	disabled, _ = tree["disabled"].([]any)
-	if len(disabled) != 2 {
-		t.Errorf("disabled = %v, want the inline agent added", disabled)
+	disSet := map[string]bool{}
+	for _, d := range disabled {
+		if s, ok := d.(string); ok {
+			disSet[s] = true
+		}
+	}
+	if len(disSet) != 3 || !disSet["reviewer"] || !disSet["projected"] || !disSet["solo"] {
+		t.Errorf("disabled = %v, want reviewer, projected, and solo disabled", disabled)
 	}
 	status, _ = configRequest(t, http.MethodPatch, base+"/nowhere", `{"enabled": false}`)
 	if status != http.StatusNotFound {

@@ -175,7 +175,7 @@ func (r *Runtime) scheduleMemoryExtraction(sessionID, workspaceID string, execut
 		memoryRoots:   roots.List(),
 		posixGrammar:  posixShellGrammar(),
 	}
-	snap.tools = r.toolDefinitionsFor(ctx, execution.profile, workspaceID, agentID, execution.agentRules, false, "")
+	snap.tools = r.toolDefinitionsFor(ctx, execution.profile, workspaceID, "", agentID, execution.agentRules, false, "")
 
 	m := r.getMemoryExtractionManager()
 	m.mu.Lock()

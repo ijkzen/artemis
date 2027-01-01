@@ -43,6 +43,12 @@ type queryRower interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
+// queryContextRower is satisfied by both *sql.DB and *sql.Tx for multi-row reads.
+type queryContextRower interface {
+	queryRower
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
 func nowMs() int64 {
 	return time.Now().UnixMilli()
 }

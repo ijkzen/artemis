@@ -249,9 +249,10 @@ type Options struct {
 	// prompt for a workspace (without environment, instruction, MCP, or skill
 	// sections). Nil falls back to the built-in compaction profile prompt.
 	CompactionSystemPrompt func(ctx context.Context, workspaceID string) (string, error)
-	// SubagentProfiles loads the workspace's resolved agent profiles for
-	// subagent selection and tool descriptions. Nil loads built-ins only.
-	SubagentProfiles func(ctx context.Context, workspaceID string) (map[string]definition.Agent, error)
+	// SubagentProfiles loads the session's resolved agent profiles (including
+	// namespaced additional-root profiles when sessionID is set) for subagent
+	// selection and tool descriptions. Nil loads built-ins only.
+	SubagentProfiles func(ctx context.Context, workspaceID, sessionID string) (map[string]definition.Agent, error)
 	// SubagentValidateModel validates a provider/model#variant reference and
 	// returns its normalized selection before a child session is mutated.
 	// Nil validates reference syntax without catalog availability checks.

@@ -84,10 +84,16 @@ type (
 	Worktree = protocol.Worktree
 	// Session is one session summary in the server's session list.
 	Session = protocol.Session
-	// Workspace is one registered workspace root.
+	// Workspace is one project with 0..n roots and a stable ID.
 	Workspace = protocol.Workspace
+	// WorkspaceRoot is one project root directory.
+	WorkspaceRoot = protocol.WorkspaceRoot
+	// PrepareWorkspaceSessionResponse is a prepared draft primary directory.
+	PrepareWorkspaceSessionResponse = protocol.PrepareWorkspaceSessionResponse
 	// UpdateWorkspaceRequest is one optimistic workspace update.
 	UpdateWorkspaceRequest = protocol.UpdateWorkspaceRequest
+	// CreateWorkspaceRequest is one multi-root or single-root project create.
+	CreateWorkspaceRequest = protocol.CreateWorkspaceRequest
 	// WorkspaceOverview is a workspace and its managed-work counts.
 	WorkspaceOverview = protocol.WorkspaceOverview
 	// ServerDirectoryList is one server directory-browser page.

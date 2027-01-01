@@ -91,6 +91,11 @@ func (d *Desktop) worktreeDraftAvailable(server *clientcore.ServerCore, workspac
 		!server.Connection().Has(clientcore.CapabilityWorktrees) {
 		return false
 	}
+	for _, ws := range server.Workspaces() {
+		if string(ws.ID) == workspace && (ws.Root == "" || workspacePrimaryUnavailable(ws)) {
+			return false
+		}
+	}
 	wu := d.worktreesUI()
 	entry := wu.refs[workspace]
 	if entry == nil || (time.Since(entry.fetchedAt) > 30*time.Second && !entry.loading) {

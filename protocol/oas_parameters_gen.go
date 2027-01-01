@@ -720,11 +720,23 @@ func decodeConnectMCPServerParams(args [2]string, argsEscaped bool, r *http.Requ
 
 // CreateAgentDefinitionParams is parameters of createAgentDefinition operation.
 type CreateAgentDefinitionParams struct {
+	// One of the workspace's project root paths to target (canonical path). Defaults to the workspace's
+	// primary root.
+	Root OptString `json:",omitempty,omitzero"`
 	// The workspace ID.
 	ID ID
 }
 
 func unpackCreateAgentDefinitionParams(packed middleware.Parameters) (params CreateAgentDefinitionParams) {
+	{
+		key := middleware.ParameterKey{
+			Name: "root",
+			In:   "query",
+		}
+		if v, ok := packed[key]; ok {
+			params.Root = v.(OptString)
+		}
+	}
 	{
 		key := middleware.ParameterKey{
 			Name: "id",
@@ -736,6 +748,75 @@ func unpackCreateAgentDefinitionParams(packed middleware.Parameters) (params Cre
 }
 
 func decodeCreateAgentDefinitionParams(args [1]string, argsEscaped bool, r *http.Request) (params CreateAgentDefinitionParams, _ error) {
+	q := uri.NewQueryDecoder(r.URL.Query())
+	// Decode query: root.
+	if err := func() error {
+		cfg := uri.QueryParameterDecodingConfig{
+			Name:    "root",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.HasParam(cfg); err == nil {
+			if err := q.DecodeParam(cfg, func(d uri.Decoder) error {
+				var paramsDotRootVal string
+				if err := func() error {
+					val, err := d.DecodeValue()
+					if err != nil {
+						return err
+					}
+
+					c, err := conv.ToString(val)
+					if err != nil {
+						return err
+					}
+
+					paramsDotRootVal = c
+					return nil
+				}(); err != nil {
+					return err
+				}
+				params.Root.SetTo(paramsDotRootVal)
+				return nil
+			}); err != nil {
+				return err
+			}
+			if err := func() error {
+				if value, ok := params.Root.Get(); ok {
+					if err := func() error {
+						if err := (validate.String{
+							MinLength:     0,
+							MinLengthSet:  false,
+							MaxLength:     4096,
+							MaxLengthSet:  true,
+							Email:         false,
+							Hostname:      false,
+							Regex:         nil,
+							MinNumeric:    0,
+							MinNumericSet: false,
+							MaxNumeric:    0,
+							MaxNumericSet: false,
+						}).Validate(string(value)); err != nil {
+							return errors.Wrap(err, "string")
+						}
+						return nil
+					}(); err != nil {
+						return err
+					}
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		return params, &ogenerrors.DecodeParamError{
+			Name: "root",
+			In:   "query",
+			Err:  err,
+		}
+	}
 	// Decode path: id.
 	if err := func() error {
 		param := args[0]
@@ -801,11 +882,23 @@ func decodeCreateAgentDefinitionParams(args [1]string, argsEscaped bool, r *http
 
 // CreateCommandDefinitionParams is parameters of createCommandDefinition operation.
 type CreateCommandDefinitionParams struct {
+	// One of the workspace's project root paths to target (canonical path). Defaults to the workspace's
+	// primary root.
+	Root OptString `json:",omitempty,omitzero"`
 	// The workspace ID.
 	ID ID
 }
 
 func unpackCreateCommandDefinitionParams(packed middleware.Parameters) (params CreateCommandDefinitionParams) {
+	{
+		key := middleware.ParameterKey{
+			Name: "root",
+			In:   "query",
+		}
+		if v, ok := packed[key]; ok {
+			params.Root = v.(OptString)
+		}
+	}
 	{
 		key := middleware.ParameterKey{
 			Name: "id",
@@ -817,6 +910,75 @@ func unpackCreateCommandDefinitionParams(packed middleware.Parameters) (params C
 }
 
 func decodeCreateCommandDefinitionParams(args [1]string, argsEscaped bool, r *http.Request) (params CreateCommandDefinitionParams, _ error) {
+	q := uri.NewQueryDecoder(r.URL.Query())
+	// Decode query: root.
+	if err := func() error {
+		cfg := uri.QueryParameterDecodingConfig{
+			Name:    "root",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.HasParam(cfg); err == nil {
+			if err := q.DecodeParam(cfg, func(d uri.Decoder) error {
+				var paramsDotRootVal string
+				if err := func() error {
+					val, err := d.DecodeValue()
+					if err != nil {
+						return err
+					}
+
+					c, err := conv.ToString(val)
+					if err != nil {
+						return err
+					}
+
+					paramsDotRootVal = c
+					return nil
+				}(); err != nil {
+					return err
+				}
+				params.Root.SetTo(paramsDotRootVal)
+				return nil
+			}); err != nil {
+				return err
+			}
+			if err := func() error {
+				if value, ok := params.Root.Get(); ok {
+					if err := func() error {
+						if err := (validate.String{
+							MinLength:     0,
+							MinLengthSet:  false,
+							MaxLength:     4096,
+							MaxLengthSet:  true,
+							Email:         false,
+							Hostname:      false,
+							Regex:         nil,
+							MinNumeric:    0,
+							MinNumericSet: false,
+							MaxNumeric:    0,
+							MaxNumericSet: false,
+						}).Validate(string(value)); err != nil {
+							return errors.Wrap(err, "string")
+						}
+						return nil
+					}(); err != nil {
+						return err
+					}
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		return params, &ogenerrors.DecodeParamError{
+			Name: "root",
+			In:   "query",
+			Err:  err,
+		}
+	}
 	// Decode path: id.
 	if err := func() error {
 		param := args[0]
@@ -1183,11 +1345,23 @@ func decodeCreatePromptParams(args [1]string, argsEscaped bool, r *http.Request)
 
 // CreateSkillDefinitionParams is parameters of createSkillDefinition operation.
 type CreateSkillDefinitionParams struct {
+	// One of the workspace's project root paths to target (canonical path). Defaults to the workspace's
+	// primary root.
+	Root OptString `json:",omitempty,omitzero"`
 	// The workspace ID.
 	ID ID
 }
 
 func unpackCreateSkillDefinitionParams(packed middleware.Parameters) (params CreateSkillDefinitionParams) {
+	{
+		key := middleware.ParameterKey{
+			Name: "root",
+			In:   "query",
+		}
+		if v, ok := packed[key]; ok {
+			params.Root = v.(OptString)
+		}
+	}
 	{
 		key := middleware.ParameterKey{
 			Name: "id",
@@ -1199,6 +1373,75 @@ func unpackCreateSkillDefinitionParams(packed middleware.Parameters) (params Cre
 }
 
 func decodeCreateSkillDefinitionParams(args [1]string, argsEscaped bool, r *http.Request) (params CreateSkillDefinitionParams, _ error) {
+	q := uri.NewQueryDecoder(r.URL.Query())
+	// Decode query: root.
+	if err := func() error {
+		cfg := uri.QueryParameterDecodingConfig{
+			Name:    "root",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.HasParam(cfg); err == nil {
+			if err := q.DecodeParam(cfg, func(d uri.Decoder) error {
+				var paramsDotRootVal string
+				if err := func() error {
+					val, err := d.DecodeValue()
+					if err != nil {
+						return err
+					}
+
+					c, err := conv.ToString(val)
+					if err != nil {
+						return err
+					}
+
+					paramsDotRootVal = c
+					return nil
+				}(); err != nil {
+					return err
+				}
+				params.Root.SetTo(paramsDotRootVal)
+				return nil
+			}); err != nil {
+				return err
+			}
+			if err := func() error {
+				if value, ok := params.Root.Get(); ok {
+					if err := func() error {
+						if err := (validate.String{
+							MinLength:     0,
+							MinLengthSet:  false,
+							MaxLength:     4096,
+							MaxLengthSet:  true,
+							Email:         false,
+							Hostname:      false,
+							Regex:         nil,
+							MinNumeric:    0,
+							MinNumericSet: false,
+							MaxNumeric:    0,
+							MaxNumericSet: false,
+						}).Validate(string(value)); err != nil {
+							return errors.Wrap(err, "string")
+						}
+						return nil
+					}(); err != nil {
+						return err
+					}
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		return params, &ogenerrors.DecodeParamError{
+			Name: "root",
+			In:   "query",
+			Err:  err,
+		}
+	}
 	// Decode path: id.
 	if err := func() error {
 		param := args[0]
@@ -1264,6 +1507,9 @@ func decodeCreateSkillDefinitionParams(args [1]string, argsEscaped bool, r *http
 
 // DeleteAgentDefinitionParams is parameters of deleteAgentDefinition operation.
 type DeleteAgentDefinitionParams struct {
+	// One of the workspace's project root paths to target (canonical path). Defaults to the workspace's
+	// primary root.
+	Root OptString `json:",omitempty,omitzero"`
 	// The workspace ID.
 	ID ID
 	// The agent definition ID, a definition file's name without its extension.
@@ -1271,6 +1517,15 @@ type DeleteAgentDefinitionParams struct {
 }
 
 func unpackDeleteAgentDefinitionParams(packed middleware.Parameters) (params DeleteAgentDefinitionParams) {
+	{
+		key := middleware.ParameterKey{
+			Name: "root",
+			In:   "query",
+		}
+		if v, ok := packed[key]; ok {
+			params.Root = v.(OptString)
+		}
+	}
 	{
 		key := middleware.ParameterKey{
 			Name: "id",
@@ -1289,6 +1544,75 @@ func unpackDeleteAgentDefinitionParams(packed middleware.Parameters) (params Del
 }
 
 func decodeDeleteAgentDefinitionParams(args [2]string, argsEscaped bool, r *http.Request) (params DeleteAgentDefinitionParams, _ error) {
+	q := uri.NewQueryDecoder(r.URL.Query())
+	// Decode query: root.
+	if err := func() error {
+		cfg := uri.QueryParameterDecodingConfig{
+			Name:    "root",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.HasParam(cfg); err == nil {
+			if err := q.DecodeParam(cfg, func(d uri.Decoder) error {
+				var paramsDotRootVal string
+				if err := func() error {
+					val, err := d.DecodeValue()
+					if err != nil {
+						return err
+					}
+
+					c, err := conv.ToString(val)
+					if err != nil {
+						return err
+					}
+
+					paramsDotRootVal = c
+					return nil
+				}(); err != nil {
+					return err
+				}
+				params.Root.SetTo(paramsDotRootVal)
+				return nil
+			}); err != nil {
+				return err
+			}
+			if err := func() error {
+				if value, ok := params.Root.Get(); ok {
+					if err := func() error {
+						if err := (validate.String{
+							MinLength:     0,
+							MinLengthSet:  false,
+							MaxLength:     4096,
+							MaxLengthSet:  true,
+							Email:         false,
+							Hostname:      false,
+							Regex:         nil,
+							MinNumeric:    0,
+							MinNumericSet: false,
+							MaxNumeric:    0,
+							MaxNumericSet: false,
+						}).Validate(string(value)); err != nil {
+							return errors.Wrap(err, "string")
+						}
+						return nil
+					}(); err != nil {
+						return err
+					}
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		return params, &ogenerrors.DecodeParamError{
+			Name: "root",
+			In:   "query",
+			Err:  err,
+		}
+	}
 	// Decode path: id.
 	if err := func() error {
 		param := args[0]
@@ -1716,6 +2040,9 @@ func decodeDeleteAutomationRunParams(args [2]string, argsEscaped bool, r *http.R
 
 // DeleteCommandDefinitionParams is parameters of deleteCommandDefinition operation.
 type DeleteCommandDefinitionParams struct {
+	// One of the workspace's project root paths to target (canonical path). Defaults to the workspace's
+	// primary root.
+	Root OptString `json:",omitempty,omitzero"`
 	// The workspace ID.
 	ID ID
 	// The command definition ID, a definition file's path without its extension.
@@ -1723,6 +2050,15 @@ type DeleteCommandDefinitionParams struct {
 }
 
 func unpackDeleteCommandDefinitionParams(packed middleware.Parameters) (params DeleteCommandDefinitionParams) {
+	{
+		key := middleware.ParameterKey{
+			Name: "root",
+			In:   "query",
+		}
+		if v, ok := packed[key]; ok {
+			params.Root = v.(OptString)
+		}
+	}
 	{
 		key := middleware.ParameterKey{
 			Name: "id",
@@ -1741,6 +2077,75 @@ func unpackDeleteCommandDefinitionParams(packed middleware.Parameters) (params D
 }
 
 func decodeDeleteCommandDefinitionParams(args [2]string, argsEscaped bool, r *http.Request) (params DeleteCommandDefinitionParams, _ error) {
+	q := uri.NewQueryDecoder(r.URL.Query())
+	// Decode query: root.
+	if err := func() error {
+		cfg := uri.QueryParameterDecodingConfig{
+			Name:    "root",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.HasParam(cfg); err == nil {
+			if err := q.DecodeParam(cfg, func(d uri.Decoder) error {
+				var paramsDotRootVal string
+				if err := func() error {
+					val, err := d.DecodeValue()
+					if err != nil {
+						return err
+					}
+
+					c, err := conv.ToString(val)
+					if err != nil {
+						return err
+					}
+
+					paramsDotRootVal = c
+					return nil
+				}(); err != nil {
+					return err
+				}
+				params.Root.SetTo(paramsDotRootVal)
+				return nil
+			}); err != nil {
+				return err
+			}
+			if err := func() error {
+				if value, ok := params.Root.Get(); ok {
+					if err := func() error {
+						if err := (validate.String{
+							MinLength:     0,
+							MinLengthSet:  false,
+							MaxLength:     4096,
+							MaxLengthSet:  true,
+							Email:         false,
+							Hostname:      false,
+							Regex:         nil,
+							MinNumeric:    0,
+							MinNumericSet: false,
+							MaxNumeric:    0,
+							MaxNumericSet: false,
+						}).Validate(string(value)); err != nil {
+							return errors.Wrap(err, "string")
+						}
+						return nil
+					}(); err != nil {
+						return err
+					}
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		return params, &ogenerrors.DecodeParamError{
+			Name: "root",
+			In:   "query",
+			Err:  err,
+		}
+	}
 	// Decode path: id.
 	if err := func() error {
 		param := args[0]
@@ -2835,6 +3240,9 @@ func decodeDeleteSessionParams(args [1]string, argsEscaped bool, r *http.Request
 
 // DeleteSkillDefinitionParams is parameters of deleteSkillDefinition operation.
 type DeleteSkillDefinitionParams struct {
+	// One of the workspace's project root paths to target (canonical path). Defaults to the workspace's
+	// primary root.
+	Root OptString `json:",omitempty,omitzero"`
 	// The workspace ID.
 	ID ID
 	// The skill definition ID, a top-level skill directory or file name.
@@ -2842,6 +3250,15 @@ type DeleteSkillDefinitionParams struct {
 }
 
 func unpackDeleteSkillDefinitionParams(packed middleware.Parameters) (params DeleteSkillDefinitionParams) {
+	{
+		key := middleware.ParameterKey{
+			Name: "root",
+			In:   "query",
+		}
+		if v, ok := packed[key]; ok {
+			params.Root = v.(OptString)
+		}
+	}
 	{
 		key := middleware.ParameterKey{
 			Name: "id",
@@ -2860,6 +3277,75 @@ func unpackDeleteSkillDefinitionParams(packed middleware.Parameters) (params Del
 }
 
 func decodeDeleteSkillDefinitionParams(args [2]string, argsEscaped bool, r *http.Request) (params DeleteSkillDefinitionParams, _ error) {
+	q := uri.NewQueryDecoder(r.URL.Query())
+	// Decode query: root.
+	if err := func() error {
+		cfg := uri.QueryParameterDecodingConfig{
+			Name:    "root",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.HasParam(cfg); err == nil {
+			if err := q.DecodeParam(cfg, func(d uri.Decoder) error {
+				var paramsDotRootVal string
+				if err := func() error {
+					val, err := d.DecodeValue()
+					if err != nil {
+						return err
+					}
+
+					c, err := conv.ToString(val)
+					if err != nil {
+						return err
+					}
+
+					paramsDotRootVal = c
+					return nil
+				}(); err != nil {
+					return err
+				}
+				params.Root.SetTo(paramsDotRootVal)
+				return nil
+			}); err != nil {
+				return err
+			}
+			if err := func() error {
+				if value, ok := params.Root.Get(); ok {
+					if err := func() error {
+						if err := (validate.String{
+							MinLength:     0,
+							MinLengthSet:  false,
+							MaxLength:     4096,
+							MaxLengthSet:  true,
+							Email:         false,
+							Hostname:      false,
+							Regex:         nil,
+							MinNumeric:    0,
+							MinNumericSet: false,
+							MaxNumeric:    0,
+							MaxNumericSet: false,
+						}).Validate(string(value)); err != nil {
+							return errors.Wrap(err, "string")
+						}
+						return nil
+					}(); err != nil {
+						return err
+					}
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		return params, &ogenerrors.DecodeParamError{
+			Name: "root",
+			In:   "query",
+			Err:  err,
+		}
+	}
 	// Decode path: id.
 	if err := func() error {
 		param := args[0]
@@ -5207,6 +5693,11 @@ type GetWorkspaceFileContentParams struct {
 	Cursor OptString `json:",omitempty,omitzero"`
 	// Page size in bytes.
 	Limit OptInt `json:",omitempty,omitzero"`
+	// One of the workspace's project root paths to target (canonical path). Defaults to the workspace's
+	// primary root.
+	Root OptString `json:",omitempty,omitzero"`
+	// Optional session context for session-specific roots or directories.
+	SessionID OptID `json:",omitempty,omitzero"`
 	// The workspace ID.
 	ID ID
 }
@@ -5235,6 +5726,24 @@ func unpackGetWorkspaceFileContentParams(packed middleware.Parameters) (params G
 		}
 		if v, ok := packed[key]; ok {
 			params.Limit = v.(OptInt)
+		}
+	}
+	{
+		key := middleware.ParameterKey{
+			Name: "root",
+			In:   "query",
+		}
+		if v, ok := packed[key]; ok {
+			params.Root = v.(OptString)
+		}
+	}
+	{
+		key := middleware.ParameterKey{
+			Name: "sessionID",
+			In:   "query",
+		}
+		if v, ok := packed[key]; ok {
+			params.SessionID = v.(OptID)
 		}
 	}
 	{
@@ -5413,6 +5922,137 @@ func decodeGetWorkspaceFileContentParams(args [1]string, argsEscaped bool, r *ht
 	}(); err != nil {
 		return params, &ogenerrors.DecodeParamError{
 			Name: "limit",
+			In:   "query",
+			Err:  err,
+		}
+	}
+	// Decode query: root.
+	if err := func() error {
+		cfg := uri.QueryParameterDecodingConfig{
+			Name:    "root",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.HasParam(cfg); err == nil {
+			if err := q.DecodeParam(cfg, func(d uri.Decoder) error {
+				var paramsDotRootVal string
+				if err := func() error {
+					val, err := d.DecodeValue()
+					if err != nil {
+						return err
+					}
+
+					c, err := conv.ToString(val)
+					if err != nil {
+						return err
+					}
+
+					paramsDotRootVal = c
+					return nil
+				}(); err != nil {
+					return err
+				}
+				params.Root.SetTo(paramsDotRootVal)
+				return nil
+			}); err != nil {
+				return err
+			}
+			if err := func() error {
+				if value, ok := params.Root.Get(); ok {
+					if err := func() error {
+						if err := (validate.String{
+							MinLength:     0,
+							MinLengthSet:  false,
+							MaxLength:     4096,
+							MaxLengthSet:  true,
+							Email:         false,
+							Hostname:      false,
+							Regex:         nil,
+							MinNumeric:    0,
+							MinNumericSet: false,
+							MaxNumeric:    0,
+							MaxNumericSet: false,
+						}).Validate(string(value)); err != nil {
+							return errors.Wrap(err, "string")
+						}
+						return nil
+					}(); err != nil {
+						return err
+					}
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		return params, &ogenerrors.DecodeParamError{
+			Name: "root",
+			In:   "query",
+			Err:  err,
+		}
+	}
+	// Decode query: sessionID.
+	if err := func() error {
+		cfg := uri.QueryParameterDecodingConfig{
+			Name:    "sessionID",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.HasParam(cfg); err == nil {
+			if err := q.DecodeParam(cfg, func(d uri.Decoder) error {
+				var paramsDotSessionIDVal ID
+				if err := func() error {
+					var paramsDotSessionIDValVal string
+					if err := func() error {
+						val, err := d.DecodeValue()
+						if err != nil {
+							return err
+						}
+
+						c, err := conv.ToString(val)
+						if err != nil {
+							return err
+						}
+
+						paramsDotSessionIDValVal = c
+						return nil
+					}(); err != nil {
+						return err
+					}
+					paramsDotSessionIDVal = ID(paramsDotSessionIDValVal)
+					return nil
+				}(); err != nil {
+					return err
+				}
+				params.SessionID.SetTo(paramsDotSessionIDVal)
+				return nil
+			}); err != nil {
+				return err
+			}
+			if err := func() error {
+				if value, ok := params.SessionID.Get(); ok {
+					if err := func() error {
+						if err := value.Validate(); err != nil {
+							return err
+						}
+						return nil
+					}(); err != nil {
+						return err
+					}
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		return params, &ogenerrors.DecodeParamError{
+			Name: "sessionID",
 			In:   "query",
 			Err:  err,
 		}
@@ -5644,11 +6284,23 @@ func decodeInterruptSessionParams(args [1]string, argsEscaped bool, r *http.Requ
 
 // ListAgentDefinitionsParams is parameters of listAgentDefinitions operation.
 type ListAgentDefinitionsParams struct {
+	// One of the workspace's project root paths to target (canonical path). Defaults to the workspace's
+	// primary root.
+	Root OptString `json:",omitempty,omitzero"`
 	// The workspace ID.
 	ID ID
 }
 
 func unpackListAgentDefinitionsParams(packed middleware.Parameters) (params ListAgentDefinitionsParams) {
+	{
+		key := middleware.ParameterKey{
+			Name: "root",
+			In:   "query",
+		}
+		if v, ok := packed[key]; ok {
+			params.Root = v.(OptString)
+		}
+	}
 	{
 		key := middleware.ParameterKey{
 			Name: "id",
@@ -5660,6 +6312,75 @@ func unpackListAgentDefinitionsParams(packed middleware.Parameters) (params List
 }
 
 func decodeListAgentDefinitionsParams(args [1]string, argsEscaped bool, r *http.Request) (params ListAgentDefinitionsParams, _ error) {
+	q := uri.NewQueryDecoder(r.URL.Query())
+	// Decode query: root.
+	if err := func() error {
+		cfg := uri.QueryParameterDecodingConfig{
+			Name:    "root",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.HasParam(cfg); err == nil {
+			if err := q.DecodeParam(cfg, func(d uri.Decoder) error {
+				var paramsDotRootVal string
+				if err := func() error {
+					val, err := d.DecodeValue()
+					if err != nil {
+						return err
+					}
+
+					c, err := conv.ToString(val)
+					if err != nil {
+						return err
+					}
+
+					paramsDotRootVal = c
+					return nil
+				}(); err != nil {
+					return err
+				}
+				params.Root.SetTo(paramsDotRootVal)
+				return nil
+			}); err != nil {
+				return err
+			}
+			if err := func() error {
+				if value, ok := params.Root.Get(); ok {
+					if err := func() error {
+						if err := (validate.String{
+							MinLength:     0,
+							MinLengthSet:  false,
+							MaxLength:     4096,
+							MaxLengthSet:  true,
+							Email:         false,
+							Hostname:      false,
+							Regex:         nil,
+							MinNumeric:    0,
+							MinNumericSet: false,
+							MaxNumeric:    0,
+							MaxNumericSet: false,
+						}).Validate(string(value)); err != nil {
+							return errors.Wrap(err, "string")
+						}
+						return nil
+					}(); err != nil {
+						return err
+					}
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		return params, &ogenerrors.DecodeParamError{
+			Name: "root",
+			In:   "query",
+			Err:  err,
+		}
+	}
 	// Decode path: id.
 	if err := func() error {
 		param := args[0]
@@ -5806,11 +6527,23 @@ func decodeListAutomationRunsParams(args [1]string, argsEscaped bool, r *http.Re
 
 // ListCommandDefinitionsParams is parameters of listCommandDefinitions operation.
 type ListCommandDefinitionsParams struct {
+	// One of the workspace's project root paths to target (canonical path). Defaults to the workspace's
+	// primary root.
+	Root OptString `json:",omitempty,omitzero"`
 	// The workspace ID.
 	ID ID
 }
 
 func unpackListCommandDefinitionsParams(packed middleware.Parameters) (params ListCommandDefinitionsParams) {
+	{
+		key := middleware.ParameterKey{
+			Name: "root",
+			In:   "query",
+		}
+		if v, ok := packed[key]; ok {
+			params.Root = v.(OptString)
+		}
+	}
 	{
 		key := middleware.ParameterKey{
 			Name: "id",
@@ -5822,6 +6555,75 @@ func unpackListCommandDefinitionsParams(packed middleware.Parameters) (params Li
 }
 
 func decodeListCommandDefinitionsParams(args [1]string, argsEscaped bool, r *http.Request) (params ListCommandDefinitionsParams, _ error) {
+	q := uri.NewQueryDecoder(r.URL.Query())
+	// Decode query: root.
+	if err := func() error {
+		cfg := uri.QueryParameterDecodingConfig{
+			Name:    "root",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.HasParam(cfg); err == nil {
+			if err := q.DecodeParam(cfg, func(d uri.Decoder) error {
+				var paramsDotRootVal string
+				if err := func() error {
+					val, err := d.DecodeValue()
+					if err != nil {
+						return err
+					}
+
+					c, err := conv.ToString(val)
+					if err != nil {
+						return err
+					}
+
+					paramsDotRootVal = c
+					return nil
+				}(); err != nil {
+					return err
+				}
+				params.Root.SetTo(paramsDotRootVal)
+				return nil
+			}); err != nil {
+				return err
+			}
+			if err := func() error {
+				if value, ok := params.Root.Get(); ok {
+					if err := func() error {
+						if err := (validate.String{
+							MinLength:     0,
+							MinLengthSet:  false,
+							MaxLength:     4096,
+							MaxLengthSet:  true,
+							Email:         false,
+							Hostname:      false,
+							Regex:         nil,
+							MinNumeric:    0,
+							MinNumericSet: false,
+							MaxNumeric:    0,
+							MaxNumericSet: false,
+						}).Validate(string(value)); err != nil {
+							return errors.Wrap(err, "string")
+						}
+						return nil
+					}(); err != nil {
+						return err
+					}
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		return params, &ogenerrors.DecodeParamError{
+			Name: "root",
+			In:   "query",
+			Err:  err,
+		}
+	}
 	// Decode path: id.
 	if err := func() error {
 		param := args[0]
@@ -7437,11 +8239,23 @@ func decodeListSessionsParams(args [0]string, argsEscaped bool, r *http.Request)
 
 // ListSkillDefinitionsParams is parameters of listSkillDefinitions operation.
 type ListSkillDefinitionsParams struct {
+	// One of the workspace's project root paths to target (canonical path). Defaults to the workspace's
+	// primary root.
+	Root OptString `json:",omitempty,omitzero"`
 	// The workspace ID.
 	ID ID
 }
 
 func unpackListSkillDefinitionsParams(packed middleware.Parameters) (params ListSkillDefinitionsParams) {
+	{
+		key := middleware.ParameterKey{
+			Name: "root",
+			In:   "query",
+		}
+		if v, ok := packed[key]; ok {
+			params.Root = v.(OptString)
+		}
+	}
 	{
 		key := middleware.ParameterKey{
 			Name: "id",
@@ -7453,6 +8267,75 @@ func unpackListSkillDefinitionsParams(packed middleware.Parameters) (params List
 }
 
 func decodeListSkillDefinitionsParams(args [1]string, argsEscaped bool, r *http.Request) (params ListSkillDefinitionsParams, _ error) {
+	q := uri.NewQueryDecoder(r.URL.Query())
+	// Decode query: root.
+	if err := func() error {
+		cfg := uri.QueryParameterDecodingConfig{
+			Name:    "root",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.HasParam(cfg); err == nil {
+			if err := q.DecodeParam(cfg, func(d uri.Decoder) error {
+				var paramsDotRootVal string
+				if err := func() error {
+					val, err := d.DecodeValue()
+					if err != nil {
+						return err
+					}
+
+					c, err := conv.ToString(val)
+					if err != nil {
+						return err
+					}
+
+					paramsDotRootVal = c
+					return nil
+				}(); err != nil {
+					return err
+				}
+				params.Root.SetTo(paramsDotRootVal)
+				return nil
+			}); err != nil {
+				return err
+			}
+			if err := func() error {
+				if value, ok := params.Root.Get(); ok {
+					if err := func() error {
+						if err := (validate.String{
+							MinLength:     0,
+							MinLengthSet:  false,
+							MaxLength:     4096,
+							MaxLengthSet:  true,
+							Email:         false,
+							Hostname:      false,
+							Regex:         nil,
+							MinNumeric:    0,
+							MinNumericSet: false,
+							MaxNumeric:    0,
+							MaxNumericSet: false,
+						}).Validate(string(value)); err != nil {
+							return errors.Wrap(err, "string")
+						}
+						return nil
+					}(); err != nil {
+						return err
+					}
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		return params, &ogenerrors.DecodeParamError{
+			Name: "root",
+			In:   "query",
+			Err:  err,
+		}
+	}
 	// Decode path: id.
 	if err := func() error {
 		param := args[0]
@@ -7518,11 +8401,22 @@ func decodeListSkillDefinitionsParams(args [1]string, argsEscaped bool, r *http.
 
 // ListWorkspaceCommandsParams is parameters of listWorkspaceCommands operation.
 type ListWorkspaceCommandsParams struct {
+	// Optional session context for session-specific roots or directories.
+	SessionID OptID `json:",omitempty,omitzero"`
 	// The workspace ID.
 	ID ID
 }
 
 func unpackListWorkspaceCommandsParams(packed middleware.Parameters) (params ListWorkspaceCommandsParams) {
+	{
+		key := middleware.ParameterKey{
+			Name: "sessionID",
+			In:   "query",
+		}
+		if v, ok := packed[key]; ok {
+			params.SessionID = v.(OptID)
+		}
+	}
 	{
 		key := middleware.ParameterKey{
 			Name: "id",
@@ -7534,6 +8428,70 @@ func unpackListWorkspaceCommandsParams(packed middleware.Parameters) (params Lis
 }
 
 func decodeListWorkspaceCommandsParams(args [1]string, argsEscaped bool, r *http.Request) (params ListWorkspaceCommandsParams, _ error) {
+	q := uri.NewQueryDecoder(r.URL.Query())
+	// Decode query: sessionID.
+	if err := func() error {
+		cfg := uri.QueryParameterDecodingConfig{
+			Name:    "sessionID",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.HasParam(cfg); err == nil {
+			if err := q.DecodeParam(cfg, func(d uri.Decoder) error {
+				var paramsDotSessionIDVal ID
+				if err := func() error {
+					var paramsDotSessionIDValVal string
+					if err := func() error {
+						val, err := d.DecodeValue()
+						if err != nil {
+							return err
+						}
+
+						c, err := conv.ToString(val)
+						if err != nil {
+							return err
+						}
+
+						paramsDotSessionIDValVal = c
+						return nil
+					}(); err != nil {
+						return err
+					}
+					paramsDotSessionIDVal = ID(paramsDotSessionIDValVal)
+					return nil
+				}(); err != nil {
+					return err
+				}
+				params.SessionID.SetTo(paramsDotSessionIDVal)
+				return nil
+			}); err != nil {
+				return err
+			}
+			if err := func() error {
+				if value, ok := params.SessionID.Get(); ok {
+					if err := func() error {
+						if err := value.Validate(); err != nil {
+							return err
+						}
+						return nil
+					}(); err != nil {
+						return err
+					}
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		return params, &ogenerrors.DecodeParamError{
+			Name: "sessionID",
+			In:   "query",
+			Err:  err,
+		}
+	}
 	// Decode path: id.
 	if err := func() error {
 		param := args[0]
@@ -7605,6 +8563,11 @@ type ListWorkspaceFilesParams struct {
 	Cursor OptString `json:",omitempty,omitzero"`
 	// Page size.
 	Limit OptInt `json:",omitempty,omitzero"`
+	// One of the workspace's project root paths to target (canonical path). Defaults to the workspace's
+	// primary root.
+	Root OptString `json:",omitempty,omitzero"`
+	// Optional session context for session-specific roots or directories.
+	SessionID OptID `json:",omitempty,omitzero"`
 	// The workspace ID.
 	ID ID
 }
@@ -7635,6 +8598,24 @@ func unpackListWorkspaceFilesParams(packed middleware.Parameters) (params ListWo
 		}
 		if v, ok := packed[key]; ok {
 			params.Limit = v.(OptInt)
+		}
+	}
+	{
+		key := middleware.ParameterKey{
+			Name: "root",
+			In:   "query",
+		}
+		if v, ok := packed[key]; ok {
+			params.Root = v.(OptString)
+		}
+	}
+	{
+		key := middleware.ParameterKey{
+			Name: "sessionID",
+			In:   "query",
+		}
+		if v, ok := packed[key]; ok {
+			params.SessionID = v.(OptID)
 		}
 	}
 	{
@@ -7829,6 +8810,137 @@ func decodeListWorkspaceFilesParams(args [1]string, argsEscaped bool, r *http.Re
 			Err:  err,
 		}
 	}
+	// Decode query: root.
+	if err := func() error {
+		cfg := uri.QueryParameterDecodingConfig{
+			Name:    "root",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.HasParam(cfg); err == nil {
+			if err := q.DecodeParam(cfg, func(d uri.Decoder) error {
+				var paramsDotRootVal string
+				if err := func() error {
+					val, err := d.DecodeValue()
+					if err != nil {
+						return err
+					}
+
+					c, err := conv.ToString(val)
+					if err != nil {
+						return err
+					}
+
+					paramsDotRootVal = c
+					return nil
+				}(); err != nil {
+					return err
+				}
+				params.Root.SetTo(paramsDotRootVal)
+				return nil
+			}); err != nil {
+				return err
+			}
+			if err := func() error {
+				if value, ok := params.Root.Get(); ok {
+					if err := func() error {
+						if err := (validate.String{
+							MinLength:     0,
+							MinLengthSet:  false,
+							MaxLength:     4096,
+							MaxLengthSet:  true,
+							Email:         false,
+							Hostname:      false,
+							Regex:         nil,
+							MinNumeric:    0,
+							MinNumericSet: false,
+							MaxNumeric:    0,
+							MaxNumericSet: false,
+						}).Validate(string(value)); err != nil {
+							return errors.Wrap(err, "string")
+						}
+						return nil
+					}(); err != nil {
+						return err
+					}
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		return params, &ogenerrors.DecodeParamError{
+			Name: "root",
+			In:   "query",
+			Err:  err,
+		}
+	}
+	// Decode query: sessionID.
+	if err := func() error {
+		cfg := uri.QueryParameterDecodingConfig{
+			Name:    "sessionID",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.HasParam(cfg); err == nil {
+			if err := q.DecodeParam(cfg, func(d uri.Decoder) error {
+				var paramsDotSessionIDVal ID
+				if err := func() error {
+					var paramsDotSessionIDValVal string
+					if err := func() error {
+						val, err := d.DecodeValue()
+						if err != nil {
+							return err
+						}
+
+						c, err := conv.ToString(val)
+						if err != nil {
+							return err
+						}
+
+						paramsDotSessionIDValVal = c
+						return nil
+					}(); err != nil {
+						return err
+					}
+					paramsDotSessionIDVal = ID(paramsDotSessionIDValVal)
+					return nil
+				}(); err != nil {
+					return err
+				}
+				params.SessionID.SetTo(paramsDotSessionIDVal)
+				return nil
+			}); err != nil {
+				return err
+			}
+			if err := func() error {
+				if value, ok := params.SessionID.Get(); ok {
+					if err := func() error {
+						if err := value.Validate(); err != nil {
+							return err
+						}
+						return nil
+					}(); err != nil {
+						return err
+					}
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		return params, &ogenerrors.DecodeParamError{
+			Name: "sessionID",
+			In:   "query",
+			Err:  err,
+		}
+	}
 	// Decode path: id.
 	if err := func() error {
 		param := args[0]
@@ -7894,11 +9006,22 @@ func decodeListWorkspaceFilesParams(args [1]string, argsEscaped bool, r *http.Re
 
 // ListWorkspaceSkillsParams is parameters of listWorkspaceSkills operation.
 type ListWorkspaceSkillsParams struct {
+	// Optional session context for session-specific roots or directories.
+	SessionID OptID `json:",omitempty,omitzero"`
 	// The workspace ID.
 	ID ID
 }
 
 func unpackListWorkspaceSkillsParams(packed middleware.Parameters) (params ListWorkspaceSkillsParams) {
+	{
+		key := middleware.ParameterKey{
+			Name: "sessionID",
+			In:   "query",
+		}
+		if v, ok := packed[key]; ok {
+			params.SessionID = v.(OptID)
+		}
+	}
 	{
 		key := middleware.ParameterKey{
 			Name: "id",
@@ -7910,6 +9033,70 @@ func unpackListWorkspaceSkillsParams(packed middleware.Parameters) (params ListW
 }
 
 func decodeListWorkspaceSkillsParams(args [1]string, argsEscaped bool, r *http.Request) (params ListWorkspaceSkillsParams, _ error) {
+	q := uri.NewQueryDecoder(r.URL.Query())
+	// Decode query: sessionID.
+	if err := func() error {
+		cfg := uri.QueryParameterDecodingConfig{
+			Name:    "sessionID",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.HasParam(cfg); err == nil {
+			if err := q.DecodeParam(cfg, func(d uri.Decoder) error {
+				var paramsDotSessionIDVal ID
+				if err := func() error {
+					var paramsDotSessionIDValVal string
+					if err := func() error {
+						val, err := d.DecodeValue()
+						if err != nil {
+							return err
+						}
+
+						c, err := conv.ToString(val)
+						if err != nil {
+							return err
+						}
+
+						paramsDotSessionIDValVal = c
+						return nil
+					}(); err != nil {
+						return err
+					}
+					paramsDotSessionIDVal = ID(paramsDotSessionIDValVal)
+					return nil
+				}(); err != nil {
+					return err
+				}
+				params.SessionID.SetTo(paramsDotSessionIDVal)
+				return nil
+			}); err != nil {
+				return err
+			}
+			if err := func() error {
+				if value, ok := params.SessionID.Get(); ok {
+					if err := func() error {
+						if err := value.Validate(); err != nil {
+							return err
+						}
+						return nil
+					}(); err != nil {
+						return err
+					}
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		return params, &ogenerrors.DecodeParamError{
+			Name: "sessionID",
+			In:   "query",
+			Err:  err,
+		}
+	}
 	// Decode path: id.
 	if err := func() error {
 		param := args[0]
@@ -8769,6 +9956,9 @@ func decodeMoveSessionParams(args [1]string, argsEscaped bool, r *http.Request) 
 
 // PatchAgentDefinitionParams is parameters of patchAgentDefinition operation.
 type PatchAgentDefinitionParams struct {
+	// One of the workspace's project root paths to target (canonical path). Defaults to the workspace's
+	// primary root.
+	Root OptString `json:",omitempty,omitzero"`
 	// The workspace ID.
 	ID ID
 	// The agent definition ID, a definition file's name without its extension.
@@ -8776,6 +9966,15 @@ type PatchAgentDefinitionParams struct {
 }
 
 func unpackPatchAgentDefinitionParams(packed middleware.Parameters) (params PatchAgentDefinitionParams) {
+	{
+		key := middleware.ParameterKey{
+			Name: "root",
+			In:   "query",
+		}
+		if v, ok := packed[key]; ok {
+			params.Root = v.(OptString)
+		}
+	}
 	{
 		key := middleware.ParameterKey{
 			Name: "id",
@@ -8794,6 +9993,75 @@ func unpackPatchAgentDefinitionParams(packed middleware.Parameters) (params Patc
 }
 
 func decodePatchAgentDefinitionParams(args [2]string, argsEscaped bool, r *http.Request) (params PatchAgentDefinitionParams, _ error) {
+	q := uri.NewQueryDecoder(r.URL.Query())
+	// Decode query: root.
+	if err := func() error {
+		cfg := uri.QueryParameterDecodingConfig{
+			Name:    "root",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.HasParam(cfg); err == nil {
+			if err := q.DecodeParam(cfg, func(d uri.Decoder) error {
+				var paramsDotRootVal string
+				if err := func() error {
+					val, err := d.DecodeValue()
+					if err != nil {
+						return err
+					}
+
+					c, err := conv.ToString(val)
+					if err != nil {
+						return err
+					}
+
+					paramsDotRootVal = c
+					return nil
+				}(); err != nil {
+					return err
+				}
+				params.Root.SetTo(paramsDotRootVal)
+				return nil
+			}); err != nil {
+				return err
+			}
+			if err := func() error {
+				if value, ok := params.Root.Get(); ok {
+					if err := func() error {
+						if err := (validate.String{
+							MinLength:     0,
+							MinLengthSet:  false,
+							MaxLength:     4096,
+							MaxLengthSet:  true,
+							Email:         false,
+							Hostname:      false,
+							Regex:         nil,
+							MinNumeric:    0,
+							MinNumericSet: false,
+							MaxNumeric:    0,
+							MaxNumericSet: false,
+						}).Validate(string(value)); err != nil {
+							return errors.Wrap(err, "string")
+						}
+						return nil
+					}(); err != nil {
+						return err
+					}
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		return params, &ogenerrors.DecodeParamError{
+			Name: "root",
+			In:   "query",
+			Err:  err,
+		}
+	}
 	// Decode path: id.
 	if err := func() error {
 		param := args[0]
@@ -8924,6 +10192,9 @@ func decodePatchAgentDefinitionParams(args [2]string, argsEscaped bool, r *http.
 
 // PatchCommandDefinitionParams is parameters of patchCommandDefinition operation.
 type PatchCommandDefinitionParams struct {
+	// One of the workspace's project root paths to target (canonical path). Defaults to the workspace's
+	// primary root.
+	Root OptString `json:",omitempty,omitzero"`
 	// The workspace ID.
 	ID ID
 	// The command definition ID, a definition file's path without its extension.
@@ -8931,6 +10202,15 @@ type PatchCommandDefinitionParams struct {
 }
 
 func unpackPatchCommandDefinitionParams(packed middleware.Parameters) (params PatchCommandDefinitionParams) {
+	{
+		key := middleware.ParameterKey{
+			Name: "root",
+			In:   "query",
+		}
+		if v, ok := packed[key]; ok {
+			params.Root = v.(OptString)
+		}
+	}
 	{
 		key := middleware.ParameterKey{
 			Name: "id",
@@ -8949,6 +10229,75 @@ func unpackPatchCommandDefinitionParams(packed middleware.Parameters) (params Pa
 }
 
 func decodePatchCommandDefinitionParams(args [2]string, argsEscaped bool, r *http.Request) (params PatchCommandDefinitionParams, _ error) {
+	q := uri.NewQueryDecoder(r.URL.Query())
+	// Decode query: root.
+	if err := func() error {
+		cfg := uri.QueryParameterDecodingConfig{
+			Name:    "root",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.HasParam(cfg); err == nil {
+			if err := q.DecodeParam(cfg, func(d uri.Decoder) error {
+				var paramsDotRootVal string
+				if err := func() error {
+					val, err := d.DecodeValue()
+					if err != nil {
+						return err
+					}
+
+					c, err := conv.ToString(val)
+					if err != nil {
+						return err
+					}
+
+					paramsDotRootVal = c
+					return nil
+				}(); err != nil {
+					return err
+				}
+				params.Root.SetTo(paramsDotRootVal)
+				return nil
+			}); err != nil {
+				return err
+			}
+			if err := func() error {
+				if value, ok := params.Root.Get(); ok {
+					if err := func() error {
+						if err := (validate.String{
+							MinLength:     0,
+							MinLengthSet:  false,
+							MaxLength:     4096,
+							MaxLengthSet:  true,
+							Email:         false,
+							Hostname:      false,
+							Regex:         nil,
+							MinNumeric:    0,
+							MinNumericSet: false,
+							MaxNumeric:    0,
+							MaxNumericSet: false,
+						}).Validate(string(value)); err != nil {
+							return errors.Wrap(err, "string")
+						}
+						return nil
+					}(); err != nil {
+						return err
+					}
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		return params, &ogenerrors.DecodeParamError{
+			Name: "root",
+			In:   "query",
+			Err:  err,
+		}
+	}
 	// Decode path: id.
 	if err := func() error {
 		param := args[0]
@@ -9079,6 +10428,9 @@ func decodePatchCommandDefinitionParams(args [2]string, argsEscaped bool, r *htt
 
 // PatchSkillDefinitionParams is parameters of patchSkillDefinition operation.
 type PatchSkillDefinitionParams struct {
+	// One of the workspace's project root paths to target (canonical path). Defaults to the workspace's
+	// primary root.
+	Root OptString `json:",omitempty,omitzero"`
 	// The workspace ID.
 	ID ID
 	// The skill definition ID, a top-level skill directory or file name.
@@ -9086,6 +10438,15 @@ type PatchSkillDefinitionParams struct {
 }
 
 func unpackPatchSkillDefinitionParams(packed middleware.Parameters) (params PatchSkillDefinitionParams) {
+	{
+		key := middleware.ParameterKey{
+			Name: "root",
+			In:   "query",
+		}
+		if v, ok := packed[key]; ok {
+			params.Root = v.(OptString)
+		}
+	}
 	{
 		key := middleware.ParameterKey{
 			Name: "id",
@@ -9104,6 +10465,75 @@ func unpackPatchSkillDefinitionParams(packed middleware.Parameters) (params Patc
 }
 
 func decodePatchSkillDefinitionParams(args [2]string, argsEscaped bool, r *http.Request) (params PatchSkillDefinitionParams, _ error) {
+	q := uri.NewQueryDecoder(r.URL.Query())
+	// Decode query: root.
+	if err := func() error {
+		cfg := uri.QueryParameterDecodingConfig{
+			Name:    "root",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.HasParam(cfg); err == nil {
+			if err := q.DecodeParam(cfg, func(d uri.Decoder) error {
+				var paramsDotRootVal string
+				if err := func() error {
+					val, err := d.DecodeValue()
+					if err != nil {
+						return err
+					}
+
+					c, err := conv.ToString(val)
+					if err != nil {
+						return err
+					}
+
+					paramsDotRootVal = c
+					return nil
+				}(); err != nil {
+					return err
+				}
+				params.Root.SetTo(paramsDotRootVal)
+				return nil
+			}); err != nil {
+				return err
+			}
+			if err := func() error {
+				if value, ok := params.Root.Get(); ok {
+					if err := func() error {
+						if err := (validate.String{
+							MinLength:     0,
+							MinLengthSet:  false,
+							MaxLength:     4096,
+							MaxLengthSet:  true,
+							Email:         false,
+							Hostname:      false,
+							Regex:         nil,
+							MinNumeric:    0,
+							MinNumericSet: false,
+							MaxNumeric:    0,
+							MaxNumericSet: false,
+						}).Validate(string(value)); err != nil {
+							return errors.Wrap(err, "string")
+						}
+						return nil
+					}(); err != nil {
+						return err
+					}
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		return params, &ogenerrors.DecodeParamError{
+			Name: "root",
+			In:   "query",
+			Err:  err,
+		}
+	}
 	// Decode path: id.
 	if err := func() error {
 		param := args[0]
@@ -9225,6 +10655,87 @@ func decodePatchSkillDefinitionParams(args [2]string, argsEscaped bool, r *http.
 	}(); err != nil {
 		return params, &ogenerrors.DecodeParamError{
 			Name: "skill",
+			In:   "path",
+			Err:  err,
+		}
+	}
+	return params, nil
+}
+
+// PrepareWorkspaceSessionParams is parameters of prepareWorkspaceSession operation.
+type PrepareWorkspaceSessionParams struct {
+	// The workspace ID.
+	ID ID
+}
+
+func unpackPrepareWorkspaceSessionParams(packed middleware.Parameters) (params PrepareWorkspaceSessionParams) {
+	{
+		key := middleware.ParameterKey{
+			Name: "id",
+			In:   "path",
+		}
+		params.ID = packed[key].(ID)
+	}
+	return params
+}
+
+func decodePrepareWorkspaceSessionParams(args [1]string, argsEscaped bool, r *http.Request) (params PrepareWorkspaceSessionParams, _ error) {
+	// Decode path: id.
+	if err := func() error {
+		param := args[0]
+		if argsEscaped {
+			unescaped, err := url.PathUnescape(args[0])
+			if err != nil {
+				return errors.Wrap(err, "unescape path")
+			}
+			param = unescaped
+		}
+		if len(param) > 0 {
+			d := uri.NewPathDecoder(uri.PathDecoderConfig{
+				Param:   "id",
+				Value:   param,
+				Style:   uri.PathStyleSimple,
+				Explode: false,
+			})
+
+			if err := func() error {
+				var paramsDotIDVal string
+				if err := func() error {
+					val, err := d.DecodeValue()
+					if err != nil {
+						return err
+					}
+
+					c, err := conv.ToString(val)
+					if err != nil {
+						return err
+					}
+
+					paramsDotIDVal = c
+					return nil
+				}(); err != nil {
+					return err
+				}
+				params.ID = ID(paramsDotIDVal)
+				return nil
+			}(); err != nil {
+				return err
+			}
+			if err := func() error {
+				if err := params.ID.Validate(); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		} else {
+			return validate.ErrFieldRequired
+		}
+		return nil
+	}(); err != nil {
+		return params, &ogenerrors.DecodeParamError{
+			Name: "id",
 			In:   "path",
 			Err:  err,
 		}
@@ -11261,6 +12772,403 @@ func decodeRunAutomationNowParams(args [1]string, argsEscaped bool, r *http.Requ
 	return params, nil
 }
 
+// SearchWorkspaceFilesParams is parameters of searchWorkspaceFiles operation.
+type SearchWorkspaceFilesParams struct {
+	// One of the workspace's project root paths to target (canonical path). Defaults to the workspace's
+	// primary root.
+	Root OptString `json:",omitempty,omitzero"`
+	// Optional session context for session-specific roots or directories.
+	SessionID OptID `json:",omitempty,omitzero"`
+	// Case-insensitive substring or fuzzy subsequence filter on the relative path.
+	Query OptString `json:",omitempty,omitzero"`
+	// Maximum number of matches to return.
+	Limit OptInt `json:",omitempty,omitzero"`
+	// The workspace ID.
+	ID ID
+}
+
+func unpackSearchWorkspaceFilesParams(packed middleware.Parameters) (params SearchWorkspaceFilesParams) {
+	{
+		key := middleware.ParameterKey{
+			Name: "root",
+			In:   "query",
+		}
+		if v, ok := packed[key]; ok {
+			params.Root = v.(OptString)
+		}
+	}
+	{
+		key := middleware.ParameterKey{
+			Name: "sessionID",
+			In:   "query",
+		}
+		if v, ok := packed[key]; ok {
+			params.SessionID = v.(OptID)
+		}
+	}
+	{
+		key := middleware.ParameterKey{
+			Name: "query",
+			In:   "query",
+		}
+		if v, ok := packed[key]; ok {
+			params.Query = v.(OptString)
+		}
+	}
+	{
+		key := middleware.ParameterKey{
+			Name: "limit",
+			In:   "query",
+		}
+		if v, ok := packed[key]; ok {
+			params.Limit = v.(OptInt)
+		}
+	}
+	{
+		key := middleware.ParameterKey{
+			Name: "id",
+			In:   "path",
+		}
+		params.ID = packed[key].(ID)
+	}
+	return params
+}
+
+func decodeSearchWorkspaceFilesParams(args [1]string, argsEscaped bool, r *http.Request) (params SearchWorkspaceFilesParams, _ error) {
+	q := uri.NewQueryDecoder(r.URL.Query())
+	// Decode query: root.
+	if err := func() error {
+		cfg := uri.QueryParameterDecodingConfig{
+			Name:    "root",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.HasParam(cfg); err == nil {
+			if err := q.DecodeParam(cfg, func(d uri.Decoder) error {
+				var paramsDotRootVal string
+				if err := func() error {
+					val, err := d.DecodeValue()
+					if err != nil {
+						return err
+					}
+
+					c, err := conv.ToString(val)
+					if err != nil {
+						return err
+					}
+
+					paramsDotRootVal = c
+					return nil
+				}(); err != nil {
+					return err
+				}
+				params.Root.SetTo(paramsDotRootVal)
+				return nil
+			}); err != nil {
+				return err
+			}
+			if err := func() error {
+				if value, ok := params.Root.Get(); ok {
+					if err := func() error {
+						if err := (validate.String{
+							MinLength:     0,
+							MinLengthSet:  false,
+							MaxLength:     4096,
+							MaxLengthSet:  true,
+							Email:         false,
+							Hostname:      false,
+							Regex:         nil,
+							MinNumeric:    0,
+							MinNumericSet: false,
+							MaxNumeric:    0,
+							MaxNumericSet: false,
+						}).Validate(string(value)); err != nil {
+							return errors.Wrap(err, "string")
+						}
+						return nil
+					}(); err != nil {
+						return err
+					}
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		return params, &ogenerrors.DecodeParamError{
+			Name: "root",
+			In:   "query",
+			Err:  err,
+		}
+	}
+	// Decode query: sessionID.
+	if err := func() error {
+		cfg := uri.QueryParameterDecodingConfig{
+			Name:    "sessionID",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.HasParam(cfg); err == nil {
+			if err := q.DecodeParam(cfg, func(d uri.Decoder) error {
+				var paramsDotSessionIDVal ID
+				if err := func() error {
+					var paramsDotSessionIDValVal string
+					if err := func() error {
+						val, err := d.DecodeValue()
+						if err != nil {
+							return err
+						}
+
+						c, err := conv.ToString(val)
+						if err != nil {
+							return err
+						}
+
+						paramsDotSessionIDValVal = c
+						return nil
+					}(); err != nil {
+						return err
+					}
+					paramsDotSessionIDVal = ID(paramsDotSessionIDValVal)
+					return nil
+				}(); err != nil {
+					return err
+				}
+				params.SessionID.SetTo(paramsDotSessionIDVal)
+				return nil
+			}); err != nil {
+				return err
+			}
+			if err := func() error {
+				if value, ok := params.SessionID.Get(); ok {
+					if err := func() error {
+						if err := value.Validate(); err != nil {
+							return err
+						}
+						return nil
+					}(); err != nil {
+						return err
+					}
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		return params, &ogenerrors.DecodeParamError{
+			Name: "sessionID",
+			In:   "query",
+			Err:  err,
+		}
+	}
+	// Decode query: query.
+	if err := func() error {
+		cfg := uri.QueryParameterDecodingConfig{
+			Name:    "query",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.HasParam(cfg); err == nil {
+			if err := q.DecodeParam(cfg, func(d uri.Decoder) error {
+				var paramsDotQueryVal string
+				if err := func() error {
+					val, err := d.DecodeValue()
+					if err != nil {
+						return err
+					}
+
+					c, err := conv.ToString(val)
+					if err != nil {
+						return err
+					}
+
+					paramsDotQueryVal = c
+					return nil
+				}(); err != nil {
+					return err
+				}
+				params.Query.SetTo(paramsDotQueryVal)
+				return nil
+			}); err != nil {
+				return err
+			}
+			if err := func() error {
+				if value, ok := params.Query.Get(); ok {
+					if err := func() error {
+						if err := (validate.String{
+							MinLength:     0,
+							MinLengthSet:  false,
+							MaxLength:     1024,
+							MaxLengthSet:  true,
+							Email:         false,
+							Hostname:      false,
+							Regex:         nil,
+							MinNumeric:    0,
+							MinNumericSet: false,
+							MaxNumeric:    0,
+							MaxNumericSet: false,
+						}).Validate(string(value)); err != nil {
+							return errors.Wrap(err, "string")
+						}
+						return nil
+					}(); err != nil {
+						return err
+					}
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		return params, &ogenerrors.DecodeParamError{
+			Name: "query",
+			In:   "query",
+			Err:  err,
+		}
+	}
+	// Set default value for query: limit.
+	{
+		val := int(50)
+		params.Limit.SetTo(val)
+	}
+	// Decode query: limit.
+	if err := func() error {
+		cfg := uri.QueryParameterDecodingConfig{
+			Name:    "limit",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.HasParam(cfg); err == nil {
+			if err := q.DecodeParam(cfg, func(d uri.Decoder) error {
+				var paramsDotLimitVal int
+				if err := func() error {
+					val, err := d.DecodeValue()
+					if err != nil {
+						return err
+					}
+
+					c, err := conv.ToInt(val)
+					if err != nil {
+						return err
+					}
+
+					paramsDotLimitVal = c
+					return nil
+				}(); err != nil {
+					return err
+				}
+				params.Limit.SetTo(paramsDotLimitVal)
+				return nil
+			}); err != nil {
+				return err
+			}
+			if err := func() error {
+				if value, ok := params.Limit.Get(); ok {
+					if err := func() error {
+						if err := (validate.Int{
+							MinSet:        true,
+							Min:           1,
+							MaxSet:        true,
+							Max:           100,
+							MinExclusive:  false,
+							MaxExclusive:  false,
+							MultipleOfSet: false,
+							MultipleOf:    0,
+							Pattern:       nil,
+						}).Validate(int64(value)); err != nil {
+							return errors.Wrap(err, "int")
+						}
+						return nil
+					}(); err != nil {
+						return err
+					}
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		return params, &ogenerrors.DecodeParamError{
+			Name: "limit",
+			In:   "query",
+			Err:  err,
+		}
+	}
+	// Decode path: id.
+	if err := func() error {
+		param := args[0]
+		if argsEscaped {
+			unescaped, err := url.PathUnescape(args[0])
+			if err != nil {
+				return errors.Wrap(err, "unescape path")
+			}
+			param = unescaped
+		}
+		if len(param) > 0 {
+			d := uri.NewPathDecoder(uri.PathDecoderConfig{
+				Param:   "id",
+				Value:   param,
+				Style:   uri.PathStyleSimple,
+				Explode: false,
+			})
+
+			if err := func() error {
+				var paramsDotIDVal string
+				if err := func() error {
+					val, err := d.DecodeValue()
+					if err != nil {
+						return err
+					}
+
+					c, err := conv.ToString(val)
+					if err != nil {
+						return err
+					}
+
+					paramsDotIDVal = c
+					return nil
+				}(); err != nil {
+					return err
+				}
+				params.ID = ID(paramsDotIDVal)
+				return nil
+			}(); err != nil {
+				return err
+			}
+			if err := func() error {
+				if err := params.ID.Validate(); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		} else {
+			return validate.ErrFieldRequired
+		}
+		return nil
+	}(); err != nil {
+		return params, &ogenerrors.DecodeParamError{
+			Name: "id",
+			In:   "path",
+			Err:  err,
+		}
+	}
+	return params, nil
+}
+
 // SetAutomationEnabledParams is parameters of setAutomationEnabled operation.
 type SetAutomationEnabledParams struct {
 	// The `aut_` scheduled task ID.
@@ -11425,6 +13333,9 @@ func decodeSetWorkspaceModelParams(args [1]string, argsEscaped bool, r *http.Req
 
 // UpdateAgentDefinitionParams is parameters of updateAgentDefinition operation.
 type UpdateAgentDefinitionParams struct {
+	// One of the workspace's project root paths to target (canonical path). Defaults to the workspace's
+	// primary root.
+	Root OptString `json:",omitempty,omitzero"`
 	// The workspace ID.
 	ID ID
 	// The agent definition ID, a definition file's name without its extension.
@@ -11432,6 +13343,15 @@ type UpdateAgentDefinitionParams struct {
 }
 
 func unpackUpdateAgentDefinitionParams(packed middleware.Parameters) (params UpdateAgentDefinitionParams) {
+	{
+		key := middleware.ParameterKey{
+			Name: "root",
+			In:   "query",
+		}
+		if v, ok := packed[key]; ok {
+			params.Root = v.(OptString)
+		}
+	}
 	{
 		key := middleware.ParameterKey{
 			Name: "id",
@@ -11450,6 +13370,75 @@ func unpackUpdateAgentDefinitionParams(packed middleware.Parameters) (params Upd
 }
 
 func decodeUpdateAgentDefinitionParams(args [2]string, argsEscaped bool, r *http.Request) (params UpdateAgentDefinitionParams, _ error) {
+	q := uri.NewQueryDecoder(r.URL.Query())
+	// Decode query: root.
+	if err := func() error {
+		cfg := uri.QueryParameterDecodingConfig{
+			Name:    "root",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.HasParam(cfg); err == nil {
+			if err := q.DecodeParam(cfg, func(d uri.Decoder) error {
+				var paramsDotRootVal string
+				if err := func() error {
+					val, err := d.DecodeValue()
+					if err != nil {
+						return err
+					}
+
+					c, err := conv.ToString(val)
+					if err != nil {
+						return err
+					}
+
+					paramsDotRootVal = c
+					return nil
+				}(); err != nil {
+					return err
+				}
+				params.Root.SetTo(paramsDotRootVal)
+				return nil
+			}); err != nil {
+				return err
+			}
+			if err := func() error {
+				if value, ok := params.Root.Get(); ok {
+					if err := func() error {
+						if err := (validate.String{
+							MinLength:     0,
+							MinLengthSet:  false,
+							MaxLength:     4096,
+							MaxLengthSet:  true,
+							Email:         false,
+							Hostname:      false,
+							Regex:         nil,
+							MinNumeric:    0,
+							MinNumericSet: false,
+							MaxNumeric:    0,
+							MaxNumericSet: false,
+						}).Validate(string(value)); err != nil {
+							return errors.Wrap(err, "string")
+						}
+						return nil
+					}(); err != nil {
+						return err
+					}
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		return params, &ogenerrors.DecodeParamError{
+			Name: "root",
+			In:   "query",
+			Err:  err,
+		}
+	}
 	// Decode path: id.
 	if err := func() error {
 		param := args[0]
@@ -11661,6 +13650,9 @@ func decodeUpdateAutomationParams(args [1]string, argsEscaped bool, r *http.Requ
 
 // UpdateCommandDefinitionParams is parameters of updateCommandDefinition operation.
 type UpdateCommandDefinitionParams struct {
+	// One of the workspace's project root paths to target (canonical path). Defaults to the workspace's
+	// primary root.
+	Root OptString `json:",omitempty,omitzero"`
 	// The workspace ID.
 	ID ID
 	// The command definition ID, a definition file's path without its extension.
@@ -11668,6 +13660,15 @@ type UpdateCommandDefinitionParams struct {
 }
 
 func unpackUpdateCommandDefinitionParams(packed middleware.Parameters) (params UpdateCommandDefinitionParams) {
+	{
+		key := middleware.ParameterKey{
+			Name: "root",
+			In:   "query",
+		}
+		if v, ok := packed[key]; ok {
+			params.Root = v.(OptString)
+		}
+	}
 	{
 		key := middleware.ParameterKey{
 			Name: "id",
@@ -11686,6 +13687,75 @@ func unpackUpdateCommandDefinitionParams(packed middleware.Parameters) (params U
 }
 
 func decodeUpdateCommandDefinitionParams(args [2]string, argsEscaped bool, r *http.Request) (params UpdateCommandDefinitionParams, _ error) {
+	q := uri.NewQueryDecoder(r.URL.Query())
+	// Decode query: root.
+	if err := func() error {
+		cfg := uri.QueryParameterDecodingConfig{
+			Name:    "root",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.HasParam(cfg); err == nil {
+			if err := q.DecodeParam(cfg, func(d uri.Decoder) error {
+				var paramsDotRootVal string
+				if err := func() error {
+					val, err := d.DecodeValue()
+					if err != nil {
+						return err
+					}
+
+					c, err := conv.ToString(val)
+					if err != nil {
+						return err
+					}
+
+					paramsDotRootVal = c
+					return nil
+				}(); err != nil {
+					return err
+				}
+				params.Root.SetTo(paramsDotRootVal)
+				return nil
+			}); err != nil {
+				return err
+			}
+			if err := func() error {
+				if value, ok := params.Root.Get(); ok {
+					if err := func() error {
+						if err := (validate.String{
+							MinLength:     0,
+							MinLengthSet:  false,
+							MaxLength:     4096,
+							MaxLengthSet:  true,
+							Email:         false,
+							Hostname:      false,
+							Regex:         nil,
+							MinNumeric:    0,
+							MinNumericSet: false,
+							MaxNumeric:    0,
+							MaxNumericSet: false,
+						}).Validate(string(value)); err != nil {
+							return errors.Wrap(err, "string")
+						}
+						return nil
+					}(); err != nil {
+						return err
+					}
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		return params, &ogenerrors.DecodeParamError{
+			Name: "root",
+			In:   "query",
+			Err:  err,
+		}
+	}
 	// Decode path: id.
 	if err := func() error {
 		param := args[0]

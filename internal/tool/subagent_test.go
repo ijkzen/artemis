@@ -26,7 +26,7 @@ func (f *fakeSubagentStarter) StartSubagent(_ context.Context, req tool.Subagent
 	return f.outcome, f.err
 }
 
-func (f *fakeSubagentStarter) ResolveSubagentAgent(_ context.Context, _ string, agentID string) (string, error) {
+func (f *fakeSubagentStarter) ResolveSubagentAgent(_ context.Context, _, _ string, agentID string) (string, error) {
 	f.resolved = append(f.resolved, agentID)
 	if f.resolveErr != nil {
 		return "", f.resolveErr

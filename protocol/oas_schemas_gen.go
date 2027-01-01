@@ -622,6 +622,9 @@ func (s *AgentDefinitionToolAccessItem) UnmarshalText(data []byte) error {
 
 // Ref: #/components/schemas/AgentDefinitionWriteRequest
 type AgentDefinitionWriteRequest struct {
+	// Where to write — global agents dir (default) or `<selectedRoot>/.artemis/agents` for project
+	// scope.
+	Scope OptAgentDefinitionWriteRequestScope `json:"scope"`
 	// The agent's name, 3 to 50 letters, digits, or hyphens. The file name and ID lowercase it.
 	Name        string `json:"name"`
 	Description string `json:"description"`
@@ -636,6 +639,11 @@ type AgentDefinitionWriteRequest struct {
 	// The tool allowlist. Absent means every tool.
 	Tools  []string `json:"tools"`
 	Prompt string   `json:"prompt"`
+}
+
+// GetScope returns the value of Scope.
+func (s *AgentDefinitionWriteRequest) GetScope() OptAgentDefinitionWriteRequestScope {
+	return s.Scope
 }
 
 // GetName returns the value of Name.
@@ -671,6 +679,11 @@ func (s *AgentDefinitionWriteRequest) GetTools() []string {
 // GetPrompt returns the value of Prompt.
 func (s *AgentDefinitionWriteRequest) GetPrompt() string {
 	return s.Prompt
+}
+
+// SetScope sets the value of Scope.
+func (s *AgentDefinitionWriteRequest) SetScope(val OptAgentDefinitionWriteRequestScope) {
+	s.Scope = val
 }
 
 // SetName sets the value of Name.
@@ -751,6 +764,49 @@ func (s *AgentDefinitionWriteRequestMode) UnmarshalText(data []byte) error {
 		return nil
 	case AgentDefinitionWriteRequestModeAll:
 		*s = AgentDefinitionWriteRequestModeAll
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Where to write — global agents dir (default) or `<selectedRoot>/.artemis/agents` for project
+// scope.
+type AgentDefinitionWriteRequestScope string
+
+const (
+	AgentDefinitionWriteRequestScopeGlobal  AgentDefinitionWriteRequestScope = "global"
+	AgentDefinitionWriteRequestScopeProject AgentDefinitionWriteRequestScope = "project"
+)
+
+// AllValues returns all AgentDefinitionWriteRequestScope values.
+func (AgentDefinitionWriteRequestScope) AllValues() []AgentDefinitionWriteRequestScope {
+	return []AgentDefinitionWriteRequestScope{
+		AgentDefinitionWriteRequestScopeGlobal,
+		AgentDefinitionWriteRequestScopeProject,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s AgentDefinitionWriteRequestScope) MarshalText() ([]byte, error) {
+	switch s {
+	case AgentDefinitionWriteRequestScopeGlobal:
+		return []byte(s), nil
+	case AgentDefinitionWriteRequestScopeProject:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *AgentDefinitionWriteRequestScope) UnmarshalText(data []byte) error {
+	switch AgentDefinitionWriteRequestScope(data) {
+	case AgentDefinitionWriteRequestScopeGlobal:
+		*s = AgentDefinitionWriteRequestScopeGlobal
+		return nil
+	case AgentDefinitionWriteRequestScopeProject:
+		*s = AgentDefinitionWriteRequestScopeProject
 		return nil
 	default:
 		return errors.Errorf("invalid value: %q", data)
@@ -3942,18 +3998,71 @@ func (s *CreateSessionRequest) SetTitle(val OptString) {
 
 // Ref: #/components/schemas/CreateWorkspaceRequest
 type CreateWorkspaceRequest struct {
-	// Path of an existing directory. Symlinks are resolved.
-	Root string `json:"root"`
+	// Single-directory shorthand. Used only when `roots` is omitted and `root` is non-empty.
+	Root OptString `json:"root"`
+	// Project root directories (existing directories; symlinks are resolved, duplicates removed in order).
+	// Omit for a 0-root project unless `root` is given. Pass an empty array explicitly for a 0-root
+	// project.
+	Roots []string `json:"roots"`
+	// Primary root among `roots`. Defaults to `roots[0]` when non-empty. Must belong to `roots` when
+	// non-empty.
+	PrimaryRoot OptString `json:"primaryRoot"`
+	// Display name. Non-empty sets a manual name; omitted or empty follows the first root's base name (or
+	// `defaultName` for a 0-root project).
+	Name OptString `json:"name"`
+	// Fallback display name for a 0-root project when `name` is omitted or empty. Defaults to
+	// `New project`.
+	DefaultName OptString `json:"defaultName"`
 }
 
 // GetRoot returns the value of Root.
-func (s *CreateWorkspaceRequest) GetRoot() string {
+func (s *CreateWorkspaceRequest) GetRoot() OptString {
 	return s.Root
 }
 
+// GetRoots returns the value of Roots.
+func (s *CreateWorkspaceRequest) GetRoots() []string {
+	return s.Roots
+}
+
+// GetPrimaryRoot returns the value of PrimaryRoot.
+func (s *CreateWorkspaceRequest) GetPrimaryRoot() OptString {
+	return s.PrimaryRoot
+}
+
+// GetName returns the value of Name.
+func (s *CreateWorkspaceRequest) GetName() OptString {
+	return s.Name
+}
+
+// GetDefaultName returns the value of DefaultName.
+func (s *CreateWorkspaceRequest) GetDefaultName() OptString {
+	return s.DefaultName
+}
+
 // SetRoot sets the value of Root.
-func (s *CreateWorkspaceRequest) SetRoot(val string) {
+func (s *CreateWorkspaceRequest) SetRoot(val OptString) {
 	s.Root = val
+}
+
+// SetRoots sets the value of Roots.
+func (s *CreateWorkspaceRequest) SetRoots(val []string) {
+	s.Roots = val
+}
+
+// SetPrimaryRoot sets the value of PrimaryRoot.
+func (s *CreateWorkspaceRequest) SetPrimaryRoot(val OptString) {
+	s.PrimaryRoot = val
+}
+
+// SetName sets the value of Name.
+func (s *CreateWorkspaceRequest) SetName(val OptString) {
+	s.Name = val
+}
+
+// SetDefaultName sets the value of DefaultName.
+func (s *CreateWorkspaceRequest) SetDefaultName(val OptString) {
+	s.DefaultName = val
 }
 
 // Ref: #/components/schemas/CreateWorktreeRequest
@@ -9844,6 +9953,52 @@ func (o OptAgentDefinitionWriteRequestMode) Or(d AgentDefinitionWriteRequestMode
 	return d
 }
 
+// NewOptAgentDefinitionWriteRequestScope returns new OptAgentDefinitionWriteRequestScope with value set to v.
+func NewOptAgentDefinitionWriteRequestScope(v AgentDefinitionWriteRequestScope) OptAgentDefinitionWriteRequestScope {
+	return OptAgentDefinitionWriteRequestScope{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptAgentDefinitionWriteRequestScope is optional AgentDefinitionWriteRequestScope.
+type OptAgentDefinitionWriteRequestScope struct {
+	Value AgentDefinitionWriteRequestScope
+	Set   bool
+}
+
+// IsSet returns true if OptAgentDefinitionWriteRequestScope was set.
+func (o OptAgentDefinitionWriteRequestScope) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptAgentDefinitionWriteRequestScope) Reset() {
+	var v AgentDefinitionWriteRequestScope
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptAgentDefinitionWriteRequestScope) SetTo(v AgentDefinitionWriteRequestScope) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptAgentDefinitionWriteRequestScope) Get() (v AgentDefinitionWriteRequestScope, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptAgentDefinitionWriteRequestScope) Or(d AgentDefinitionWriteRequestScope) AgentDefinitionWriteRequestScope {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
 // NewOptAutomationRun returns new OptAutomationRun with value set to v.
 func NewOptAutomationRun(v AutomationRun) OptAutomationRun {
 	return OptAutomationRun{
@@ -11730,6 +11885,52 @@ func (o OptSessionInboxPauseReason) Or(d SessionInboxPauseReason) SessionInboxPa
 	return d
 }
 
+// NewOptSkillDefinitionWriteRequestScope returns new OptSkillDefinitionWriteRequestScope with value set to v.
+func NewOptSkillDefinitionWriteRequestScope(v SkillDefinitionWriteRequestScope) OptSkillDefinitionWriteRequestScope {
+	return OptSkillDefinitionWriteRequestScope{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptSkillDefinitionWriteRequestScope is optional SkillDefinitionWriteRequestScope.
+type OptSkillDefinitionWriteRequestScope struct {
+	Value SkillDefinitionWriteRequestScope
+	Set   bool
+}
+
+// IsSet returns true if OptSkillDefinitionWriteRequestScope was set.
+func (o OptSkillDefinitionWriteRequestScope) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptSkillDefinitionWriteRequestScope) Reset() {
+	var v SkillDefinitionWriteRequestScope
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptSkillDefinitionWriteRequestScope) SetTo(v SkillDefinitionWriteRequestScope) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptSkillDefinitionWriteRequestScope) Get() (v SkillDefinitionWriteRequestScope, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptSkillDefinitionWriteRequestScope) Or(d SkillDefinitionWriteRequestScope) SkillDefinitionWriteRequestScope {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
 // NewOptString returns new OptString with value set to v.
 func NewOptString(v string) OptString {
 	return OptString{
@@ -12000,6 +12201,52 @@ func (o OptUsageSource) Get() (v UsageSource, ok bool) {
 
 // Or returns value if set, or given parameter if does not.
 func (o OptUsageSource) Or(d UsageSource) UsageSource {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptWorkspacePrimaryRootStatus returns new OptWorkspacePrimaryRootStatus with value set to v.
+func NewOptWorkspacePrimaryRootStatus(v WorkspacePrimaryRootStatus) OptWorkspacePrimaryRootStatus {
+	return OptWorkspacePrimaryRootStatus{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptWorkspacePrimaryRootStatus is optional WorkspacePrimaryRootStatus.
+type OptWorkspacePrimaryRootStatus struct {
+	Value WorkspacePrimaryRootStatus
+	Set   bool
+}
+
+// IsSet returns true if OptWorkspacePrimaryRootStatus was set.
+func (o OptWorkspacePrimaryRootStatus) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptWorkspacePrimaryRootStatus) Reset() {
+	var v WorkspacePrimaryRootStatus
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptWorkspacePrimaryRootStatus) SetTo(v WorkspacePrimaryRootStatus) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptWorkspacePrimaryRootStatus) Get() (v WorkspacePrimaryRootStatus, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptWorkspacePrimaryRootStatus) Or(d WorkspacePrimaryRootStatus) WorkspacePrimaryRootStatus {
 	if v, ok := o.Get(); ok {
 		return v
 	}
@@ -13153,6 +13400,45 @@ func (s *PermissionResourceAdditional) init() PermissionResourceAdditional {
 		*s = m
 	}
 	return m
+}
+
+// Ref: #/components/schemas/PrepareWorkspaceSessionResponse
+type PrepareWorkspaceSessionResponse struct {
+	Workspace Workspace `json:"workspace"`
+	// Primary directory a new non-worktree session in this project will use.
+	Directory string `json:"directory"`
+	// Project roots other than `directory`, in order.
+	AdditionalDirectories []string `json:"additionalDirectories"`
+}
+
+// GetWorkspace returns the value of Workspace.
+func (s *PrepareWorkspaceSessionResponse) GetWorkspace() Workspace {
+	return s.Workspace
+}
+
+// GetDirectory returns the value of Directory.
+func (s *PrepareWorkspaceSessionResponse) GetDirectory() string {
+	return s.Directory
+}
+
+// GetAdditionalDirectories returns the value of AdditionalDirectories.
+func (s *PrepareWorkspaceSessionResponse) GetAdditionalDirectories() []string {
+	return s.AdditionalDirectories
+}
+
+// SetWorkspace sets the value of Workspace.
+func (s *PrepareWorkspaceSessionResponse) SetWorkspace(val Workspace) {
+	s.Workspace = val
+}
+
+// SetDirectory sets the value of Directory.
+func (s *PrepareWorkspaceSessionResponse) SetDirectory(val string) {
+	s.Directory = val
+}
+
+// SetAdditionalDirectories sets the value of AdditionalDirectories.
+func (s *PrepareWorkspaceSessionResponse) SetAdditionalDirectories(val []string) {
+	s.AdditionalDirectories = val
 }
 
 // Ref: #/components/schemas/ProjectionDrift
@@ -17111,11 +17397,19 @@ func (s *SkillDefinitionSource) UnmarshalText(data []byte) error {
 
 // Ref: #/components/schemas/SkillDefinitionWriteRequest
 type SkillDefinitionWriteRequest struct {
+	// Where to write — global skills dir (default) or `<selectedRoot>/.artemis/skills` for project
+	// scope.
+	Scope OptSkillDefinitionWriteRequestScope `json:"scope"`
 	// The skill's name, 3 to 50 letters, digits, or hyphens. The directory name and ID lowercase it.
 	Name        string `json:"name"`
 	Description string `json:"description"`
 	// The skill's instructions, the Markdown after the frontmatter.
 	Body string `json:"body"`
+}
+
+// GetScope returns the value of Scope.
+func (s *SkillDefinitionWriteRequest) GetScope() OptSkillDefinitionWriteRequestScope {
+	return s.Scope
 }
 
 // GetName returns the value of Name.
@@ -17133,6 +17427,11 @@ func (s *SkillDefinitionWriteRequest) GetBody() string {
 	return s.Body
 }
 
+// SetScope sets the value of Scope.
+func (s *SkillDefinitionWriteRequest) SetScope(val OptSkillDefinitionWriteRequestScope) {
+	s.Scope = val
+}
+
 // SetName sets the value of Name.
 func (s *SkillDefinitionWriteRequest) SetName(val string) {
 	s.Name = val
@@ -17146,6 +17445,49 @@ func (s *SkillDefinitionWriteRequest) SetDescription(val string) {
 // SetBody sets the value of Body.
 func (s *SkillDefinitionWriteRequest) SetBody(val string) {
 	s.Body = val
+}
+
+// Where to write — global skills dir (default) or `<selectedRoot>/.artemis/skills` for project
+// scope.
+type SkillDefinitionWriteRequestScope string
+
+const (
+	SkillDefinitionWriteRequestScopeGlobal  SkillDefinitionWriteRequestScope = "global"
+	SkillDefinitionWriteRequestScopeProject SkillDefinitionWriteRequestScope = "project"
+)
+
+// AllValues returns all SkillDefinitionWriteRequestScope values.
+func (SkillDefinitionWriteRequestScope) AllValues() []SkillDefinitionWriteRequestScope {
+	return []SkillDefinitionWriteRequestScope{
+		SkillDefinitionWriteRequestScopeGlobal,
+		SkillDefinitionWriteRequestScopeProject,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s SkillDefinitionWriteRequestScope) MarshalText() ([]byte, error) {
+	switch s {
+	case SkillDefinitionWriteRequestScopeGlobal:
+		return []byte(s), nil
+	case SkillDefinitionWriteRequestScopeProject:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *SkillDefinitionWriteRequestScope) UnmarshalText(data []byte) error {
+	switch SkillDefinitionWriteRequestScope(data) {
+	case SkillDefinitionWriteRequestScopeGlobal:
+		*s = SkillDefinitionWriteRequestScopeGlobal
+		return nil
+	case SkillDefinitionWriteRequestScopeProject:
+		*s = SkillDefinitionWriteRequestScopeProject
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
 }
 
 // Ref: #/components/schemas/SkillList
@@ -18232,10 +18574,21 @@ func (s *UpdateSessionRequest) SetAgent(val OptString) {
 // Ref: #/components/schemas/UpdateWorkspaceRequest
 type UpdateWorkspaceRequest struct {
 	BaseRevision int64 `json:"baseRevision"`
-	// Optional display-name alias. Empty restores the root's base name.
+	// Optional display-name alias. Empty restores automatic naming from the first root's base name.
 	Name OptString `json:"name"`
-	// Existing directory to use as the relocated canonical root.
+	// Legacy single-root relocation of the primary root. Rebases session directories beneath the old
+	// primary root and is refused while managed work is active. Prefer `roots`/`primaryRoot` for
+	// multi-directory edits.
 	Root OptString `json:"root"`
+	// Replace the project's root list (existing directories). Omitted leaves roots unchanged; an explicit
+	// empty array sets 0 roots. Editing roots never moves or rebases existing session directories and is
+	// allowed while sessions run. At most one `primaryRoot` (default: existing primary if still present,
+	// else first root).
+	Roots []string `json:"roots"`
+	// Primary root to select. When `roots` is omitted, selects among current roots; when given with
+	// `roots`, must belong to the new roots. Automatic names (not manually overridden) continue to follow
+	// the first root.
+	PrimaryRoot OptString `json:"primaryRoot"`
 }
 
 // GetBaseRevision returns the value of BaseRevision.
@@ -18253,6 +18606,16 @@ func (s *UpdateWorkspaceRequest) GetRoot() OptString {
 	return s.Root
 }
 
+// GetRoots returns the value of Roots.
+func (s *UpdateWorkspaceRequest) GetRoots() []string {
+	return s.Roots
+}
+
+// GetPrimaryRoot returns the value of PrimaryRoot.
+func (s *UpdateWorkspaceRequest) GetPrimaryRoot() OptString {
+	return s.PrimaryRoot
+}
+
 // SetBaseRevision sets the value of BaseRevision.
 func (s *UpdateWorkspaceRequest) SetBaseRevision(val int64) {
 	s.BaseRevision = val
@@ -18266,6 +18629,16 @@ func (s *UpdateWorkspaceRequest) SetName(val OptString) {
 // SetRoot sets the value of Root.
 func (s *UpdateWorkspaceRequest) SetRoot(val OptString) {
 	s.Root = val
+}
+
+// SetRoots sets the value of Roots.
+func (s *UpdateWorkspaceRequest) SetRoots(val []string) {
+	s.Roots = val
+}
+
+// SetPrimaryRoot sets the value of PrimaryRoot.
+func (s *UpdateWorkspaceRequest) SetPrimaryRoot(val OptString) {
+	s.PrimaryRoot = val
 }
 
 // Ref: #/components/schemas/Usage
@@ -18478,8 +18851,16 @@ func (s *UsageSource) UnmarshalText(data []byte) error {
 // Ref: #/components/schemas/Workspace
 type Workspace struct {
 	ID ID `json:"id"`
-	// Canonical absolute path of the current root directory.
+	// Canonical absolute path of the primary root directory, or empty string when the project has no
+	// roots.
 	Root string `json:"root"`
+	// All project root directories in stored order, at most one marked isPrimary.
+	Roots []WorkspaceRoot `json:"roots"`
+	// Live availability of the primary root; `available` for a 0-root project. Derived at read time, never
+	// persisted.
+	PrimaryRootStatus OptWorkspacePrimaryRootStatus `json:"primaryRootStatus"`
+	// True when the display name was manually chosen rather than following the first root's base name.
+	NameOverridden OptBool `json:"nameOverridden"`
 	// Effective display name; an optional alias or the base name of the root.
 	Name string `json:"name"`
 	// Monotone revision used for optimistic workspace updates.
@@ -18502,6 +18883,21 @@ func (s *Workspace) GetID() ID {
 // GetRoot returns the value of Root.
 func (s *Workspace) GetRoot() string {
 	return s.Root
+}
+
+// GetRoots returns the value of Roots.
+func (s *Workspace) GetRoots() []WorkspaceRoot {
+	return s.Roots
+}
+
+// GetPrimaryRootStatus returns the value of PrimaryRootStatus.
+func (s *Workspace) GetPrimaryRootStatus() OptWorkspacePrimaryRootStatus {
+	return s.PrimaryRootStatus
+}
+
+// GetNameOverridden returns the value of NameOverridden.
+func (s *Workspace) GetNameOverridden() OptBool {
+	return s.NameOverridden
 }
 
 // GetName returns the value of Name.
@@ -18537,6 +18933,21 @@ func (s *Workspace) SetID(val ID) {
 // SetRoot sets the value of Root.
 func (s *Workspace) SetRoot(val string) {
 	s.Root = val
+}
+
+// SetRoots sets the value of Roots.
+func (s *Workspace) SetRoots(val []WorkspaceRoot) {
+	s.Roots = val
+}
+
+// SetPrimaryRootStatus sets the value of PrimaryRootStatus.
+func (s *Workspace) SetPrimaryRootStatus(val OptWorkspacePrimaryRootStatus) {
+	s.PrimaryRootStatus = val
+}
+
+// SetNameOverridden sets the value of NameOverridden.
+func (s *Workspace) SetNameOverridden(val OptBool) {
+	s.NameOverridden = val
 }
 
 // SetName sets the value of Name.
@@ -18809,6 +19220,137 @@ func (s *WorkspaceFileListAdditional) init() WorkspaceFileListAdditional {
 	return m
 }
 
+// Ref: #/components/schemas/WorkspaceFileSearchEntry
+type WorkspaceFileSearchEntry struct {
+	// Base name of the file.
+	Name string `json:"name"`
+	// Canonical absolute path of the file.
+	Path string `json:"path"`
+	// Slash-separated path relative to the searched root.
+	RelativePath string `json:"relativePath"`
+	// Entry kind (`file` in this search).
+	Type WorkspaceFileSearchEntryType `json:"type"`
+}
+
+// GetName returns the value of Name.
+func (s *WorkspaceFileSearchEntry) GetName() string {
+	return s.Name
+}
+
+// GetPath returns the value of Path.
+func (s *WorkspaceFileSearchEntry) GetPath() string {
+	return s.Path
+}
+
+// GetRelativePath returns the value of RelativePath.
+func (s *WorkspaceFileSearchEntry) GetRelativePath() string {
+	return s.RelativePath
+}
+
+// GetType returns the value of Type.
+func (s *WorkspaceFileSearchEntry) GetType() WorkspaceFileSearchEntryType {
+	return s.Type
+}
+
+// SetName sets the value of Name.
+func (s *WorkspaceFileSearchEntry) SetName(val string) {
+	s.Name = val
+}
+
+// SetPath sets the value of Path.
+func (s *WorkspaceFileSearchEntry) SetPath(val string) {
+	s.Path = val
+}
+
+// SetRelativePath sets the value of RelativePath.
+func (s *WorkspaceFileSearchEntry) SetRelativePath(val string) {
+	s.RelativePath = val
+}
+
+// SetType sets the value of Type.
+func (s *WorkspaceFileSearchEntry) SetType(val WorkspaceFileSearchEntryType) {
+	s.Type = val
+}
+
+// Entry kind (`file` in this search).
+type WorkspaceFileSearchEntryType string
+
+const (
+	WorkspaceFileSearchEntryTypeFile      WorkspaceFileSearchEntryType = "file"
+	WorkspaceFileSearchEntryTypeDirectory WorkspaceFileSearchEntryType = "directory"
+)
+
+// AllValues returns all WorkspaceFileSearchEntryType values.
+func (WorkspaceFileSearchEntryType) AllValues() []WorkspaceFileSearchEntryType {
+	return []WorkspaceFileSearchEntryType{
+		WorkspaceFileSearchEntryTypeFile,
+		WorkspaceFileSearchEntryTypeDirectory,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s WorkspaceFileSearchEntryType) MarshalText() ([]byte, error) {
+	switch s {
+	case WorkspaceFileSearchEntryTypeFile:
+		return []byte(s), nil
+	case WorkspaceFileSearchEntryTypeDirectory:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *WorkspaceFileSearchEntryType) UnmarshalText(data []byte) error {
+	switch WorkspaceFileSearchEntryType(data) {
+	case WorkspaceFileSearchEntryTypeFile:
+		*s = WorkspaceFileSearchEntryTypeFile
+		return nil
+	case WorkspaceFileSearchEntryTypeDirectory:
+		*s = WorkspaceFileSearchEntryTypeDirectory
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/WorkspaceFileSearchList
+type WorkspaceFileSearchList struct {
+	Items           []WorkspaceFileSearchEntry `json:"items"`
+	AdditionalProps WorkspaceFileSearchListAdditional
+}
+
+// GetItems returns the value of Items.
+func (s *WorkspaceFileSearchList) GetItems() []WorkspaceFileSearchEntry {
+	return s.Items
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *WorkspaceFileSearchList) GetAdditionalProps() WorkspaceFileSearchListAdditional {
+	return s.AdditionalProps
+}
+
+// SetItems sets the value of Items.
+func (s *WorkspaceFileSearchList) SetItems(val []WorkspaceFileSearchEntry) {
+	s.Items = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *WorkspaceFileSearchList) SetAdditionalProps(val WorkspaceFileSearchListAdditional) {
+	s.AdditionalProps = val
+}
+
+type WorkspaceFileSearchListAdditional map[string]jx.Raw
+
+func (s *WorkspaceFileSearchListAdditional) init() WorkspaceFileSearchListAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
 // Ref: #/components/schemas/WorkspaceList
 type WorkspaceList struct {
 	Items []Workspace `json:"items"`
@@ -18948,6 +19490,84 @@ func (s *WorkspaceOverviewAdditional) init() WorkspaceOverviewAdditional {
 		*s = m
 	}
 	return m
+}
+
+// Live availability of the primary root; `available` for a 0-root project. Derived at read time, never
+// persisted.
+type WorkspacePrimaryRootStatus string
+
+const (
+	WorkspacePrimaryRootStatusAvailable   WorkspacePrimaryRootStatus = "available"
+	WorkspacePrimaryRootStatusMissing     WorkspacePrimaryRootStatus = "missing"
+	WorkspacePrimaryRootStatusUnavailable WorkspacePrimaryRootStatus = "unavailable"
+)
+
+// AllValues returns all WorkspacePrimaryRootStatus values.
+func (WorkspacePrimaryRootStatus) AllValues() []WorkspacePrimaryRootStatus {
+	return []WorkspacePrimaryRootStatus{
+		WorkspacePrimaryRootStatusAvailable,
+		WorkspacePrimaryRootStatusMissing,
+		WorkspacePrimaryRootStatusUnavailable,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s WorkspacePrimaryRootStatus) MarshalText() ([]byte, error) {
+	switch s {
+	case WorkspacePrimaryRootStatusAvailable:
+		return []byte(s), nil
+	case WorkspacePrimaryRootStatusMissing:
+		return []byte(s), nil
+	case WorkspacePrimaryRootStatusUnavailable:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *WorkspacePrimaryRootStatus) UnmarshalText(data []byte) error {
+	switch WorkspacePrimaryRootStatus(data) {
+	case WorkspacePrimaryRootStatusAvailable:
+		*s = WorkspacePrimaryRootStatusAvailable
+		return nil
+	case WorkspacePrimaryRootStatusMissing:
+		*s = WorkspacePrimaryRootStatusMissing
+		return nil
+	case WorkspacePrimaryRootStatusUnavailable:
+		*s = WorkspacePrimaryRootStatusUnavailable
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/WorkspaceRoot
+type WorkspaceRoot struct {
+	// Canonical absolute path of one project root directory.
+	Root string `json:"root"`
+	// True for the project's primary root directory.
+	IsPrimary bool `json:"isPrimary"`
+}
+
+// GetRoot returns the value of Root.
+func (s *WorkspaceRoot) GetRoot() string {
+	return s.Root
+}
+
+// GetIsPrimary returns the value of IsPrimary.
+func (s *WorkspaceRoot) GetIsPrimary() bool {
+	return s.IsPrimary
+}
+
+// SetRoot sets the value of Root.
+func (s *WorkspaceRoot) SetRoot(val string) {
+	s.Root = val
+}
+
+// SetIsPrimary sets the value of IsPrimary.
+func (s *WorkspaceRoot) SetIsPrimary(val bool) {
+	s.IsPrimary = val
 }
 
 // Ref: #/components/schemas/Worktree

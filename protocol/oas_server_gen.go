@@ -234,10 +234,11 @@ type Handler interface {
 	CreateSkillDefinition(ctx context.Context, req *SkillDefinitionWriteRequest, params CreateSkillDefinitionParams) (*SkillDefinition, error)
 	// CreateWorkspace implements createWorkspace operation.
 	//
-	// Registers an existing directory as a workspace. Symlinks are resolved; the canonical absolute path
-	// is the workspace's identity, and one root has at most one workspace. Errors: `400 invalid_root` when
-	// the path is not an existing directory, `409 workspace_exists` when its canonical root is already
-	// registered.
+	// Registers a project workspace with 0 or more directories (`roots`, `primaryRoot`, optional `name`)
+	// or the legacy single `root`. Symlinks are resolved and duplicate paths removed in order; nested
+	// paths and sharing the same directory across different projects are allowed. The project gets a fresh
+	// stable ID and never reuses an existing workspace. Errors: `400 invalid_root` when a root is not an
+	// existing directory, `400 invalid_primary_root` when `primaryRoot` is not among `roots`.
 	//
 	// POST /api/v1/workspaces
 	CreateWorkspace(ctx context.Context, req *CreateWorkspaceRequest) (*Workspace, error)
@@ -928,6 +929,17 @@ type Handler interface {
 	//
 	// PATCH /api/v1/workspaces/{id}/skill-definitions/{skill}
 	PatchSkillDefinition(ctx context.Context, req *SkillDefinitionPatch, params PatchSkillDefinitionParams) (*SkillDefinition, error)
+	// PrepareWorkspaceSession implements prepareWorkspaceSession operation.
+	//
+	// Resolves the directory a new session in this project starts in. An empty (0-root) project gets
+	// `<stateDir>/workspaces/<id>` created and recorded as its sole primary root; a configured primary
+	// root is only checked and never recreated. Fails with `409 primary_root_missing` when the primary
+	// root is deleted, moved, or not a directory, and `409 primary_root_unavailable` when it cannot be
+	// accessed. Does not create a session. Errors: `404 workspace_not_found`, `409 workspace_managed`,
+	// `409 primary_root_missing`, `409 primary_root_unavailable`.
+	//
+	// POST /api/v1/workspaces/{id}/prepare-session
+	PrepareWorkspaceSession(ctx context.Context, params PrepareWorkspaceSessionParams) (*PrepareWorkspaceSessionResponse, error)
 	// PromoteInboxItem implements promoteInboxItem operation.
 	//
 	// Makes the pending item the next one the session delivers: it appends `inbox.promoted`, interrupts a
@@ -1101,6 +1113,16 @@ type Handler interface {
 	//
 	// POST /api/v1/maintenance/projections
 	RunProjectionMaintenance(ctx context.Context, req *ProjectionMaintenanceRequest) (*ProjectionMaintenanceReport, error)
+	// SearchWorkspaceFiles implements searchWorkspaceFiles operation.
+	//
+	// Fuzzy/substring search over files inside one project root (`root` query parameter, default primary
+	// root; for worktree sessions the session `Directory` is also allowed when `sessionID` is passed).
+	// Ignores `.git` and respects `.gitignore`, returns up to `limit` entries (default 50, max 100).
+	// Errors: `404 workspace_not_found`, `400 invalid_root` when `root` is not an allowed root of this
+	// workspace.
+	//
+	// GET /api/v1/workspaces/{id}/files/search
+	SearchWorkspaceFiles(ctx context.Context, params SearchWorkspaceFilesParams) (*WorkspaceFileSearchList, error)
 	// SetAutomationEnabled implements setAutomationEnabled operation.
 	//
 	// Pauses an active task or resumes a paused one. Errors: `404 automation_not_found`,

@@ -57,7 +57,7 @@ func TestShellSidebarProjectMenuRenamesAndCopies(t *testing.T) {
 
 	rightClickSidebarRow(t, h.tt, "Project repo")
 	menu := h.tt.Menu()
-	for _, want := range []string{"New session in repo", "View files", "Rename project", "Change folder…", "Copy project path", "Delete project"} {
+	for _, want := range []string{"New session in repo", "View files · /repo", "Edit project", "Copy project path", "Delete project"} {
 		if !slices.Contains(menu, want) {
 			t.Errorf("the project menu is missing %q: %v", want, menu)
 		}
@@ -74,21 +74,26 @@ func TestShellSidebarProjectMenuRenamesAndCopies(t *testing.T) {
 	}
 
 	rightClickSidebarRow(t, h.tt, "Project repo")
-	if err := h.tt.ChooseMenuItem("Rename project"); err != nil {
-		t.Fatalf("start the project rename: %v", err)
+	if err := h.tt.ChooseMenuItem("Edit project"); err != nil {
+		t.Fatalf("open the edit project dialog: %v", err)
 	}
 	h.tt.Frame()
-	if h.d.wsRename != wireWorkspace || !h.tt.Focused("Project name") {
-		t.Fatalf("the project editor did not receive focus: rename=%q texts=%q", h.d.wsRename, h.tt.Texts())
+	if h.d.projectEditor == nil || !h.d.projectEditor.Editing || !h.tt.Focused("Project name") {
+		t.Fatalf("the project editor did not receive focus: %+v texts=%q", h.d.projectEditor, h.tt.Texts())
 	}
-	h.d.wsRenameDraft = "Renamed repo"
-	h.tt.Key(0, ui.KeyEnter)
+	h.d.projectEditor.Name = "Renamed repo"
+	h.d.projectEditor.NameEdited = true
+	h.tt.Frame()
+	if err := h.tt.Click("Save"); err != nil {
+		t.Fatalf("click Save in project editor: %v", err)
+	}
 	awaitPanel(t, h, func(_ *ui.Tester) bool {
 		body := h.fake.lastPost("/" + wireWorkspace)
 		return strings.Contains(body, `"name":"Renamed repo"`) && strings.Contains(body, `"baseRevision":1`)
-	}, "the project rename to reach the server")
-	if h.d.wsRename != "" {
-		t.Errorf("the project editor stayed open after Enter")
+	}, "the project name update to reach the server")
+	h.tt.Frame()
+	if h.d.projectEditor != nil || h.d.workspaceDialog {
+		t.Errorf("the project editor stayed open after Save")
 	}
 
 	h.fake.setRoute(http.MethodDelete, path, http.StatusNoContent, "")
@@ -275,7 +280,7 @@ func TestShellSidebarOpensProjectFilesWithoutASession(t *testing.T) {
 	h.tt.Frame()
 
 	rightClickSidebarRow(t, h.tt, "Project repo")
-	if err := h.tt.ChooseMenuItem("View files"); err != nil {
+	if err := h.tt.ChooseMenuItem("View files · /repo"); err != nil {
 		t.Fatalf("open the project files: %v", err)
 	}
 	awaitPanel(t, h, func(tt *ui.Tester) bool { return tt.HasText("main.go") },

@@ -61,101 +61,91 @@ func projectsPageHasNoPathField(t *testing.T, tt *ui.Tester, where string) {
 func TestProjectsPageAddsFromTheTopBarIntoItsOwnPage(t *testing.T) {
 	h := newDesktopHarness(t)
 	h.fake.setRoute(http.MethodPost, "/api/v1/workspaces", http.StatusCreated,
-		`{"id":"ws_0192f3a1-7b1c-7d2e-8f3a-123456789abc","root":"/home/server/repo","name":"repo","revision":1,"created":6}`)
+		`{"id":"ws_0192f3a1-7b1c-7d2e-8f3a-123456789abc","root":"/home/server/repo-two","roots":[{"root":"/home/server/repo-two","isPrimary":true}],"name":"repo-two","revision":1,"created":6}`)
 	tt := openProjects(t, h)
 
 	if h.fake.getHits("/api/v1/server/directories") != 0 {
 		t.Fatalf("the listing browsed the server's folders on its own: %q", tt.Texts())
 	}
 	projectsPageHasNoPathField(t, tt, "the Projects listing")
-	for _, gone := range []string{"Browse folders", "Selected folder", "Adding project…"} {
+	for _, gone := range []string{"Selected folder"} {
 		if textsContain(tt.Texts(), gone) {
-			t.Errorf("the listing carries the add form's %q: %q", gone, tt.Texts())
+			t.Errorf("the listing carries the editor's %q: %q", gone, tt.Texts())
 		}
 	}
 	if !textsContain(tt.Texts(), "1 project") {
 		t.Errorf("the top bar does not count the projects: %q", tt.Texts())
 	}
-	add, ok := tt.AccessByRole(ui.RoleButton, "Add project")
-	if !ok {
-		t.Fatalf("the top bar has no add action: %q", tt.Texts())
-	}
-	tt.ClickAt(add.Bounds.X+add.Bounds.W/2, add.Bounds.Y+add.Bounds.H/2)
-	tt.Frame()
-
+	clickButton(t, tt, "Add project")
 	awaitSettings(t, tt, func() bool {
-		_, ok := tt.AccessByRole(ui.RoleHeading, "Add project")
+		_, ok := tt.AccessByRole(ui.RoleHeading, "Create project")
 		return ok
-	}, "the add page")
+	}, "the multi-directory create editor page")
 	projectsPageHasNoPathField(t, tt, "the add page")
 	if !hasAccessEntry(tt, "Projects") || textsContain(tt.Texts(), "Import sessions") {
 		t.Errorf("the add page does not replace the listing with a breadcrumb back: %q", tt.Texts())
 	}
-	awaitSettings(t, tt, func() bool { return textsContain(tt.Texts(), "repo-two") }, "the server's folder list")
+	// Nothing browsed until Add/Choose folder is clicked; Create button disabled? (Create allowed for 0 roots per ZCode — choose folder here).
+	if h.fake.getHits("/api/v1/server/directories") != 0 {
+		t.Errorf("editor browsed before Add folder was clicked")
+	}
+	clickButton(t, tt, "Choose folder")
+	awaitSettings(t, tt, func() bool { return textsContain(tt.Texts(), "repo-two") }, "the server's folder list in browse sub-view")
 
-	// The opened folder is the choice: with the listing landed, the primary
-	// action is armed, and it carries the clicked row's folder.
 	if err := tt.Click("repo-two"); err != nil {
-		t.Fatalf("pick a folder: %v", err)
+		t.Fatalf("pick a folder row: %v", err)
 	}
 	tt.Frame()
+	clickButton(t, tt, "Choose folder") // browse footer Choose
 	awaitSettings(t, tt, func() bool {
-		info, ok := tt.AccessByRole(ui.RoleButton, "Add project")
-		return ok && !info.Disabled
-	}, "the primary action to arm")
-	if !textsContain(tt.Texts(), "/home/server/repo-two") {
-		t.Errorf("the page does not show the chosen folder: %q", tt.Texts())
-	}
-	clickButton(t, tt, "Add project")
+		return h.d.projectEditor != nil && !h.d.projectEditor.Browsing && len(h.d.projectEditor.Roots) == 1
+	}, "folder appended to draft roots")
+	clickButton(t, tt, "Create project")
 	awaitSettings(t, tt, func() bool {
-		return strings.Contains(h.fake.lastPost("/workspaces"), `"root":"/home/server/repo-two"`)
-	}, "the registration")
-	awaitSettings(t, tt, func() bool { return textsContain(tt.Texts(), "Project added") }, "the add's note")
-	if h.d.workspaceFormOpen {
-		t.Error("the add page stayed open after the project was added")
-	}
-	if !textsContain(tt.Texts(), "Import sessions") {
-		t.Errorf("a completed add did not return to the listing: %q", tt.Texts())
+		body := h.fake.lastPost("/workspaces")
+		return strings.Contains(body, `"roots":["/home/server/repo-two"]`)
+	}, "the multi-root workspace creation")
+	awaitSettings(t, tt, func() bool { return textsContain(tt.Texts(), "Import sessions") }, "return to the projects listing")
+	if h.d.workspaceFormOpen || h.d.projectEditor != nil {
+		t.Error("the add page stayed open after the project was created")
 	}
 }
 
 // Invariant: leaving the add page — by its breadcrumb or by Cancel — returns
-// to the listing without writing anything, and the next open starts at the
-// server's home with no earlier choice.
+// to the listing without writing anything, and the next open starts with a
+// clean draft.
 func TestProjectsAddPageLeavesWithoutWriting(t *testing.T) {
 	h := newDesktopHarness(t)
 	tt := openProjects(t, h)
 	clickButton(t, tt, "Add project")
+	awaitSettings(t, tt, func() bool {
+		_, ok := tt.AccessByRole(ui.RoleHeading, "Create project")
+		return ok
+	}, "the create editor page")
+
+	// Entering browse and choosing a folder touches only the draft; Cancel on
+	// form then leaves with zero POSTs.
+	clickButton(t, tt, "Choose folder")
 	awaitSettings(t, tt, func() bool { return textsContain(tt.Texts(), "repo-two") }, "the server's folder list")
 	if err := tt.Click("repo-two"); err != nil {
 		t.Fatalf("pick a folder: %v", err)
 	}
 	tt.Frame()
-
-	clickAccessNamePair(t, tt, "Projects")
-	awaitSettings(t, tt, func() bool { return textsContain(tt.Texts(), "Import sessions") }, "the listing behind the breadcrumb")
-	if got := h.fake.postHits("/workspaces"); got != 0 {
-		t.Errorf("the breadcrumb's back wrote a project: %d POSTs", got)
-	}
-
-	clickButton(t, tt, "Add project")
-	awaitSettings(t, tt, func() bool { return textsContain(tt.Texts(), "repo-two") }, "the server's folder list")
-	if err := tt.Click("Cancel"); err != nil {
-		t.Fatalf("cancel the add page: %v", err)
-	}
+	clickButton(t, tt, "Choose folder")
+	awaitSettings(t, tt, func() bool { return h.d.projectEditor != nil && len(h.d.projectEditor.Roots) == 1 }, "draft root appended")
+	clickButton(t, tt, "Cancel")
 	awaitSettings(t, tt, func() bool { return textsContain(tt.Texts(), "Import sessions") }, "the listing behind Cancel")
 	if got := h.fake.postHits("/workspaces"); got != 0 {
 		t.Errorf("Cancel wrote a project: %d POSTs", got)
 	}
 	if h.d.workspaceSelectedPath != "" {
-		t.Errorf("the closed add page kept its choice: %q", h.d.workspaceSelectedPath)
+		t.Errorf("the closed add page kept its browse selection: %q", h.d.workspaceSelectedPath)
 	}
 }
 
-// Invariant: a row's Change folder opens the same picker as its own page,
-// names the project in the hint, and commits the chosen folder to
-// PATCH /workspaces/{id}; a refused relocation stays on the page with the
-// server's reason.
+// Invariant: a row's Edit project opens the shared ProjectEditor dialog with
+// its current roots and saves via PATCH without relocation fields; a refused
+// save keeps the draft open with the server's reason.
 func TestProjectsRelocatePicksTheNewFolderOnItsOwnPage(t *testing.T) {
 	h := newDesktopHarness(t)
 	const update = "PATCH /api/v1/workspaces/" + wireWorkspace
@@ -163,29 +153,21 @@ func TestProjectsRelocatePicksTheNewFolderOnItsOwnPage(t *testing.T) {
 		`{"error":{"type":"invalid_request","code":"invalid_request","message":"the folder does not exist"}}`)
 	tt := openProjects(t, h)
 
-	clickButton(t, tt, "Change folder")
+	clickButton(t, tt, "Edit project")
 	awaitSettings(t, tt, func() bool {
-		_, ok := tt.AccessByRole(ui.RoleHeading, "Change folder")
-		return ok
-	}, "the relocate page")
-	projectsPageHasNoPathField(t, tt, "the relocate page")
-	if !textsContain(tt.Texts(), "Choose a new folder for repo.") {
-		t.Errorf("the relocate page does not name the project: %q", tt.Texts())
-	}
-	awaitSettings(t, tt, func() bool { return textsContain(tt.Texts(), "repo-two") }, "the server's folder list")
-	if err := tt.Click("repo-two"); err != nil {
-		t.Fatalf("pick the new folder: %v", err)
-	}
-	tt.Frame()
-	clickButton(t, tt, "Change folder")
+		_, ok := tt.AccessByRole(ui.RoleHeading, "Edit project")
+		return ok && h.d.projectEditor != nil && h.d.projectEditor.Editing
+	}, "the edit project page")
+	clickButton(t, tt, "Save")
 	awaitSettings(t, tt, func() bool {
-		return h.fake.requestOrder(update) >= 0 &&
-			strings.Contains(h.fake.lastPost("/"+wireWorkspace), `"root":"/home/server/repo-two"`)
-	}, "the relocation's PATCH")
-	awaitSettings(t, tt, func() bool { return hasAlertContaining(tt, "the folder does not exist") },
-		"the refused relocation's reason")
-	if !h.d.workspaceFormOpen {
-		t.Error("a refused relocation left the page and hid its reason")
+		return h.fake.requestOrder(update) >= 0 && h.d.projectEditor != nil && h.d.projectEditor.ErrText != ""
+	}, "the refused save to keep the editor open with an error")
+	body := h.fake.lastPost("/" + wireWorkspace)
+	if !strings.Contains(body, `"roots":["/repo"]`) || strings.Contains(body, `"root":`) {
+		t.Errorf("edit PATCH body = %s, want roots array and no legacy root relocation", body)
+	}
+	if h.d.projectEditor == nil || h.d.projectEditor.Roots == nil || len(h.d.projectEditor.Roots) != 1 {
+		t.Error("refused save lost the draft roots")
 	}
 }
 

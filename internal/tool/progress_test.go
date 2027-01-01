@@ -334,7 +334,7 @@ func (p *progressSubagentStarter) StartSubagent(_ context.Context, req tool.Suba
 	return p.outcome, nil
 }
 
-func (*progressSubagentStarter) ResolveSubagentAgent(_ context.Context, _, agentID string) (string, error) {
+func (*progressSubagentStarter) ResolveSubagentAgent(_ context.Context, _, _, agentID string) (string, error) {
 	return agentID, nil
 }
 

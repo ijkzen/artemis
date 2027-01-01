@@ -47,6 +47,10 @@ const (
 	RootReadOnly
 	// RootManagedWritable is a server-managed trusted writable root (e.g. memory).
 	RootManagedWritable
+	// RootAdditional is one of the session project's additional working
+	// directories: a trusted writable root for file and shell cwd checks that
+	// is neither the session cwd nor a server-managed memory root.
+	RootAdditional
 )
 
 // Root is one trusted directory. Roots are matched most-specific first, so a
@@ -73,6 +77,11 @@ type Options struct {
 	// may read and write without external_directory classification. Each
 	// target opens through os.Root at the matched root.
 	WritableRoots []string
+	// AdditionalRoots are the project roots other than the session's working
+	// directory (worktree-mapped for worktree sessions). They are trusted
+	// writable roots: paths inside them are internal, not external_directory.
+	// Non-existent paths canonicalize through their nearest existing parent.
+	AdditionalRoots []string
 }
 
 // Jail resolves paths for one session.
@@ -91,10 +100,16 @@ func New(opts Options) (*Jail, error) {
 		return nil, fmt.Errorf("pathjail: session directory: %w", err)
 	}
 	var workspaceRoot string
-	if !opts.ExcludeWorkspaceRoot {
+	if !opts.ExcludeWorkspaceRoot && opts.WorkspaceRoot != "" {
 		workspaceRoot, err = canonicalDirectory(opts.WorkspaceRoot)
 		if err != nil {
-			return nil, fmt.Errorf("pathjail: workspace root: %w", err)
+			// A deleted primary root must not disable a session whose own
+			// directory still exists; the workspace root simply stops
+			// being a trusted root until it returns.
+			if !errors.Is(err, fs.ErrNotExist) {
+				return nil, fmt.Errorf("pathjail: workspace root: %w", err)
+			}
+			workspaceRoot = ""
 		}
 	}
 
@@ -112,7 +127,7 @@ func New(opts Options) (*Jail, error) {
 		jail.roots = append(jail.roots, Root{Path: path, Kind: kind})
 	}
 	addRoot(sessionDir, RootSession)
-	if !opts.ExcludeWorkspaceRoot {
+	if workspaceRoot != "" {
 		addRoot(workspaceRoot, RootWorkspace)
 	}
 	for _, root := range opts.ReadOnlyRoots {
@@ -141,6 +156,20 @@ func New(opts Options) (*Jail, error) {
 			return nil, fmt.Errorf("pathjail: writable root: %w", err)
 		}
 		addRoot(canonical, RootManagedWritable)
+	}
+	for _, root := range opts.AdditionalRoots {
+		if strings.TrimSpace(root) == "" {
+			continue
+		}
+		abs, err := filepath.Abs(root)
+		if err != nil {
+			return nil, fmt.Errorf("pathjail: additional root: %w", err)
+		}
+		canonical, _, _, err := canonicalize(filepath.Clean(abs))
+		if err != nil {
+			return nil, fmt.Errorf("pathjail: additional root: %w", err)
+		}
+		addRoot(canonical, RootAdditional)
 	}
 	// Match the most specific root first, so a session or read-only root
 	// nested inside the workspace root is classified by the tighter boundary.

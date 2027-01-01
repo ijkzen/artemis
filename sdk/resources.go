@@ -62,16 +62,51 @@ func publicError(err error) error {
 	return toAPIError(api)
 }
 
-// CreateWorkspace registers an existing directory as a workspace and returns
-// it. The workspace keeps a stable ID across later root relocations. A root
-// that is already registered fails with a 409 APIError.
+// CreateWorkspace registers an existing directory as a single-root project
+// and returns it. Multiple projects may share the same directory root.
 func (c *Client) CreateWorkspace(ctx context.Context, root string) (*protocol.Workspace, error) {
+	return c.CreateWorkspaceWith(ctx, CreateWorkspaceOptions{Roots: []string{root}})
+}
+
+// CreateWorkspaceOptions describes a multi-directory project to create. An
+// explicit empty (non-nil) Roots slice creates a 0-root project.
+type CreateWorkspaceOptions struct {
+	Roots       []string
+	PrimaryRoot string
+	Name        string
+	DefaultName string
+}
+
+// CreateWorkspaceWith creates a project with 0..n directories.
+func (c *Client) CreateWorkspaceWith(ctx context.Context, opts CreateWorkspaceOptions) (*protocol.Workspace, error) {
 	api, err := c.generated()
 	if err != nil {
 		return nil, err
 	}
-	workspace, err := api.CreateWorkspace(ctx, &protocol.CreateWorkspaceRequest{Root: root})
+	req := &protocol.CreateWorkspaceRequest{Roots: opts.Roots}
+	if opts.PrimaryRoot != "" {
+		req.PrimaryRoot = protocol.NewOptString(opts.PrimaryRoot)
+	}
+	if opts.Name != "" {
+		req.Name = protocol.NewOptString(opts.Name)
+	}
+	if opts.DefaultName != "" {
+		req.DefaultName = protocol.NewOptString(opts.DefaultName)
+	}
+	workspace, err := api.CreateWorkspace(ctx, req)
 	return workspace, publicError(err)
+}
+
+// PrepareWorkspaceSession resolves and verifies the primary directory a new
+// session in this project starts in (initializing a 0-root project's default
+// directory). It does not create a session.
+func (c *Client) PrepareWorkspaceSession(ctx context.Context, id protocol.ID) (*protocol.PrepareWorkspaceSessionResponse, error) {
+	api, err := c.generated()
+	if err != nil {
+		return nil, err
+	}
+	res, err := api.PrepareWorkspaceSession(ctx, protocol.PrepareWorkspaceSessionParams{ID: id})
+	return res, publicError(err)
 }
 
 // ListWorkspacesRequest pages a workspace listing. The zero value is the
@@ -116,7 +151,13 @@ func (c *Client) GetWorkspace(ctx context.Context, id protocol.ID) (*protocol.Wo
 type UpdateWorkspaceRequest struct {
 	BaseRevision int64
 	Name         *string
-	Root         *string
+	// Root relocates the primary root with ADR-0010 session rebasing.
+	Root *string
+	// Roots replaces the project's directory list without moving session
+	// directories; nil leaves roots unchanged, pointer to empty slice clears.
+	Roots *[]string
+	// PrimaryRoot selects the primary root among roots (optional).
+	PrimaryRoot string
 }
 
 // UpdateWorkspace renames or relocates a workspace while preserving its ID.
@@ -131,6 +172,12 @@ func (c *Client) UpdateWorkspace(ctx context.Context, id protocol.ID, req Update
 	}
 	if req.Root != nil {
 		wire.Root = protocol.NewOptString(*req.Root)
+	}
+	if req.Roots != nil {
+		wire.Roots = *req.Roots
+	}
+	if req.PrimaryRoot != "" {
+		wire.PrimaryRoot = protocol.NewOptString(req.PrimaryRoot)
 	}
 	workspace, err := api.UpdateWorkspace(ctx, &wire, protocol.UpdateWorkspaceParams{ID: id})
 	return workspace, publicError(err)

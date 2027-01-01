@@ -83,6 +83,14 @@ func (s *Store) ListWorkspaces(ctx context.Context, cursor string, limit int) ([
 	}
 	page, next := trimPage(workspaces, limit,
 		func(w Workspace) (int64, string) { return w.CreatedMs, w.ID })
+	_ = rows.Close()
+	ptrs := make([]*Workspace, len(page))
+	for i := range page {
+		ptrs[i] = &page[i]
+	}
+	if err := attachWorkspaceRoots(ctx, s.Read, s.SchemaVersion, ptrs); err != nil {
+		return nil, "", err
+	}
 	return page, next, nil
 }
 

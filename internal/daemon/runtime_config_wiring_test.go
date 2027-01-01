@@ -152,7 +152,7 @@ func main() {
 	}
 
 	ctx := context.Background()
-	ws, err := api.CreateWorkspace(ctx, &protocol.CreateWorkspaceRequest{Root: workdir})
+	ws, err := api.CreateWorkspace(ctx, &protocol.CreateWorkspaceRequest{Root: protocol.NewOptString(workdir)})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -79,8 +79,15 @@ func TestMobileApprovalDenyWithFeedback(t *testing.T) {
 	}).byRolePrefix("textField", "Optional feedback")
 	// Tapping the input selects the feedback option row; setting its value
 	// fills the note binding directly.
-	mf.tapAt(area.Bounds.X+area.Bounds.Width/2, area.Bounds.Y+area.Bounds.Height/2)
-	mf.settle()
+	// Tap the feedback option row's left radio zone (not the input center, which
+	// focuses text without toggling the row) until the row is checked.
+	for attempt := 0; attempt < 3; attempt++ {
+		if r := mf.client.tree(mf.winID).byKey("approval-feedback"); r != nil && r.has("checked") {
+			break
+		}
+		mf.tapAt(area.Bounds.X+24, area.Bounds.Y+area.Bounds.Height/2)
+		mf.settle()
+	}
 	mf.client.actIDText(mf.winID, area.ID, "setValue", "skip the env file on mobile")
 	mf.settle()
 
@@ -251,8 +258,11 @@ func TestMobileQuestionCardSkipDismisses(t *testing.T) {
 		return s.byKey("question-options") != nil && s.byLabel("Dismiss") != nil
 	})
 	mf.pressLabel("Dismiss")
-	mf.waitTree(20*time.Second, "the skipped question card to close and turn to finish", func(s *treeSnapshot) bool {
-		return s.byKey("question-options") == nil && composerIdle(s) && s.hasText("moved on after skip")
+	// Bare question dismissal (no note) is OpenCode V2's control interrupt:
+	// the card closes, the tool card records no answer, and the turn stops
+	// instead of issuing another model call.
+	mf.waitTree(20*time.Second, "the skipped question card to close and turn to settle", func(s *treeSnapshot) bool {
+		return s.byKey("question-options") == nil && composerIdle(s) && s.hasText("No answer given")
 	})
 }
 

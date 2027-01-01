@@ -88,7 +88,7 @@ BETA AGENT PROMPT MARKER
 		t.Fatalf("protocol.NewClient: %v", err)
 	}
 
-	ws, err := api.CreateWorkspace(ctx, &protocol.CreateWorkspaceRequest{Root: wsRoot})
+	ws, err := api.CreateWorkspace(ctx, &protocol.CreateWorkspaceRequest{Root: protocol.NewOptString(wsRoot)})
 	if err != nil {
 		t.Fatalf("CreateWorkspace: %v", err)
 	}

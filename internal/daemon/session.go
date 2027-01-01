@@ -20,7 +20,15 @@ import (
 
 // CreateSession implements POST /api/v1/sessions.
 func (h *Handler) CreateSession(ctx context.Context, req *protocol.CreateSessionRequest) (*protocol.Session, error) {
-	session, err := h.store.CreateSession(ctx, string(req.WorkspaceID), req.Title.Or(""))
+	workspaceID := string(req.WorkspaceID)
+	if !protocol.IsLooseWorkspace(workspaceID) {
+		// Gate on primary root availability (and lazily initialize a 0-root
+		// project's default directory) before creating any session row.
+		if _, err := h.prepareProjectDirectory(ctx, workspaceID); err != nil {
+			return nil, err
+		}
+	}
+	session, err := h.store.CreateSession(ctx, workspaceID, req.Title.Or(""))
 	if err != nil {
 		return nil, notFound(err, "workspace_not_found", "workspace not found")
 	}

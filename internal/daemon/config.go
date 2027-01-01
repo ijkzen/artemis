@@ -226,7 +226,12 @@ func (h *Handler) watchWorkspace(root string) {
 }
 
 // unwatchWorkspace stops watching a deleted root.
-func (h *Handler) unwatchWorkspace(root string) {
+// unwatchWorkspace stops watching a root only when no other workspace still
+// references it in its project roots.
+func (h *Handler) unwatchWorkspace(ctx context.Context, root, exceptWorkspaceID string) {
+	if root == "" || h.workspaceRootStillUsed(ctx, root, exceptWorkspaceID) {
+		return
+	}
 	if h.config != nil {
 		h.config.UnwatchWorkspace(root)
 	}
@@ -244,6 +249,11 @@ func workspaceIDForRoot(ctx context.Context, store *state.Store, root string) st
 		for _, workspace := range workspaces {
 			if workspace.Root == root {
 				return workspace.ID
+			}
+			for _, r := range workspace.Roots {
+				if r.Root == root {
+					return workspace.ID
+				}
 			}
 		}
 		if next == "" {

@@ -71,26 +71,23 @@ func (m *Mobile) workspaceRowActions(c *ui.Context, server *clientcore.ServerCor
 	importBusy := m.workspaceImportBusy
 	m.mu.Unlock()
 	detailsLabel := msg(c, "settings.workspaces.details", nil)
-	renameLabel := msg(c, "settings.workspaces.rename", nil)
-	relocateLabel := msg(c, "settings.workspaces.relocate", nil)
+	editLabel := msg(c, "project.editor.edit", nil)
 	importLabel := msg(c, "settings.workspaces.import", nil)
 	deleteLabel := msg(c, "settings.workspaces.delete", nil)
 	ui.Column(c.Key("workspace-" + string(workspace.ID))).Gap(4).FillWidth().Children(func() {
 		ui.Text(c, workspace.Name).FontSize(14).SingleLine()
-		ui.Text(c, workspace.Root).Font("monospace").FontSize(12).
-			TextColor(t.TextMuted).SingleLine()
+		if workspace.Root != "" {
+			ui.Text(c, workspace.Root).Font("monospace").FontSize(12).
+				TextColor(t.TextMuted).SingleLine()
+		}
 		ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
 			if clientui.QuietIcon(c, "workspace-view-"+string(workspace.ID), detailsLabel, detailsLabel, icons.Info,
 				clientui.QuietIconOptions{Density: clientui.DensityComfortable}).Clicked() {
 				m.openWorkspaceEditor("overview", workspace)
 			}
-			if clientui.QuietIcon(c, "workspace-rename-"+string(workspace.ID), renameLabel, renameLabel, icons.Pencil,
+			if clientui.QuietIcon(c, "workspace-edit-"+string(workspace.ID), editLabel, editLabel, icons.Pencil,
 				clientui.QuietIconOptions{Density: clientui.DensityComfortable}).Clicked() {
-				m.openWorkspaceEditor("rename", workspace)
-			}
-			if clientui.QuietIcon(c, "workspace-relocate-"+string(workspace.ID), relocateLabel, relocateLabel, icons.FolderOpen,
-				clientui.QuietIconOptions{Density: clientui.DensityComfortable}).Clicked() {
-				m.openWorkspaceEditor("relocate", workspace)
+				m.openMobileProjectEditorEdit(workspace)
 			}
 			if clientui.QuietIcon(c, "workspace-import-"+string(workspace.ID), importLabel, importLabel, icons.Paperclip,
 				clientui.QuietIconOptions{Density: clientui.DensityComfortable}).

@@ -208,8 +208,9 @@ func (d *Desktop) agentsSettings(c *ui.Context) {
 		settingsNote(c, "settings.servers.none", nil)
 		return
 	}
+	listKey := d.defListKey(workspace, "agents")
 	d.mu.Lock()
-	list := d.agentList[workspace]
+	list := d.agentList[listKey]
 	err := d.agentErr
 	d.mu.Unlock()
 	if err != "" {
@@ -222,13 +223,14 @@ func (d *Desktop) agentsSettings(c *ui.Context) {
 		ui.Text(c, msg(c, "settings.agents.count", map[string]any{"count": len(list)})).
 			FontSize(clientui.SettingsIntroSize).TextColor(t.TextMuted)
 		ui.Spacer(c)
+		d.projectRootSelector(c, server, workspace, "agents")
 		refresh := ui.ButtonBase(c.Key("agents-refresh")).
 			Width(clientui.IconControlSize).Height(clientui.IconControlSize).Radius(6).Center().
 			Label(msg(c, "settings.agents.refresh", nil))
 		refresh.Children(func() { ui.Icon(c, icons.RefreshCw).FontSize(14).TextColor(t.TextMuted) })
 		if refresh.Clicked() {
 			d.mu.Lock()
-			clientcore.ResetFetchGate(&d.agentTried, workspace)
+			clientcore.ResetFetchGate(&d.agentTried, listKey)
 			d.mu.Unlock()
 		}
 		clientui.SearchField(c, clientui.SearchFieldOptions{
@@ -389,7 +391,7 @@ func (d *Desktop) agentRow(c *ui.Context, groupID, groupTitle string, agent agen
 	if ok {
 		workspace, hasWorkspace = d.settingsWorkspaceString(server)
 	}
-	editable := agent.editable() && ok && hasWorkspace
+	editable := (agent.editable() || (d.defExtraRoot(workspace, "agents") && agent.source == "file" && agent.scope == "project")) && ok && hasWorkspace
 	summaryLabel := d.agentToolsLabel(c, agent)
 	toolsToggleLabel := msg(c, "settings.agents.rowToolsToggle", map[string]any{
 		"agent": agent.name, "group": groupTitle, "summary": summaryLabel,
@@ -506,8 +508,9 @@ func (d *Desktop) openAgentForm(id string) {
 		server, _, ok := d.activeServer()
 		if ok {
 			if workspace, has := d.settingsWorkspaceString(server); has {
+				listKey := d.defListKey(workspace, "agents")
 				d.mu.Lock()
-				for _, agent := range d.agentList[workspace] {
+				for _, agent := range d.agentList[listKey] {
 					if agent.id == id {
 						form = agentEditForm{
 							name:         agent.name,
@@ -748,9 +751,10 @@ func (d *Desktop) agentOverridePicker(c *ui.Context, workspace string, agent age
 		func() (string, string) {
 			// Read the live list entry so optimistic updates and a refetch in
 			// the same build feed the chip and check mark.
+			listKey := d.defListKey(workspace, "agents")
 			d.mu.Lock()
 			defer d.mu.Unlock()
-			for _, listed := range d.agentList[workspace] {
+			for _, listed := range d.agentList[listKey] {
 				if listed.id == agent.id {
 					return listed.model, listed.thoughtLevel
 				}
@@ -967,17 +971,18 @@ func (d *Desktop) agentDeleteDialog(c *ui.Context) {
 // discipline the data pages share: the mark goes on before the fetch leaves,
 // and an error takes it off so a later build retries.
 func (d *Desktop) refreshAgents(server *clientcore.ServerCore, workspace string) {
+	listKey := d.defListKey(workspace, "agents")
 	d.mu.Lock()
-	tok, start := clientcore.BeginFetchGate(&d.agentTried, workspace, server.ConfigStamp())
+	tok, start := clientcore.BeginFetchGate(&d.agentTried, listKey, server.ConfigStamp())
 	d.mu.Unlock()
 	if !start {
 		return
 	}
 	go func() {
-		list, err := server.Connection().AgentDefinitions(context.Background(), workspace)
+		list, err := server.Connection().AgentDefinitions(context.Background(), workspace, d.defRootArgs(workspace, "agents")...)
 		d.onMain(func() {
 			d.mu.Lock()
-			if !clientcore.DoneFetchGate(&d.agentTried, workspace, tok) {
+			if !clientcore.DoneFetchGate(&d.agentTried, listKey, tok) {
 				d.mu.Unlock()
 				return
 			}
@@ -1026,7 +1031,7 @@ func (d *Desktop) refreshAgents(server *clientcore.ServerCore, workspace string)
 			if d.agentList == nil {
 				d.agentList = map[string][]agentView{}
 			}
-			d.agentList[workspace] = views
+			d.agentList[listKey] = views
 			d.mu.Unlock()
 		})
 	}()
@@ -1035,10 +1040,11 @@ func (d *Desktop) refreshAgents(server *clientcore.ServerCore, workspace string)
 // setAgentEnabled flips one profile's enabled state at once, so the switch
 // never rebounds, and lets the refetch carry the server's truth.
 func (d *Desktop) setAgentEnabled(workspace string, agent agentView, enabled bool) {
+	listKey := d.defListKey(workspace, "agents")
 	d.mu.Lock()
-	for i, listed := range d.agentList[workspace] {
+	for i, listed := range d.agentList[listKey] {
 		if listed.id == agent.id {
-			d.agentList[workspace][i].enabled = enabled
+			d.agentList[listKey][i].enabled = enabled
 			break
 		}
 	}
@@ -1048,13 +1054,13 @@ func (d *Desktop) setAgentEnabled(workspace string, agent agentView, enabled boo
 		return
 	}
 	go func() {
-		_, err := server.Connection().SetAgentEnabled(context.Background(), workspace, agent.id, enabled)
+		_, err := server.Connection().SetAgentEnabled(context.Background(), workspace, agent.id, enabled, d.defRootArgs(workspace, "agents")...)
 		d.onMain(func() {
 			d.mu.Lock()
 			if err != nil {
 				d.agentErr = err.Error()
 			}
-			clientcore.ResetFetchGate(&d.agentTried, workspace)
+			clientcore.ResetFetchGate(&d.agentTried, listKey)
 			d.mu.Unlock()
 		})
 	}()
@@ -1064,11 +1070,12 @@ func (d *Desktop) setAgentEnabled(workspace string, agent agentView, enabled boo
 // thought-level override at once, the row's optimistic flip, and lets the
 // refetch carry the server's truth.
 func (d *Desktop) setAgentOverride(workspace string, agent agentView, model, thought string) {
+	listKey := d.defListKey(workspace, "agents")
 	d.mu.Lock()
-	for i, listed := range d.agentList[workspace] {
+	for i, listed := range d.agentList[listKey] {
 		if listed.id == agent.id {
-			d.agentList[workspace][i].model = model
-			d.agentList[workspace][i].thoughtLevel = thought
+			d.agentList[listKey][i].model = model
+			d.agentList[listKey][i].thoughtLevel = thought
 			break
 		}
 	}
@@ -1078,13 +1085,13 @@ func (d *Desktop) setAgentOverride(workspace string, agent agentView, model, tho
 		return
 	}
 	go func() {
-		_, err := server.Connection().SetAgentOverride(context.Background(), workspace, agent.id, model, thought)
+		_, err := server.Connection().SetAgentOverride(context.Background(), workspace, agent.id, model, thought, d.defRootArgs(workspace, "agents")...)
 		d.onMain(func() {
 			d.mu.Lock()
 			if err != nil {
 				d.agentErr = err.Error()
 			}
-			clientcore.ResetFetchGate(&d.agentTried, workspace)
+			clientcore.ResetFetchGate(&d.agentTried, listKey)
 			d.mu.Unlock()
 		})
 	}()
@@ -1092,6 +1099,7 @@ func (d *Desktop) setAgentOverride(workspace string, agent agentView, model, tho
 
 // submitAgentForm creates or updates the profile. It runs off the UI thread.
 func (d *Desktop) submitAgentForm(server *clientcore.ServerCore, workspace, editing string) {
+	listKey := d.defListKey(workspace, "agents")
 	d.mu.Lock()
 	busy := d.agentFormBusy
 	d.mu.Unlock()
@@ -1110,6 +1118,9 @@ func (d *Desktop) submitAgentForm(server *clientcore.ServerCore, workspace, edit
 	if input.Model == "" {
 		input.ThoughtLevel = ""
 	}
+	if editing == "" && d.defExtraRoot(workspace, "agents") {
+		input.Scope = "project"
+	}
 	d.mu.Lock()
 	d.agentFormBusy = true
 	d.agentFormErr = ""
@@ -1117,9 +1128,9 @@ func (d *Desktop) submitAgentForm(server *clientcore.ServerCore, workspace, edit
 	go func() {
 		var err error
 		if editing != "" {
-			_, err = server.Connection().UpdateAgentDefinition(context.Background(), workspace, editing, input)
+			_, err = server.Connection().UpdateAgentDefinition(context.Background(), workspace, editing, input, d.defRootArgs(workspace, "agents")...)
 		} else {
-			_, err = server.Connection().CreateAgentDefinition(context.Background(), workspace, input)
+			_, err = server.Connection().CreateAgentDefinition(context.Background(), workspace, input, d.defRootArgs(workspace, "agents")...)
 		}
 		d.onMain(func() {
 			d.mu.Lock()
@@ -1130,7 +1141,7 @@ func (d *Desktop) submitAgentForm(server *clientcore.ServerCore, workspace, edit
 				return
 			}
 			d.agentFormOpen = false
-			clientcore.ResetFetchGate(&d.agentTried, workspace)
+			clientcore.ResetFetchGate(&d.agentTried, listKey)
 			d.mu.Unlock()
 		})
 	}()
@@ -1138,6 +1149,7 @@ func (d *Desktop) submitAgentForm(server *clientcore.ServerCore, workspace, edit
 
 // submitAgentDelete deletes the profile's file. It runs off the UI thread.
 func (d *Desktop) submitAgentDelete(server *clientcore.ServerCore, workspace, id string) {
+	listKey := d.defListKey(workspace, "agents")
 	d.mu.Lock()
 	busy := d.agentDeleteBusy
 	d.mu.Unlock()
@@ -1148,7 +1160,7 @@ func (d *Desktop) submitAgentDelete(server *clientcore.ServerCore, workspace, id
 	d.agentDeleteBusy = true
 	d.mu.Unlock()
 	go func() {
-		err := server.Connection().DeleteAgentDefinition(context.Background(), workspace, id)
+		err := server.Connection().DeleteAgentDefinition(context.Background(), workspace, id, d.defRootArgs(workspace, "agents")...)
 		d.onMain(func() {
 			d.mu.Lock()
 			d.agentDeleteBusy = false
@@ -1162,7 +1174,7 @@ func (d *Desktop) submitAgentDelete(server *clientcore.ServerCore, workspace, id
 			d.agentDeleteID = ""
 			d.agentFormOpen = false
 			d.agentFormEdit = ""
-			clientcore.ResetFetchGate(&d.agentTried, workspace)
+			clientcore.ResetFetchGate(&d.agentTried, listKey)
 			d.mu.Unlock()
 		})
 	}()

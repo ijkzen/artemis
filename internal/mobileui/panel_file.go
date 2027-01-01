@@ -3,6 +3,8 @@ package mobileui
 import (
 	"context"
 	"path"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -23,6 +25,10 @@ import (
 type mobileWorkspaceFile struct {
 	workspace string
 	path      string
+	root      string
+	sessionID string
+	kind      string
+	stateKey  string
 
 	loading bool
 	loaded  bool
@@ -39,56 +45,127 @@ func mobileWorkspaceFileKey(workspace, relPath string) string {
 	return workspace + "\x00" + relPath
 }
 
-// openWorkspaceFilePreview opens (or activates, deduped by relative path) the
-// file preview tab in the context panel and brings the panel on screen.
+func mobilePathInsideRoot(root, target string) (string, bool) {
+	rootSlash := strings.TrimSuffix(filepath.ToSlash(filepath.Clean(root)), "/")
+	targetSlash := filepath.ToSlash(filepath.Clean(target))
+	if rootSlash == "" {
+		return "", false
+	}
+	if targetSlash == rootSlash {
+		return "", true
+	}
+	prefix := rootSlash + "/"
+	if strings.HasPrefix(targetSlash, prefix) {
+		return strings.TrimPrefix(targetSlash, prefix), true
+	}
+	if strings.HasPrefix(strings.ToLower(targetSlash), strings.ToLower(prefix)) {
+		return strings.TrimPrefix(targetSlash, prefix), true
+	}
+	return "", false
+}
+
+func (m *Mobile) resolveMobileFileLoc(workspace, rawPath string) (stateKey, root, sessionID, reqPath, kind string) {
+	_, wsPrimary := m.workspaceInfo(workspace)
+	var wsRoots []string
+	server, _, hasServer := m.activeServer()
+	if hasServer && server != nil {
+		for _, item := range server.Workspaces() {
+			if string(item.ID) == workspace {
+				wsPrimary = item.Root
+				wsRoots = mobileWorkspaceRootPaths(item)
+				break
+			}
+		}
+	}
+	cwd := wsPrimary
+	if _, proj, ok := m.activeSession(); ok && string(proj.Session.WorkspaceID) == workspace && proj.Session.Directory != "" {
+		cwd = proj.Session.Directory
+		sessionID = string(proj.Session.ID)
+	}
+	var candidates []string
+	seen := map[string]bool{}
+	for _, r := range append([]string{cwd}, wsRoots...) {
+		if r != "" && !seen[r] {
+			seen[r] = true
+			candidates = append(candidates, r)
+		}
+	}
+	var abs string
+	if filepath.IsAbs(rawPath) || strings.HasPrefix(rawPath, string(filepath.Separator)) {
+		abs = filepath.Clean(rawPath)
+	} else {
+		abs = filepath.Join(cwd, filepath.FromSlash(rawPath))
+	}
+	for _, r := range candidates {
+		if rel, ok := mobilePathInsideRoot(r, abs); ok && rel != "" {
+			if r == wsPrimary {
+				return mobileWorkspaceFileKey(workspace, rel), "", sessionID, rel, clientui.WorkspaceFileTabKind(rel)
+			}
+			sk := mobileWorkspaceFileKey(r, rel)
+			absInRoot := filepath.Join(r, filepath.FromSlash(rel))
+			return sk, r, sessionID, absInRoot, clientui.WorkspaceFileTabKind(absInRoot)
+		}
+	}
+	return "", "", "", "", ""
+}
+
+// openWorkspaceFilePreview opens — or activates, deduped — a file preview tab
+// across all project roots (and worktree cwd when sessionID is present).
 func (m *Mobile) openWorkspaceFilePreview(rawPath string) {
 	m.syncMobilePanelWorkspace()
 	workspace := m.panelWorkspace()
 	if workspace == "" || rawPath == "" {
 		return
 	}
-	_, root := m.workspaceInfo(workspace)
-	rel := clientkit.WorkspaceRelativePath(root, rawPath)
-	if rel == "" || rel == "." {
+	stateKey, root, sessionID, reqPath, kind := m.resolveMobileFileLoc(workspace, rawPath)
+	if stateKey == "" || reqPath == "" {
 		return
 	}
 	m.mu.Lock()
 	if m.panelWFiles == nil {
 		m.panelWFiles = map[string]*mobileWorkspaceFile{}
 	}
-	key := mobileWorkspaceFileKey(workspace, rel)
-	if m.panelWFiles[key] == nil {
-		m.panelWFiles[key] = &mobileWorkspaceFile{workspace: workspace, path: rel}
+	if m.panelWFiles[stateKey] == nil {
+		m.panelWFiles[stateKey] = &mobileWorkspaceFile{workspace: workspace, path: reqPath,
+			root: root, sessionID: sessionID, kind: kind, stateKey: stateKey}
 	}
 	m.mu.Unlock()
-	m.openMobilePanelTab(clientui.WorkspaceFileTabKind(rel))
+	m.openMobilePanelTab(kind)
 }
 
-// ensureMobileWorkspaceFileTab resolves a wfile tab kind to its live state,
-// creating an unfetched entry for tabs restored from saved or recent lists.
+// ensureMobileWorkspaceFileTab resolves a wfile tab kind to its live state.
 func (m *Mobile) ensureMobileWorkspaceFileTab(kind string) *mobileWorkspaceFile {
-	rel, ok := clientui.WorkspaceFileTabPath(kind)
+	parsed, ok := clientui.WorkspaceFileTabPath(kind)
 	if !ok {
 		return nil
 	}
 	workspace := m.panelWorkspace()
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if m.panelWorkspaceKey != "" {
 		workspace = m.panelWorkspaceKey
 	}
+	m.mu.Unlock()
 	if workspace == "" {
 		return nil
 	}
+	stateKey, root, sessionID, reqPath, _ := m.resolveMobileFileLoc(workspace, parsed)
+	if stateKey == "" {
+		stateKey = mobileWorkspaceFileKey(workspace, parsed)
+		root = ""
+		sessionID = ""
+		reqPath = parsed
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if m.panelWFiles == nil {
 		m.panelWFiles = map[string]*mobileWorkspaceFile{}
 	}
-	key := mobileWorkspaceFileKey(workspace, rel)
-	if tab := m.panelWFiles[key]; tab != nil {
+	if tab := m.panelWFiles[stateKey]; tab != nil {
 		return tab
 	}
-	tab := &mobileWorkspaceFile{workspace: workspace, path: rel}
-	m.panelWFiles[key] = tab
+	tab := &mobileWorkspaceFile{workspace: workspace, path: reqPath, root: root,
+		sessionID: sessionID, kind: kind, stateKey: stateKey}
+	m.panelWFiles[stateKey] = tab
 	return tab
 }
 
@@ -122,7 +199,11 @@ func (m *Mobile) loadMobileWorkspaceFileTab(tab *mobileWorkspaceFile, conn *clie
 			edState.SoftWrap = true
 		}
 		m.mu.Lock()
-		live := m.panelWFiles[mobileWorkspaceFileKey(tab.workspace, tab.path)] == tab && tab.gen == gen
+		key := tab.stateKey
+		if key == "" {
+			key = mobileWorkspaceFileKey(tab.workspace, tab.path)
+		}
+		live := m.panelWFiles[key] == tab && tab.gen == gen
 		if live {
 			tab.loading = false
 			if err != nil {

@@ -170,9 +170,12 @@ func (c *Connection) Models(ctx context.Context, workspace protocol.ID, includeU
 // ListCommands reads a workspace's command definitions — the same catalog a
 // prompt's slash command expands through — by ID. The slash menu's entries
 // come from here.
-func (c *Connection) ListCommands(ctx context.Context, workspace protocol.ID) (*protocol.CommandList, error) {
+func (c *Connection) ListCommands(ctx context.Context, workspace protocol.ID, sessionID ...string) (*protocol.CommandList, error) {
 	var out protocol.CommandList
 	path := "/api/v1/workspaces/" + url.PathEscape(string(workspace)) + "/commands"
+	if len(sessionID) > 0 && sessionID[0] != "" {
+		path += "?sessionID=" + url.QueryEscape(sessionID[0])
+	}
 	if err := c.sendJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
 		return nil, err
 	}
@@ -182,9 +185,12 @@ func (c *Connection) ListCommands(ctx context.Context, workspace protocol.ID) (*
 // ListSkills reads a workspace's skill definitions — the same catalog the
 // skill tool activates through — by ID. The slash menu's skills section
 // comes from here.
-func (c *Connection) ListSkills(ctx context.Context, workspace protocol.ID) (*protocol.SkillList, error) {
+func (c *Connection) ListSkills(ctx context.Context, workspace protocol.ID, sessionID ...string) (*protocol.SkillList, error) {
 	var out protocol.SkillList
 	path := "/api/v1/workspaces/" + url.PathEscape(string(workspace)) + "/skills"
+	if len(sessionID) > 0 && sessionID[0] != "" {
+		path += "?sessionID=" + url.QueryEscape(sessionID[0])
+	}
 	if err := c.sendJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
 		return nil, err
 	}

@@ -103,7 +103,7 @@ func startPairEnv(t *testing.T, steps ...fake.Step) *pairEnv {
 
 func (e *pairEnv) workspace(t *testing.T) protocol.ID {
 	t.Helper()
-	ws, err := e.api.CreateWorkspace(context.Background(), &protocol.CreateWorkspaceRequest{Root: t.TempDir()})
+	ws, err := e.api.CreateWorkspace(context.Background(), &protocol.CreateWorkspaceRequest{Root: protocol.NewOptString(t.TempDir())})
 	if err != nil {
 		t.Fatalf("CreateWorkspace: %v", err)
 	}

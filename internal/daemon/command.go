@@ -42,7 +42,7 @@ func (h *Handler) ListWorkspaceCommands(ctx context.Context, params protocol.Lis
 	if h.contexts == nil {
 		return list, nil
 	}
-	set, err := h.contexts.Definitions(ctx, string(params.ID))
+	set, err := h.contexts.DefinitionsForSession(ctx, string(params.ID), string(params.SessionID.Or("")))
 	if err != nil {
 		return nil, notFound(err, "workspace_not_found", "workspace not found")
 	}
@@ -76,7 +76,7 @@ func (h *Handler) ListWorkspaceSkills(ctx context.Context, params protocol.ListW
 	if h.contexts == nil {
 		return list, nil
 	}
-	set, err := h.contexts.Definitions(ctx, string(params.ID))
+	set, err := h.contexts.DefinitionsForSession(ctx, string(params.ID), string(params.SessionID.Or("")))
 	if err != nil {
 		return nil, notFound(err, "workspace_not_found", "workspace not found")
 	}

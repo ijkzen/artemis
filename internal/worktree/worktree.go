@@ -219,7 +219,7 @@ func (m *Manager) Create(ctx context.Context, workspaceID string, opts CreateOpt
 	}
 	emit("[info] Starting worktree creation (detached)\n")
 
-	relCwd, err := m.relativeCwd(ctx, workspace.Root)
+	sourceRoot, relCwd, err := m.relativeCwd(ctx, workspace.Root)
 	if err != nil {
 		return nil, err
 	}
@@ -288,6 +288,7 @@ func (m *Manager) Create(ctx context.Context, workspaceID string, opts CreateOpt
 		Branch:      "",
 		BaseRef:     commit,
 		RelCwd:      relCwd,
+		SourceRoot:  sourceRoot,
 		State:       state.WorktreeStateCreating,
 	})
 	if err != nil {
@@ -374,12 +375,12 @@ func (m *Manager) allocatePath(parent, requested string, takenPaths map[string]b
 	return "", "", ErrNameExhausted
 }
 
-// relativeCwd returns workspaceRoot's slash-separated path inside the Git
-// repository toplevel, empty when workspaceRoot is the repository root.
-func (m *Manager) relativeCwd(ctx context.Context, workspaceRoot string) (string, error) {
+// relativeCwd returns the source Git repository toplevel and workspaceRoot's
+// slash-separated path inside it, empty when workspaceRoot is the toplevel.
+func (m *Manager) relativeCwd(ctx context.Context, workspaceRoot string) (string, string, error) {
 	out, err := m.git.run(ctx, workspaceRoot, "rev-parse", "--show-toplevel")
 	if err != nil {
-		return "", fmt.Errorf("%w: resolve repository toplevel: %v", ErrNotGit, err)
+		return "", "", fmt.Errorf("%w: resolve repository toplevel: %v", ErrNotGit, err)
 	}
 	top := strings.TrimSpace(string(out))
 	if resolved, rerr := filepath.EvalSymlinks(top); rerr == nil {
@@ -387,12 +388,12 @@ func (m *Manager) relativeCwd(ctx context.Context, workspaceRoot string) (string
 	}
 	rel, err := filepath.Rel(top, workspaceRoot)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", fmt.Errorf("worktree: workspace %s is outside repository %s", workspaceRoot, top)
+		return "", "", fmt.Errorf("worktree: workspace %s is outside repository %s", workspaceRoot, top)
 	}
 	if rel == "." {
-		return "", nil
+		return top, "", nil
 	}
-	return filepath.ToSlash(rel), nil
+	return top, filepath.ToSlash(rel), nil
 }
 
 func (m *Manager) isTreeAtCommit(ctx context.Context, repo, commit, relCwd string) (bool, error) {

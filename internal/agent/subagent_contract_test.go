@@ -163,7 +163,7 @@ func startContractRuntime(t *testing.T, store *state.Store, model provider.Provi
 	t.Helper()
 	return startRuntime(t, store, model, func(opts *agent.Options) {
 		opts.SystemPrompt = contractSystemPrompt(store, profiles)
-		opts.SubagentProfiles = func(context.Context, string) (map[string]definition.Agent, error) {
+		opts.SubagentProfiles = func(context.Context, string, string) (map[string]definition.Agent, error) {
 			return profiles, nil
 		}
 		opts.Model = "p/parent"
@@ -949,7 +949,7 @@ func TestSubagentBackgroundMarkerAgentSurvivesRestart(t *testing.T) {
 	}}
 	opts1 := agent.Options{
 		Provider: provider1,
-		SubagentProfiles: func(context.Context, string) (map[string]definition.Agent, error) {
+		SubagentProfiles: func(context.Context, string, string) (map[string]definition.Agent, error) {
 			return profiles, nil
 		},
 		SystemPrompt: contractSystemPrompt(store1, profiles),

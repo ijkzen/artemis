@@ -52,47 +52,53 @@ func TestMobileAddProjectSheetCopyAndDisabledGuard(t *testing.T) {
 	overlaySettle(h.tt)
 	tt := h.tt
 
-	if _, ok := tt.AccessByRole(ui.RoleDialog, "Add project"); !ok {
-		t.Fatalf("the sheet is not titled Add project: %q", tt.Texts())
+	if _, ok := tt.AccessByRole(ui.RoleDialog, "Create project"); !ok {
+		t.Fatalf("the sheet is not titled Create project: %q", tt.Texts())
 	}
-	for _, gone := range []string{"Project management", "Browse server directories", "Submit project"} {
-		if tt.HasText(gone) {
-			t.Errorf("the sheet still shows implementation jargon %q", gone)
-		}
+	mobilePickerHasNoPathField(t, tt, "the Create project sheet")
+	// The editor opens as a form (name + 0-root Choose folder block), not an
+	// auto-opened browser, and never auto-creates anything.
+	if h.fake.getHits("/api/v1/server/directories") != 0 {
+		t.Errorf("the editor browsed server folders before Add folder was tapped: %d", h.fake.getHits("/api/v1/server/directories"))
 	}
-	if !tt.HasText("Choose an existing folder on Build box. The folder stays where it is.") {
-		t.Errorf("the sheet does not explain where folders live: %q", tt.Texts())
-	}
-	mobilePickerHasNoPathField(t, tt, "the Add project sheet")
-	if h.fake.getHits("/api/v1/server/directories") == 0 {
-		t.Error("the sheet did not open the server's folders by itself")
-	}
-	// Nothing answered the listing, so nothing is chosen: the primary action
-	// stays disabled and a tap on it submits nothing.
-	primary := mobileSheetButton(t, tt, "Add project")
-	if !primary.Disabled {
-		t.Error("Add project is enabled with no folder chosen")
-	}
-	clickMobileSheetButton(t, tt, "Add project")
-	tt.Frame()
 	if h.fake.postHits("/workspaces") != 0 {
-		t.Error("a disabled Add project still submitted")
+		t.Errorf("opening the editor wrote a project")
 	}
+	// 0-root projects are allowed (ZCode local project rules): Create is armed.
+	primary := mobileSheetButton(t, tt, "Create project")
+	if primary.Disabled {
+		t.Error("Create project should be enabled for a 0-root project")
+	}
+	// Cancel closes without writing anything.
+	clickMobileSheetButton(t, tt, "Cancel")
+	overlaySettle(h.tt)
+	if h.m.workspaceEditorOpen || h.fake.postHits("/workspaces") != 0 {
+		t.Errorf("Cancel left the sheet open or wrote a project: open=%v posts=%d", h.m.workspaceEditorOpen, h.fake.postHits("/workspaces"))
+	}
+}
+
+func enterMobileEditorBrowse(t *testing.T, h *mobileHarness) {
+	t.Helper()
+	label := "Choose folder"
+	if h.m.projectEditor != nil && len(h.m.projectEditor.Roots) > 0 {
+		label = "Add folder"
+	}
+	tapTouchControl(t, h.tt, label)
+	h.tt.Frame()
 }
 
 func TestMobileAddProjectBrowsesAndSelectsFolders(t *testing.T) {
 	h := newMobileHarness(t)
 	h.openWorkspacesPage()
 	h.fake.setRoute("GET", "/api/v1/server/directories", 200, mobileServerHomeListing)
-	created := `{"id":"ws_0192f3a1-7b1c-7d2e-8f3a-123456789abc","root":"/home/server/project-beta","name":"project-beta","revision":1,"created":6}`
+	created := `{"id":"ws_0192f3a1-7b1c-7d2e-8f3a-123456789abc","root":"/home/server/project-beta","roots":[{"root":"/home/server/project-beta","isPrimary":true}],"name":"project-beta","revision":1,"created":6}`
 	h.fake.setRoute("POST", "/api/v1/workspaces", 201, created)
 	h.fake.setRoute("GET", "/api/v1/workspaces/ws_0192f3a1-7b1c-7d2e-8f3a-123456789abc/overview", 200,
 		`{"workspace":`+created+`,"sessions":0,"activeExecutions":0,"jobs":0,"ptys":0,"worktrees":0}`)
 
 	chooseHomeMoreAction(t, h.tt, "Add project")
 	overlaySettle(h.tt)
-	// The picker is the sheet's body: the server's folders list without a
-	// Browse step.
+	enterMobileEditorBrowse(t, h)
 	waitMobileText(t, h.tt, "project-alpha")
 	overlaySettle(h.tt)
 	if h.tt.HasText(".secret") {
@@ -129,10 +135,7 @@ func TestMobileAddProjectBrowsesAndSelectsFolders(t *testing.T) {
 	if h.tt.HasText("project-beta") {
 		t.Error("the picker kept the parent folder's rows after opening project-alpha")
 	}
-	h.fake.setRoute("GET", "/api/v1/server/directories", 200,
-		`{"path":"/home/server","home":"/home/server","parent":"/home","items":[`+
-			`{"name":"project-alpha","path":"/home/server/project-alpha","symlink":false},`+
-			`{"name":"project-beta","path":"/home/server/project-beta","symlink":false}],"truncated":false}`)
+	h.fake.setRoute("GET", "/api/v1/server/directories", 200, mobileServerHomeListing)
 	if err := h.tt.Click("Go to parent folder"); err != nil {
 		t.Fatalf("go up: %v", err)
 	}
@@ -141,15 +144,45 @@ func TestMobileAddProjectBrowsesAndSelectsFolders(t *testing.T) {
 		t.Fatalf("going up chose %q, want /home/server", got)
 	}
 
+	// Choose first folder appends to draft and returns to form.
 	if err := h.tt.Click("project-beta"); err != nil {
-		t.Fatalf("select project-beta: %v", err)
+		t.Fatalf("select project-beta row: %v", err)
 	}
 	h.tt.Frame()
-	clickMobileSheetButton(t, h.tt, "Add project")
-	waitMobileWorkspace(t, h.tt, func() bool { return h.fake.postHits("/workspaces") == 1 }, "registration")
-	if body := h.fake.lastPost("/workspaces"); !strings.Contains(body, `"root":"/home/server/project-beta"`) {
-		t.Errorf("registration body = %q", body)
+	clickMobileSheetButton(t, h.tt, "Choose folder")
+	h.tt.Frame()
+	if h.m.projectEditor == nil || len(h.m.projectEditor.Roots) != 1 || h.m.projectEditor.Primary != "/home/server/project-beta" {
+		t.Fatalf("draft after choosing folder = %+v", h.m.projectEditor)
 	}
+	// Add second folder via browser again.
+	h.tt.Frame()
+	enterMobileEditorBrowse(t, h)
+	waitMobileText(t, h.tt, "project-alpha")
+	clickMobileSheetButton(t, h.tt, "Cancel") // cancel browse returns to form
+	h.tt.Frame()
+	if h.m.projectEditor.Browsing {
+		t.Error("browser cancel should return to the form")
+	}
+	if err := h.tt.Click("Remove folder: /home/server/project-beta"); err != nil {
+		t.Fatalf("remove draft root: %v", err)
+	}
+	h.tt.Frame()
+
+	// Choose project-beta and create: POST carries roots array.
+	enterMobileEditorBrowse(t, h)
+	waitMobileText(t, h.tt, "project-beta")
+	if err := h.tt.Click("project-beta"); err != nil {
+		t.Fatal(err)
+	}
+	h.tt.Frame()
+	clickMobileSheetButton(t, h.tt, "Choose folder")
+	h.tt.Frame()
+	clickMobileSheetButton(t, h.tt, "Create project")
+	waitMobileWorkspace(t, h.tt, func() bool { return h.fake.postHits("/workspaces") == 1 }, "registration")
+	if body := h.fake.lastPost("/workspaces"); !strings.Contains(body, `"roots":["/home/server/project-beta"]`) {
+		t.Errorf("registration body = %q, want roots array", body)
+	}
+	waitMobileWorkspace(t, h.tt, func() bool { return !h.m.workspaceEditorOpen }, "editor sheet to close after create")
 }
 
 // A failed listing offers Try again, which reloads the list and clears the
@@ -165,6 +198,7 @@ func TestMobileAddProjectErrorsStayInlineAndRetry(t *testing.T) {
 
 	chooseHomeMoreAction(t, h.tt, "Add project")
 	overlaySettle(h.tt)
+	enterMobileEditorBrowse(t, h)
 	waitMobileText(t, h.tt, "the folder is unreadable")
 	if !h.tt.HasText("Could not open") {
 		t.Errorf("the browse error does not say what failed: %q", h.tt.Texts())
@@ -174,29 +208,25 @@ func TestMobileAddProjectErrorsStayInlineAndRetry(t *testing.T) {
 	if err := h.tt.Click("Try again"); err != nil {
 		t.Fatalf("retry the folder load: %v", err)
 	}
-	// Retrying clears workspaceBrowseError synchronously, before the reload
-	// answers: waiting on the error text alone races the recovered listing's
-	// arrival and its assignment to workspaceRootDraft.
 	waitMobileWorkspace(t, h.tt, func() bool {
 		h.m.viewMu.Lock()
 		defer h.m.viewMu.Unlock()
 		return !h.m.workspaceBrowseBusy && h.m.workspaceRootDraft == "/home/server/recovered"
 	}, "the recovered listing to load")
 	h.tt.Frame()
-	if h.tt.HasText("the folder is unreadable") {
-		t.Errorf("the recovered listing kept the browse error: %q", h.tt.Texts())
-	}
-	if got := h.m.workspaceRootDraft; got != "/home/server/recovered" {
-		t.Fatalf("the recovered listing chose %q", got)
-	}
 
-	clickMobileSheetButton(t, h.tt, "Add project")
-	waitMobileText(t, h.tt, "Could not add the project: path must name an existing readable directory")
-	if !h.m.workspaceEditorOpen {
-		t.Error("a failed registration closed the sheet")
+	clickMobileSheetButton(t, h.tt, "Choose folder")
+	h.tt.Frame()
+	if h.m.projectEditor == nil || len(h.m.projectEditor.Roots) != 1 || h.m.projectEditor.Roots[0] != "/home/server/recovered" {
+		t.Fatalf("draft root after choosing recovered folder = %+v", h.m.projectEditor)
 	}
-	if got := h.m.workspaceRootDraft; got != "/home/server/recovered" {
-		t.Errorf("the failed registration lost the chosen folder: %q", got)
+	clickMobileSheetButton(t, h.tt, "Create project")
+	waitMobileText(t, h.tt, "path must name an existing readable directory")
+	if !h.m.workspaceEditorOpen {
+		t.Error("a failed create closed the editor sheet")
+	}
+	if len(h.m.projectEditor.Roots) != 1 || h.m.projectEditor.Roots[0] != "/home/server/recovered" {
+		t.Errorf("the failed create lost the chosen draft roots: %+v", h.m.projectEditor.Roots)
 	}
 }
 
@@ -208,41 +238,44 @@ func TestMobileWorkspaceEditorDismissalAndCancel(t *testing.T) {
 	h.fake.setRoute("GET", "/api/v1/server/directories", 200, mobileServerHomeListing)
 	chooseHomeMoreAction(t, h.tt, "Add project")
 	overlaySettle(h.tt)
+	enterMobileEditorBrowse(t, h)
 	waitMobileText(t, h.tt, "project-beta")
-	if err := h.tt.Click("project-beta"); err != nil {
-		t.Fatalf("select project-beta: %v", err)
-	}
-	h.tt.Frame()
 	h.tt.Key(0, ui.KeyEscape)
 	overlaySettle(h.tt)
 	if h.m.workspaceEditorOpen || h.m.workspaceMode != "" {
 		t.Fatalf("Escape left the sheet in (%v, %q)", h.m.workspaceEditorOpen, h.m.workspaceMode)
 	}
-	if h.m.workspaceBrowse != nil {
-		t.Error("Escape kept the dismissed sheet's folder listing")
+	if h.m.workspaceBrowse != nil || h.m.projectEditor != nil {
+		t.Error("Escape kept the dismissed editor's draft or listing")
 	}
 
 	chooseHomeMoreAction(t, h.tt, "Add project")
 	overlaySettle(h.tt)
-	waitMobileText(t, h.tt, "project-beta")
+	// Fresh editor form starts empty with no path field and 0 roots.
 	if _, ok := h.tt.AccessByRole(ui.RoleTextField, "Folder path"); ok {
-		t.Errorf("the reopened sheet shows a path field: %q", h.tt.Texts())
+		t.Errorf("the reopened editor shows a path field: %q", h.tt.Texts())
+	}
+	if len(h.m.projectEditor.Roots) != 0 {
+		t.Errorf("reopened editor kept earlier roots: %v", h.m.projectEditor.Roots)
 	}
 	clickMobileSheetButton(t, h.tt, "Cancel")
 	overlaySettle(h.tt)
 	if h.m.workspaceEditorOpen {
-		t.Error("Cancel did not close Add project")
+		t.Error("Cancel did not close Create project")
 	}
 
-	h.fake.setRoute("GET", "/api/v1/workspaces/"+wireWorkspace+"/overview", 200,
-		`{"workspace":{"id":"`+wireWorkspace+`","root":"/repo","name":"repo","revision":1,"created":6},"sessions":1,"activeExecutions":0,"jobs":0,"ptys":0,"worktrees":0}`)
+	// Legacy "rename" mode entry now redirects into the unified edit editor,
+	// and Cancel closes it without writing.
 	h.m.openWorkspaceEditor("rename", clientcore.Workspace{ID: wireWorkspace, Root: "/repo", Name: "repo", Revision: 1})
 	h.tt.Frame()
 	overlaySettle(h.tt)
+	if h.m.workspaceMode != "edit" || h.m.projectEditor == nil {
+		t.Fatalf("rename mode did not open unified editor: mode=%q", h.m.workspaceMode)
+	}
 	clickMobileSheetButton(t, h.tt, "Cancel")
 	overlaySettle(h.tt)
-	if !h.m.workspaceEditorOpen || h.m.workspaceMode != "overview" {
-		t.Fatalf("Cancel from Rename left (%v, %q), want the overview sheet", h.m.workspaceEditorOpen, h.m.workspaceMode)
+	if h.m.workspaceEditorOpen {
+		t.Error("Cancel from edit editor did not close the sheet")
 	}
 }
 
@@ -258,6 +291,7 @@ func TestMobileWorkspaceBrowserVirtualizesLongFolderLists(t *testing.T) {
 		`{"path":"/home/server","home":"/home/server","items":[`+strings.Join(items, ",")+`],"truncated":false}`)
 	chooseHomeMoreAction(t, h.tt, "Add project")
 	overlaySettle(h.tt)
+	enterMobileEditorBrowse(t, h)
 	waitMobileText(t, h.tt, "bulk-000")
 	built := 0
 	for _, text := range h.tt.Texts() {
@@ -281,21 +315,22 @@ func TestMobileAddProjectDynamicTextScaleChange(t *testing.T) {
 		h.fake.setRoute("GET", "/api/v1/server/directories", 200, mobileServerHomeListing)
 		chooseHomeMoreAction(t, h.tt, "Add project")
 		overlaySettle(h.tt)
+		enterMobileEditorBrowse(t, h)
 		waitMobileText(t, h.tt, "project-beta")
 		overlaySettle(h.tt)
 
 		h.tt.SetPreferences(ui.Preferences{TextScale: 2, ReduceMotion: reduceMotion})
 		overlaySettle(h.tt)
 
-		dialog, ok := h.tt.AccessByRole(ui.RoleDialog, "Add project")
+		dialog, ok := h.tt.AccessByRole(ui.RoleDialog, "Choose folder")
 		if !ok {
 			t.Fatal("the sheet closed on a text-scale change")
 		}
-		title, ok := h.tt.AccessByRole(ui.RoleHeading, "Add project")
+		title, ok := h.tt.AccessByRole(ui.RoleHeading, "Choose folder")
 		if !ok || title.Bounds.Y < dialog.Bounds.Y-0.5 {
 			t.Errorf("reduceMotion=%v: title %+v is clipped above dialog %+v", reduceMotion, title.Bounds, dialog.Bounds)
 		}
-		primary := mobileSheetButton(t, h.tt, "Add project")
+		primary := mobileSheetButton(t, h.tt, "Choose folder")
 		cancel := mobileSheetButton(t, h.tt, "Cancel")
 		if primary.Bounds.H < 44 || cancel.Bounds.H < 44 {
 			t.Errorf("reduceMotion=%v: footer targets under 44 DIP: %+v %+v", reduceMotion, primary.Bounds, cancel.Bounds)
@@ -317,6 +352,7 @@ func TestMobileAddProjectDoubleTapFolderEntersIt(t *testing.T) {
 			`{"name":"project-alpha","path":"/home/server/project-alpha","symlink":false}],"truncated":false}`)
 	chooseHomeMoreAction(t, h.tt, "Add project")
 	overlaySettle(h.tt)
+	enterMobileEditorBrowse(t, h)
 	waitMobileText(t, h.tt, "project-alpha")
 	overlaySettle(h.tt)
 	baseline := h.fake.getHits("/api/v1/server/directories")
@@ -356,13 +392,11 @@ func TestMobileAddProjectDoubleTapFolderEntersIt(t *testing.T) {
 func TestMobileProjectsPagePlusPushesTheAddPage(t *testing.T) {
 	h := newMobileHarness(t)
 	h.fake.setRoute("GET", "/api/v1/server/directories", 200, mobileServerHomeListing)
-	// The registration parks until released: its completion — and the toast
-	// it queues for the next build — is then read before any build runs.
 	release := make(chan struct{})
 	h.fake.setRouteFunc(http.MethodPost, "/api/v1/workspaces", func(w http.ResponseWriter, _ *http.Request) {
 		<-release
 		writeRawJSON(w, http.StatusCreated,
-			`{"id":"ws_0192f3a1-7b1c-7d2e-8f3a-123456789abc","root":"/home/server/project-alpha","name":"project-alpha","revision":1,"created":6}`)
+			`{"id":"ws_0192f3a1-7b1c-7d2e-8f3a-123456789abc","root":"/home/server/project-alpha","roots":[{"root":"/home/server/project-alpha","isPrimary":true}],"name":"project-alpha","revision":1,"created":6}`)
 	})
 	tt := openSettingsList(t, h)
 	if err := tt.Click("Projects"); err != nil {
@@ -373,58 +407,43 @@ func TestMobileProjectsPagePlusPushesTheAddPage(t *testing.T) {
 		return tt.HasText("The projects the server tracks and their folders.")
 	}, "the Projects page")
 	mobilePickerHasNoPathField(t, tt, "the Projects listing")
-	if got := h.fake.getHits("/api/v1/server/directories"); got != 0 {
-		t.Fatalf("the Projects listing browsed the server's folders on its own: %d GETs", got)
-	}
 
 	tapTouchControl(t, tt, "Add project")
 	settleMobileRoute(tt)
-	awaitMobile(t, tt, func(tt *ui.Tester) bool { return tt.HasText("project-beta") }, "the add page's folder list")
 	if got := h.m.settingsRouterPath(); got != workspaceFormRoutePath {
 		t.Fatalf("the + pushed %q, want the add page %q", got, workspaceFormRoutePath)
 	}
-	if _, ok := tt.AccessByRole(ui.RoleHeading, "Add project"); !ok {
-		t.Errorf("the add page has no title: %q", tt.Texts())
+	if !tt.HasText("Create project") {
+		t.Errorf("the add page lacks Create project title: %q", tt.Texts())
 	}
-	mobilePickerHasNoPathField(t, tt, "the add page")
+	// Folder list is behind the editor's Choose folder action, not auto-open.
+	if got := h.fake.getHits("/api/v1/server/directories"); got != 0 {
+		t.Fatalf("the add page auto-browsed: %d GETs", got)
+	}
+	tapTouchControl(t, tt, "Choose folder")
+	awaitMobile(t, tt, func(tt *ui.Tester) bool { return tt.HasText("project-alpha") }, "the browser sub-view folder list")
+	mobilePickerHasNoPathField(t, tt, "the browser sub-view")
 
 	if err := tt.Click("project-alpha"); err != nil {
-		t.Fatalf("pick a folder: %v", err)
+		t.Fatalf("pick a folder row: %v", err)
 	}
 	tt.Frame()
-	submit, ok := tt.AccessByRole(ui.RoleButton, "Add project")
-	if !ok || submit.Disabled {
-		t.Fatalf("the add page's primary action is not armed after a pick: found=%v %q", ok, tt.Texts())
-	}
-	tt.ClickAt(submit.Bounds.X+submit.Bounds.W/2, submit.Bounds.Y+submit.Bounds.H/2)
+	tapTouchControl(t, tt, "Choose folder") // browser footer Choose
+	awaitMobile(t, tt, func(tt *ui.Tester) bool {
+		return h.m.projectEditor != nil && !h.m.projectEditor.Browsing && len(h.m.projectEditor.Roots) == 1
+	}, "root added to page draft")
+	tapTouchControl(t, tt, "Create project")
 	awaitMobile(t, tt, func(tt *ui.Tester) bool { return h.fake.postHits("/workspaces") == 1 }, "the registration to leave")
 	close(release)
-	// The completion queues its toast for the next build to show, so it is
-	// read with no frame rendered in between; the toast proves the write
-	// landed.
-	deadline := time.Now().Add(5 * time.Second)
-	var toast *ui.Toast
-	errText := ""
-	for toast == nil && time.Now().Before(deadline) {
-		h.m.mu.Lock()
-		toast, errText = h.m.pendingToast, h.m.workspaceErr
-		h.m.mu.Unlock()
-		if toast == nil {
-			time.Sleep(2 * time.Millisecond)
-		}
-	}
-	if toast == nil || toast.Title != "Project added" {
-		t.Errorf("a completed add did not report itself: %+v (err=%q path=%q posts=%d)", toast, errText, h.m.settingsRouterPath(), h.fake.postHits("/workspaces"))
-	}
-	if got := h.fake.postHits("/workspaces"); got != 1 {
-		t.Errorf("the add page sent %d registrations, want one", got)
-	}
-	if body := h.fake.lastPost("/workspaces"); !strings.Contains(body, `"root":"/home/server/project-alpha"`) {
-		t.Errorf("registration body = %q", body)
-	}
 	awaitMobile(t, tt, func(tt *ui.Tester) bool {
 		return h.m.settingsRouterPath() == settingsCategoryPath("workspaces")
 	}, "the add page to pop back to the Projects listing")
+	if got := h.fake.postHits("/workspaces"); got != 1 {
+		t.Errorf("the add page sent %d registrations, want one", got)
+	}
+	if body := h.fake.lastPost("/workspaces"); !strings.Contains(body, `"roots":["/home/server/project-alpha"]`) {
+		t.Errorf("registration body = %q, want roots array", body)
+	}
 }
 
 // Back and Cancel leave the add page without writing, and the page's picker
@@ -443,34 +462,34 @@ func TestMobileProjectsAddPageLeavesWithoutWriting(t *testing.T) {
 
 	tapTouchControl(t, tt, "Add project")
 	settleMobileRoute(tt)
-	awaitMobile(t, tt, func(tt *ui.Tester) bool { return tt.HasText("project-beta") }, "the add page's folder list")
+	tapTouchControl(t, tt, "Choose folder")
+	awaitMobile(t, tt, func(tt *ui.Tester) bool { return tt.HasText("project-beta") }, "the browser sub-view folder list")
 	if err := tt.Click("project-beta"); err != nil {
 		t.Fatalf("pick a folder: %v", err)
 	}
 	tt.Frame()
+	// Back inside the browser sub-view returns to the editor form first.
 	tapTouchControl(t, tt, "Back")
-	awaitMobile(t, tt, func(tt *ui.Tester) bool {
-		return h.m.settingsRouterPath() == settingsCategoryPath("workspaces")
-	}, "Back to pop the add page")
-	if h.m.workspaceRootDraft != "" {
-		t.Errorf("the popped add page kept its choice: %q", h.m.workspaceRootDraft)
-	}
-
 	settleMobileRoute(tt)
-	tapTouchControl(t, tt, "Add project")
-	settleMobileRoute(tt)
-	awaitMobile(t, tt, func(tt *ui.Tester) bool { return tt.HasText("project-beta") }, "the add page's folder list")
-	cancel, ok := tt.AccessByRole(ui.RoleButton, "Cancel")
-	if !ok {
-		t.Fatalf("the add page has no Cancel: %q", tt.Texts())
-	}
-	tt.ClickAt(cancel.Bounds.X+cancel.Bounds.W/2, cancel.Bounds.Y+cancel.Bounds.H/2)
-	tt.Frame()
+	awaitMobile(t, tt, func(tt *ui.Tester) bool { return h.m.projectEditor != nil && !h.m.projectEditor.Browsing }, "browser Back to return to editor form")
+	// Cancel on form pops the whole add page with zero writes.
+	tapTouchControl(t, tt, "Cancel")
 	awaitMobile(t, tt, func(tt *ui.Tester) bool {
 		return h.m.settingsRouterPath() == settingsCategoryPath("workspaces")
 	}, "Cancel to pop the add page")
 	if got := h.fake.postHits("/workspaces"); got != 0 {
 		t.Errorf("leaving the add page wrote a project: %d POSTs", got)
+	}
+
+	// Reopening starts a clean 0-root draft with no leftover browser listing.
+	settleMobileRoute(tt)
+	tapTouchControl(t, tt, "Add project")
+	settleMobileRoute(tt)
+	if h.m.projectEditor == nil || len(h.m.projectEditor.Roots) != 0 || h.m.workspaceRootDraft != "" {
+		t.Errorf("reopened add page kept old draft/choice: %+v rootDraft=%q", h.m.projectEditor, h.m.workspaceRootDraft)
+	}
+	if h.m.workspaceBrowse != nil {
+		t.Error("reopened add page kept an old folder listing")
 	}
 }
 

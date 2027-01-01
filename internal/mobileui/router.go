@@ -153,16 +153,21 @@ func (m *Mobile) settingsRouterPath() string {
 
 type pendingRouterNav struct {
 	settings bool   // true -> settings router, false -> sessions router
-	kind     string // "push", "replace", "back", "reset"
-	path     string
+	kind     string // "push", "replace", "back", "reset", "open-draft", "switch-draft"
+	path     string // route path, or workspace/project id for draft intents
+	extra    string // switch-draft: originating draft workspace id
 }
 
 // queueSessionsNav and queueSettingsNav record a navigation intent from a
 // background/m.onMain callback without touching ui.Router. m.view's
 // flushPendingRouterNav executes them on the UI thread before building.
-func (m *Mobile) queueSessionsNav(kind, path string) {
+func (m *Mobile) queueSessionsNav(kind, path string, extra ...string) {
+	op := pendingRouterNav{settings: false, kind: kind, path: path}
+	if len(extra) > 0 {
+		op.extra = extra[0]
+	}
 	m.mu.Lock()
-	m.pendingNavOps = append(m.pendingNavOps, pendingRouterNav{settings: false, kind: kind, path: path})
+	m.pendingNavOps = append(m.pendingNavOps, op)
 	m.mu.Unlock()
 }
 
@@ -206,6 +211,12 @@ func (m *Mobile) flushPendingRouterNav() {
 			m.popToWorkspaces()
 		case "finish-remove-server":
 			m.finishRemoveServer(op.path)
+		case "open-draft":
+			m.openDraft(op.path)
+		case "switch-draft":
+			if top, active := m.draftActive(); active && string(top.workspace) == op.extra {
+				m.selectDraftProjectNow(op.path)
+			}
 		}
 	}
 }

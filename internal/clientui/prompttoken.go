@@ -60,6 +60,39 @@ func PromptTokenRunes(kind PromptTokenKind, id string) int {
 	return 1 + utf8.RuneCountInString(id) + 1
 }
 
+// PromptFileTokenRuns builds the display runs for an `@file` mention: a file
+// glyph attachment followed by the base-name label tagged with its target
+// path (`file:<target>`).
+func PromptFileTokenRuns(label, target string) []richtext.Run {
+	if label == "" {
+		label = target
+	}
+	icon := &richtext.Attachment{
+		Width:  PromptGlyphSize + PromptIconGap,
+		Height: PromptGlyphSize,
+		Name:   BuildFileMentionMarkdown(label, target),
+		Data:   PromptIconData{Kind: PromptFileToken, ID: target},
+		Draw: func(p *ui.Painter, r ui.Rect) {
+			PaintPromptGlyph(p, r.X, r.Y, PromptFileToken, PromptTokenColor(PromptFileToken, p.Theme()))
+		},
+	}
+	return []richtext.Run{
+		{Text: string(richtext.ObjectReplacement), Attributes: richtext.Attributes{Attachment: icon}},
+		{Text: label, Attributes: richtext.Attributes{Tag: PromptFileToken.Tag(target)}},
+	}
+}
+
+// PromptFileTokenDoc is the text an `@file` picker inserts at the trigger word.
+func PromptFileTokenDoc(label, target string) richtext.Text {
+	runs := append(PromptFileTokenRuns(label, target), richtext.Run{Text: " "})
+	return richtext.TextOf(richtext.Paragraph{Runs: runs})
+}
+
+// PromptFileTokenRunes is how many runes PromptFileTokenDoc holds.
+func PromptFileTokenRunes(label string) int {
+	return 1 + utf8.RuneCountInString(label) + 1
+}
+
 // PromptDocument turns a canonical prompt into the composer's text: the
 // leading `/command` and every bounded `$skill` become token runs, as the
 // reference's prefill helpers build (LexicalChatInput.tsx:349-411).
@@ -74,6 +107,10 @@ func PromptDocument(text string) richtext.Text {
 	}
 	var runs []richtext.Run
 	for _, part := range parts {
+		if part.Kind == PromptFileToken {
+			runs = append(runs, PromptFileTokenRuns(part.Text, part.Target)...)
+			continue
+		}
 		if part.Token() {
 			runs = append(runs, PromptTokenRuns(part.Kind, part.Text)...)
 			continue
@@ -97,7 +134,11 @@ func CanonicalPrompt(t richtext.Text) string {
 			if run.Attributes.Attachment != nil {
 				continue
 			}
-			if kind, _, ok := PromptTokenOfTag(run.Attributes.Tag); ok {
+			if kind, tokenID, ok := PromptTokenOfTag(run.Attributes.Tag); ok {
+				if kind == PromptFileToken {
+					b.WriteString(BuildFileMentionMarkdown(run.Text, tokenID))
+					continue
+				}
 				b.WriteString(kind.sigil())
 			}
 			b.WriteString(run.Text)

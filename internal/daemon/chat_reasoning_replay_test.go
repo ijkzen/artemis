@@ -143,7 +143,7 @@ func TestDaemonOpenAIChatReasoningReplayAssembly(t *testing.T) {
 			}
 
 			ctx := context.Background()
-			ws, err := api.CreateWorkspace(ctx, &protocol.CreateWorkspaceRequest{Root: workdir})
+			ws, err := api.CreateWorkspace(ctx, &protocol.CreateWorkspaceRequest{Root: protocol.NewOptString(workdir)})
 			if err != nil {
 				t.Fatalf("CreateWorkspace: %v", err)
 			}

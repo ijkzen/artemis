@@ -268,6 +268,11 @@ func (d *Desktop) closePaneTab(index int) {
 	}
 	if rel, ok := clientui.WorkspaceFileTabPath(kind); ok {
 		delete(d.paneFiles, workspaceFileStateKey(d.paneWorkspace, rel))
+		for k, entry := range d.paneFiles {
+			if entry != nil && entry.kind == kind {
+				delete(d.paneFiles, k)
+			}
+		}
 	}
 	d.rememberClosedPaneTabLocked(kind)
 	d.paneTabs = append(d.paneTabs[:index], d.paneTabs[index+1:]...)

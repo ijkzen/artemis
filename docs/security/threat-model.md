@@ -35,7 +35,14 @@ These are the properties v1 claims and tests. Anything not listed here is not cl
   read or write outside the session's trusted roots without an explicit `external_directory` approval. `..`, absolute paths, symlinks and junctions,
   TOCTOU replacement, and platform path tricks do not bypass this. A hardlink placed inside
   the workspace is workspace content (WS-4); it is not a privilege boundary, because the
-  same account can reach the inode directly.
+  same account can reach the inode directly. Trusted roots for a session are its session
+  directory, the workspace primary root (except for managed worktree sessions), the session's
+  additional project roots (worktree-mapped for worktree sessions; the source main checkout
+  is never an additional root of its worktree sessions and stays external), read-only
+  Artemis roots (tool output / attachments), and managed writable memory roots
+  (ADR-0043). Additional project roots' `artemis.json*` (permissions, MCP, hooks) and
+  `AGENTS.md` are never loaded for sessions, so registering a folder as an additional root
+  cannot inject permission rules, MCP servers, hooks, or instructions.
 - **S3 — No unattended side effect.** Shell execution, external-directory access,
   sensitive-file access, MCP tool and resource calls, and subagent spawning are governed by the ordered
   rule set: a shipped default or a user-created rule may allow them, but no model output or

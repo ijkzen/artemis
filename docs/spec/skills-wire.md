@@ -15,7 +15,17 @@ the global configuration's `disabled` list removed. Each entry carries its
 `path` for file- and compat-sourced skills, and `enabled`.
 
 - `file` is a skill in a definition directory the server owns:
-  `<ConfigHome>/skills` (global) or `<root>/.artemis/skills` (project).
+  `<ConfigHome>/skills` (global) or `<root>/.artemis/skills` (project). An
+  optional `root` query parameter selects which of the workspace's project
+  roots is the `<root>` for listing and for item `PATCH`/`DELETE` (validated
+  against the workspace's canonical roots, else `400 invalid_root`; default
+  is the primary root). Sessions also load skills from their
+  `additionalDirectories`' top-level `.claude/skills`, `.agents/skills`, and
+  `.artemis/skills` as `<namespace>/<skillID>` without merging those
+  directories' `artemis.json`. `GET /api/v1/workspaces/{id}/skills` accepts an
+  optional `sessionID` query parameter and returns the session's activation
+  catalog (including those namespaced skills; without `sessionID` it uses the
+  primary root's additional roots).
 - `compat` is a skill read in place from a compatibility directory —
   `~/.claude/skills`, `~/.agents/skills`, and their workspace counterparts.
   It is never writable: the file belongs to the other tool.
@@ -38,6 +48,8 @@ pattern allows. A deeper-nested `SKILL.md` — its ID carries a slash — is
 listed but refused with `409 config_conflict`. Every write resolves the ID
 through the config resolution and uses the file path it discovered; no path
 is ever built from request input.
+
+Create also accepts optional `scope` (`global` default or `project`): `scope: "project"` with a non-empty `root` query parameter writes `<selectedRoot>/.artemis/skills/<name>/SKILL.md`. Settings pages expose a root selector when a project has more than one root (ADR-0043).
 
 - `POST /skill-definitions` renders `<name>/SKILL.md` — YAML frontmatter
   with `name` and `description` over the body — and parses it back before

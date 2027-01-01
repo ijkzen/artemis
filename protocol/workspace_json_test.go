@@ -15,7 +15,15 @@ import (
 // JSON without `model` must still decode.
 func TestWorkspaceEventDataStandardJSONMatchesWire(t *testing.T) {
 	t.Parallel()
-	base := protocol.Workspace{ID: "ws_1", Root: "/repo", Name: "repo", Revision: 1, Created: 1}
+	base := protocol.Workspace{
+		ID: "ws_1", Root: "/repo", Name: "repo", Revision: 1, Created: 1,
+		Roots: []protocol.WorkspaceRoot{
+			{Root: "/extra", IsPrimary: false},
+			{Root: "/repo", IsPrimary: true},
+		},
+		PrimaryRootStatus: protocol.NewOptWorkspacePrimaryRootStatus(protocol.WorkspacePrimaryRootStatusAvailable),
+		NameOverridden:    protocol.NewOptBool(false),
+	}
 	for _, model := range []string{"", "provider/model#high"} {
 		w := base
 		if model != "" {
@@ -28,6 +36,9 @@ func TestWorkspaceEventDataStandardJSONMatchesWire(t *testing.T) {
 		decodedC, err := protocol.DecodeEventData(protocol.EventWorkspaceCreated, protocol.EventVersion1, createdRaw)
 		if err != nil {
 			t.Fatalf("DecodeEventData created after json.Marshal (model %q): %v (json %s)", model, err, createdRaw)
+		}
+		if got := decodedC.(*protocol.WorkspaceCreatedData).Workspace; len(got.Roots) != 2 || got.Roots[0].Root != "/extra" || !got.Roots[1].IsPrimary || got.PrimaryRootStatus.Or("") != protocol.WorkspacePrimaryRootStatusAvailable {
+			t.Errorf("created round trip roots/status lost: %+v", got.Roots)
 		}
 		if got := decodedC.(*protocol.WorkspaceCreatedData).Workspace; got.Model.Or("") != model || got.Root != w.Root {
 			t.Errorf("created round trip workspace = %+v, want model %q", got, model)

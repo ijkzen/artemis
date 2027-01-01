@@ -86,7 +86,7 @@ const MaxEventDataBytes = 2 << 20 // 2 MiB
 // first durable event is session.created; the session record is that event's
 // projection. The session's directory is the workspace root.
 func (s *Store) CreateSession(ctx context.Context, workspaceID, title string) (*Session, error) {
-	workspace, err := s.GetWorkspace(ctx, workspaceID)
+	workspace, _, err := s.EnsureProjectPrimaryRoot(ctx, workspaceID)
 	if err != nil {
 		return nil, err
 	}

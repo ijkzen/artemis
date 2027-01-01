@@ -216,6 +216,9 @@ func (f *wireServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			`{"protocolVersion":"1.0.0","minClientVersion":"0.1.0","eventSchemaVersion":1,`+
 				`"capabilities":["worktrees"],"serverVersion":"wire","fingerprint":%q}`,
 			wireFingerprint))
+	case strings.HasSuffix(r.URL.Path, "/prepare-session") && r.Method == http.MethodPost:
+		writeRawJSON(w, http.StatusOK,
+			`{"workspace":{"id":"`+wireWorkspace+`","root":"/repo","name":"repo","revision":1,"created":5},"directory":"/repo","additionalDirectories":[]}`)
 	case r.URL.Path == "/api/v1/workspaces":
 		writeRawJSON(w, http.StatusOK,
 			`{"items":[{"id":"`+wireWorkspace+`","root":"/repo","name":"repo","revision":1,"created":5}]}`)

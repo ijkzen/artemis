@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/ijkzen/artemis/internal/clientcore"
+	"github.com/ijkzen/artemis/internal/clientkit"
 	"github.com/ijkzen/artemis/internal/clientui"
 )
 
@@ -73,7 +74,10 @@ type viewerSnapshot struct {
 // fetch goroutines mutate dirs, viewer, and refreshing through onMain under
 // the desktop lock.
 type panelFiles struct {
-	workspace      string
+	workspace string
+	// root is the project root directory this file tree lists (empty = the
+	// workspace's primary root).
+	root           string
 	dirs           map[string]*dirNode
 	open           map[string]bool
 	selected       string
@@ -109,7 +113,7 @@ func (d *Desktop) syncPanel() {
 	if d.panelWorkspace != "" {
 		workspace = d.panelWorkspace
 	}
-	if d.filesPanel != nil && d.filesPanel.workspace == workspace {
+	if d.filesPanel != nil && d.filesPanel.workspace == workspace && d.filesPanel.root == d.panelFilesRoot {
 		// A tree built while the pane was hidden has no root listing yet:
 		// opening the pane on the Files tab starts that fetch. A failed
 		// root keeps its node, so this does not retry every rebuild.
@@ -124,6 +128,7 @@ func (d *Desktop) syncPanel() {
 	}
 	d.filesPanel = &panelFiles{
 		workspace: workspace,
+		root:      d.panelFilesRoot,
 		dirs:      map[string]*dirNode{},
 		open:      map[string]bool{},
 		navOpen:   true,
@@ -146,12 +151,13 @@ func joinFileTreePath(dir, name string) string {
 // listDirectory reads every page of one directory, so the tree renders the
 // whole listing the way the reference's readdir does rather than exposing
 // the API's 200-entry pages as load-more rows.
-func listDirectory(server *clientcore.ServerCore, workspace, dirPath string) ([]panelEntry, string) {
+func listDirectory(server *clientcore.ServerCore, workspace, rootDir, dirPath string) ([]panelEntry, string) {
 	var entries []panelEntry
 	cursor := ""
+	scope := clientkit.FileScope{Root: rootDir}
 	for pages := 0; pages < 1000; pages++ {
 		list, err := server.Connection().ListWorkspaceFiles(context.Background(),
-			clientcore.ParseID(workspace), dirPath, cursor, 0)
+			clientcore.ParseID(workspace), dirPath, cursor, 0, scope)
 		if err != nil {
 			return nil, apiDetail(err)
 		}
@@ -222,7 +228,7 @@ func (d *Desktop) fetchDir(workspace, dirPath string, force, silent bool) {
 		return
 	}
 	go func() {
-		entries, errText := listDirectory(server, workspace, dirPath)
+		entries, errText := listDirectory(server, workspace, panel.root, dirPath)
 		d.onMain(func() {
 			var preload string
 			d.mu.Lock()
@@ -324,7 +330,7 @@ func (d *Desktop) refreshFiles(workspace string) {
 	}
 	go func() {
 		for _, job := range jobs {
-			entries, errText := listDirectory(server, workspace, job.path)
+			entries, errText := listDirectory(server, workspace, panel.root, job.path)
 			d.onMain(func() {
 				var preload string
 				d.mu.Lock()
@@ -405,9 +411,16 @@ func (d *Desktop) fetchFile(workspace string, viewer *fileViewer) {
 		return
 	}
 	gen := viewer.gen
+	d.mu.Lock()
+	rootDir := ""
+	if p := d.filesPanel; p != nil {
+		rootDir = p.root
+	}
+	d.mu.Unlock()
 	go func() {
 		page, err := server.Connection().WorkspaceFileContent(context.Background(),
-			clientcore.ParseID(workspace), viewer.path, "", clientui.FilesPreviewMaxBytes)
+			clientcore.ParseID(workspace), viewer.path, "", clientui.FilesPreviewMaxBytes,
+			clientkit.FileScope{Root: rootDir})
 		d.onMain(func() {
 			d.mu.Lock()
 			defer d.mu.Unlock()

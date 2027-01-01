@@ -3,6 +3,7 @@
 package e2e_test
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -222,11 +223,27 @@ func TestAgentProfileSelectionReachesModelRequest(t *testing.T) {
 				sawTitle = true
 			}
 			if strings.Contains(strings.Join(req.userTexts(), "\n"), "build the change") {
+				hasEnv := strings.Contains(req.System, "<env>")
+				for _, m := range req.Messages {
+					var text string
+					if json.Unmarshal(m.Content, &text) != nil {
+						text = string(m.Content)
+					}
+					if strings.Contains(text, "<env>") {
+						hasEnv = true
+					}
+				}
 				if !strings.Contains(req.System, "You are Artemis, an interactive CLI tool") ||
 					!strings.Contains(req.System, "# Tone and style") ||
-					!strings.Contains(req.System, "<env>") ||
+					!hasEnv ||
 					strings.Contains(req.System, "You are in Plan mode") {
-					t.Fatalf("main model system prompt is not aligned build prompt: %q", req.System[:min(len(req.System), 200)])
+					t.Fatalf("main model system prompt mismatch: len=%d artemis=%v tone=%v env=%v plan=%v tail=%q",
+						len(req.System),
+						strings.Contains(req.System, "You are Artemis, an interactive CLI tool"),
+						strings.Contains(req.System, "# Tone and style"),
+						strings.Contains(req.System, "<env>"),
+						strings.Contains(req.System, "You are in Plan mode"),
+						req.System[max(0, len(req.System)-300):])
 				}
 				sawBuild = true
 			}

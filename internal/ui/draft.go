@@ -104,6 +104,69 @@ func (d *Desktop) startDraft(workspace string) {
 	d.saveNavigation()
 }
 
+// prepareProjectDraft resolves the project's primary root on the server
+// (initializing a 0-root project's default directory and re-checking
+// availability) before entering its draft. On failure it keeps the current
+// session or draft and shows a short toast; a superseded or newer navigation
+// intent discards the late result. Loose Tasks bypass project preparation.
+func (d *Desktop) prepareProjectDraft(workspace string) {
+	server, _, ok := d.activeServer()
+	if !ok || workspace == "" || d.sessionCreating {
+		return
+	}
+	if clientcore.IsLooseWorkspace(clientcore.ParseID(workspace)) {
+		d.startDraft(workspace)
+		return
+	}
+	if d.draftWorkspace == workspace {
+		d.composer.focus()
+		return
+	}
+	d.mu.Lock()
+	d.prepareDraftGen++
+	gen := d.prepareDraftGen
+	d.mu.Unlock()
+	go func() {
+		_, err := server.Connection().PrepareWorkspaceSession(context.Background(), clientcore.ParseID(workspace))
+		d.onMain(func() {
+			d.mu.Lock()
+			if gen != d.prepareDraftGen {
+				d.mu.Unlock()
+				return
+			}
+			d.mu.Unlock()
+			if err != nil {
+				d.mu.Lock()
+				d.pendingToast = projectPrimaryToastError(err)
+				d.mu.Unlock()
+				return
+			}
+			d.startDraft(workspace)
+		})
+	}()
+}
+
+// takePendingToast consumes the next-frame toast queued by an async action.
+func (d *Desktop) takePendingToast() string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	toast := d.pendingToast
+	d.pendingToast = ""
+	return toast
+}
+
+func projectPrimaryToastError(err error) string {
+	if apiErr, ok := workspaceAPIError(err); ok {
+		switch apiErr.Code {
+		case "primary_root_missing":
+			return msgNow("project.primaryRootMissing", nil)
+		case "primary_root_unavailable":
+			return msgNow("project.primaryRootUnavailable", nil)
+		}
+	}
+	return apiDetail(err)
+}
+
 // ensureDraft opens a draft when the active server has workspaces but no
 // session is open. The reference layout has no session-less chooser page: a
 // workspace without a session is a draft, so the main area is one
@@ -320,7 +383,12 @@ func (d *Desktop) sendDraft(server *clientcore.ServerCore, serverID, workspace, 
 				d.sessionCreating = false
 				d.composer.sending = false
 				d.restoreDraft(workspace, text, files, rawModel, "", true)
-				d.sidebarError = msgNow("sidebar.createSessionFailed", map[string]any{"error": err.Error()})
+				if apiErr, ok := workspaceAPIError(err); ok && (apiErr.Code == "primary_root_missing" || apiErr.Code == "primary_root_unavailable") {
+					d.pendingToast = projectPrimaryToastError(err)
+					d.sidebarError = ""
+				} else {
+					d.sidebarError = msgNow("sidebar.createSessionFailed", map[string]any{"error": err.Error()})
+				}
 			})
 			return
 		}

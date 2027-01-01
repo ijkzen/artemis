@@ -54,7 +54,7 @@ func TestAutomationAPIAndManualDispatch(t *testing.T) {
 
 	root := t.TempDir()
 	resp, body := automationRequest(t, client, http.MethodPost, base+"/workspaces", token,
-		protocol.CreateWorkspaceRequest{Root: root})
+		&protocol.CreateWorkspaceRequest{Root: protocol.NewOptString(root)})
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("create workspace = %d %s", resp.StatusCode, body)
 	}

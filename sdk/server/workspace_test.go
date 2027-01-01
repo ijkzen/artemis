@@ -50,7 +50,7 @@ func wantAPIError(t *testing.T, err error, status int, code string) {
 	}
 }
 
-func TestWorkspaceRegistrationRejectsADuplicateCanonicalRoot(t *testing.T) {
+func TestWorkspaceRegistrationSharesCanonicalRootAcrossProjects(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
@@ -80,8 +80,15 @@ func TestWorkspaceRegistrationRejectsADuplicateCanonicalRoot(t *testing.T) {
 	if err := os.Symlink(root, alias); err != nil {
 		t.Skipf("cannot create symlinks here: %v", err)
 	}
-	_, err = client.CreateWorkspace(ctx, alias)
-	wantAPIError(t, err, http.StatusConflict, "workspace_exists")
+	// Multi-directory projects may share a canonical directory root while
+	// keeping distinct stable workspace IDs.
+	second, err := client.CreateWorkspace(ctx, alias)
+	if err != nil {
+		t.Fatalf("CreateWorkspace on a shared root = %v, want a second project", err)
+	}
+	if second.ID == workspace.ID || second.Root != canonical {
+		t.Errorf("second project = %+v, want distinct ID sharing %q", second, canonical)
+	}
 
 	stored, err := client.GetWorkspace(ctx, workspace.ID)
 	if err != nil {
@@ -91,8 +98,12 @@ func TestWorkspaceRegistrationRejectsADuplicateCanonicalRoot(t *testing.T) {
 		t.Errorf("stored = %+v, want %+v", *stored, *workspace)
 	}
 	list, err := client.ListWorkspaces(ctx, sdk.ListWorkspacesRequest{})
-	if err != nil || len(list.Items) != 1 || !reflect.DeepEqual(list.Items[0], *workspace) || list.NextCursor.IsSet() {
-		t.Errorf("ListWorkspaces = %+v, %v; want exactly the registered workspace", list, err)
+	if err != nil || len(list.Items) != 2 {
+		t.Fatalf("ListWorkspaces = %+v, %v; want the two registered projects", list, err)
+	}
+	ids := map[protocol.ID]bool{list.Items[0].ID: true, list.Items[1].ID: true}
+	if !ids[workspace.ID] || !ids[second.ID] {
+		t.Errorf("ListWorkspaces IDs = %v, want both %s and %s", ids, workspace.ID, second.ID)
 	}
 }
 

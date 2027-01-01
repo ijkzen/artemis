@@ -376,7 +376,7 @@ func TestOversizedRequestBodyIsRefused(t *testing.T) {
 
 	// The facade builds typed requests, so exceed the 1 MiB limit directly.
 	oversized, err := client.API().CreateWorkspace(ctx, &protocol.CreateWorkspaceRequest{
-		Root: "/" + strings.Repeat("x", 1<<20),
+		Root: protocol.NewOptString("/" + strings.Repeat("x", 1<<20)),
 	})
 	var status *protocol.ErrorStatusCode
 	if oversized != nil || !errors.As(err, &status) {

@@ -73,7 +73,7 @@ func TestResolvedModelEndpointEqualsTurnRuntime(t *testing.T) {
 		t.Fatalf("NewClient: %v", err)
 	}
 	ctx := context.Background()
-	ws, err := api.CreateWorkspace(ctx, &protocol.CreateWorkspaceRequest{Root: t.TempDir()})
+	ws, err := api.CreateWorkspace(ctx, &protocol.CreateWorkspaceRequest{Root: protocol.NewOptString(t.TempDir())})
 	if err != nil {
 		t.Fatalf("CreateWorkspace: %v", err)
 	}

@@ -25,7 +25,7 @@ func TestWorkspaceUpdateAndDirectoryBrowse(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	status, body := workspaceRequest(t, http.MethodPost, ts.URL+"/api/v1/workspaces", protocol.CreateWorkspaceRequest{Root: root})
+	status, body := workspaceRequest(t, http.MethodPost, ts.URL+"/api/v1/workspaces", &protocol.CreateWorkspaceRequest{Root: protocol.NewOptString(root)})
 	if status != http.StatusCreated {
 		t.Fatalf("create status = %d, body %s", status, body)
 	}

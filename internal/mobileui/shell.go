@@ -178,6 +178,15 @@ type Mobile struct {
 	attTextOpen      bool
 	attText          *textAttachment
 
+	projectEditor            *clientui.ProjectEditorDraft
+	lastOpenSheetMode        string
+	lastOpenSheetDraft       *clientui.ProjectEditorDraft
+	lastOpenSheetTarget      clientcore.ID
+	prepareDraftGen          uint64
+	filesPanelRoot           string
+	fileSearch               mobileFileSearchCache
+	defRootSel               map[string]string
+	defRootOpen              map[string]*bool
 	workspaceMode            string
 	workspaceTarget          clientcore.ID
 	workspaceRootDraft       string

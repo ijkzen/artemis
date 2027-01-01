@@ -91,8 +91,9 @@ func (d *Desktop) commandsSettings(c *ui.Context) {
 	if d.commandScope == "" {
 		d.commandScope = "user"
 	}
+	listKey := d.defListKey(workspace, "commands")
 	d.mu.Lock()
-	list := d.commandList[workspace]
+	list := d.commandList[listKey]
 	err := d.commandErr
 	scope := d.commandScope
 	search := strings.ToLower(strings.TrimSpace(d.commandSearch))
@@ -128,6 +129,7 @@ func (d *Desktop) commandsSettings(c *ui.Context) {
 				d.commandScope = choice
 				d.mu.Unlock()
 			})
+		d.projectRootSelector(c, server, workspace, "commands")
 		ui.Text(c, msg(c, "settings.commands.count", map[string]any{"count": len(filtered)})).
 			FontSize(clientui.SettingsIntroSize).TextColor(t.TextMuted)
 		ui.Spacer(c)
@@ -174,7 +176,7 @@ func (d *Desktop) commandsSettings(c *ui.Context) {
 			refresh.Children(func() { ui.Icon(c, icons.RefreshCw).FontSize(14).TextColor(t.TextMuted) })
 			if refresh.Clicked() {
 				d.mu.Lock()
-				clientcore.ResetFetchGate(&d.commandTried, workspace)
+				clientcore.ResetFetchGate(&d.commandTried, listKey)
 				d.mu.Unlock()
 			}
 			newCommand := ui.PrimaryButton(c, msg(c, "settings.commands.new", nil))
@@ -281,8 +283,9 @@ func (d *Desktop) openCommandForm(id string) {
 		server, _, ok := d.activeServer()
 		if ok {
 			if workspace, has := d.settingsWorkspaceString(server); has {
+				listKey := d.defListKey(workspace, "commands")
 				d.mu.Lock()
-				for _, command := range d.commandList[workspace] {
+				for _, command := range d.commandList[listKey] {
 					if command.id == id {
 						form = commandEditForm{
 							name:         command.id,
@@ -495,17 +498,18 @@ func (d *Desktop) commandDeleteDialog(c *ui.Context) {
 // tried-map discipline the data pages share: the mark goes on before the
 // fetch leaves, and an error takes it off so a later build retries.
 func (d *Desktop) refreshCommandDefinitions(server *clientcore.ServerCore, workspace string) {
+	listKey := d.defListKey(workspace, "commands")
 	d.mu.Lock()
-	tok, start := clientcore.BeginFetchGate(&d.commandTried, workspace, server.ConfigStamp())
+	tok, start := clientcore.BeginFetchGate(&d.commandTried, listKey, server.ConfigStamp())
 	d.mu.Unlock()
 	if !start {
 		return
 	}
 	go func() {
-		list, err := server.Connection().CommandDefinitions(context.Background(), workspace)
+		list, err := server.Connection().CommandDefinitions(context.Background(), workspace, d.defRootArgs(workspace, "commands")...)
 		d.onMain(func() {
 			d.mu.Lock()
-			if !clientcore.DoneFetchGate(&d.commandTried, workspace, tok) {
+			if !clientcore.DoneFetchGate(&d.commandTried, listKey, tok) {
 				d.mu.Unlock()
 				return
 			}
@@ -533,7 +537,7 @@ func (d *Desktop) refreshCommandDefinitions(server *clientcore.ServerCore, works
 			if d.commandList == nil {
 				d.commandList = map[string][]commandView{}
 			}
-			d.commandList[workspace] = views
+			d.commandList[listKey] = views
 			d.mu.Unlock()
 		})
 	}()
@@ -542,10 +546,11 @@ func (d *Desktop) refreshCommandDefinitions(server *clientcore.ServerCore, works
 // setCommandEnabled flips one command's enabled state at once, so the switch
 // never rebounds, and lets the refetch carry the server's truth.
 func (d *Desktop) setCommandEnabled(workspace string, command commandView, enabled bool) {
+	listKey := d.defListKey(workspace, "commands")
 	d.mu.Lock()
-	for i, listed := range d.commandList[workspace] {
+	for i, listed := range d.commandList[listKey] {
 		if listed.id == command.id {
-			d.commandList[workspace][i].enabled = enabled
+			d.commandList[listKey][i].enabled = enabled
 			break
 		}
 	}
@@ -555,13 +560,13 @@ func (d *Desktop) setCommandEnabled(workspace string, command commandView, enabl
 		return
 	}
 	go func() {
-		_, err := server.Connection().SetCommandEnabled(context.Background(), workspace, command.id, enabled)
+		_, err := server.Connection().SetCommandEnabled(context.Background(), workspace, command.id, enabled, d.defRootArgs(workspace, "commands")...)
 		d.onMain(func() {
 			d.mu.Lock()
 			if err != nil {
 				d.commandErr = err.Error()
 			}
-			clientcore.ResetFetchGate(&d.commandTried, workspace)
+			clientcore.ResetFetchGate(&d.commandTried, listKey)
 			d.mu.Unlock()
 			if err == nil {
 				d.invalidateSlashCatalog(workspace)
@@ -573,6 +578,7 @@ func (d *Desktop) setCommandEnabled(workspace string, command commandView, enabl
 // submitCommandForm creates or updates the command. It runs off the UI
 // thread.
 func (d *Desktop) submitCommandForm(server *clientcore.ServerCore, workspace, editing string) {
+	listKey := d.defListKey(workspace, "commands")
 	d.mu.Lock()
 	busy := d.commandFormBusy
 	d.mu.Unlock()
@@ -586,6 +592,9 @@ func (d *Desktop) submitCommandForm(server *clientcore.ServerCore, workspace, ed
 		Prompt:       strings.TrimSpace(d.commandForm.prompt),
 		Scope:        d.commandForm.scope,
 	}
+	if editing == "" && d.defExtraRoot(workspace, "commands") {
+		input.Scope = "project"
+	}
 	d.mu.Lock()
 	d.commandFormBusy = true
 	d.commandFormErr = ""
@@ -593,9 +602,9 @@ func (d *Desktop) submitCommandForm(server *clientcore.ServerCore, workspace, ed
 	go func() {
 		var err error
 		if editing != "" {
-			_, err = server.Connection().UpdateCommandDefinition(context.Background(), workspace, editing, input)
+			_, err = server.Connection().UpdateCommandDefinition(context.Background(), workspace, editing, input, d.defRootArgs(workspace, "commands")...)
 		} else {
-			_, err = server.Connection().CreateCommandDefinition(context.Background(), workspace, input)
+			_, err = server.Connection().CreateCommandDefinition(context.Background(), workspace, input, d.defRootArgs(workspace, "commands")...)
 		}
 		d.onMain(func() {
 			d.mu.Lock()
@@ -607,7 +616,7 @@ func (d *Desktop) submitCommandForm(server *clientcore.ServerCore, workspace, ed
 			}
 			d.commandFormOpen = false
 			d.commandFormEdit = ""
-			clientcore.ResetFetchGate(&d.commandTried, workspace)
+			clientcore.ResetFetchGate(&d.commandTried, listKey)
 			d.mu.Unlock()
 			if err == nil {
 				d.invalidateSlashCatalog(workspace)
@@ -618,6 +627,7 @@ func (d *Desktop) submitCommandForm(server *clientcore.ServerCore, workspace, ed
 
 // submitCommandDelete deletes the command's file. It runs off the UI thread.
 func (d *Desktop) submitCommandDelete(server *clientcore.ServerCore, workspace, id string) {
+	listKey := d.defListKey(workspace, "commands")
 	d.mu.Lock()
 	busy := d.commandDeleteBusy
 	d.mu.Unlock()
@@ -628,7 +638,7 @@ func (d *Desktop) submitCommandDelete(server *clientcore.ServerCore, workspace, 
 	d.commandDeleteBusy = true
 	d.mu.Unlock()
 	go func() {
-		err := server.Connection().DeleteCommandDefinition(context.Background(), workspace, id)
+		err := server.Connection().DeleteCommandDefinition(context.Background(), workspace, id, d.defRootArgs(workspace, "commands")...)
 		d.onMain(func() {
 			d.mu.Lock()
 			d.commandDeleteBusy = false
@@ -642,7 +652,7 @@ func (d *Desktop) submitCommandDelete(server *clientcore.ServerCore, workspace, 
 			d.commandDeleteID = ""
 			d.commandFormOpen = false
 			d.commandFormEdit = ""
-			clientcore.ResetFetchGate(&d.commandTried, workspace)
+			clientcore.ResetFetchGate(&d.commandTried, listKey)
 			d.mu.Unlock()
 			if err == nil {
 				d.invalidateSlashCatalog(workspace)
