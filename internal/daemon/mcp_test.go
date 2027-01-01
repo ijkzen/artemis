@@ -565,6 +565,30 @@ func mcpResourceHTTPServer(t *testing.T) string {
 	return ts.URL
 }
 
+// TestMCPResourcesEndpointReturnsEmptyListForToolOnlyServer proves the settings
+// "资源" endpoint answers 200 with an empty items list (rendered by clients as
+// "no resources") for a ready MCP server without the resources capability,
+// instead of a 500 internal_error.
+func TestMCPResourcesEndpointReturnsEmptyListForToolOnlyServer(t *testing.T) {
+	t.Parallel()
+
+	endpoint := mcpHTTPServer(t)
+	f := newMCPFixture(t, `{
+		"mcp": {"tavily": {"type": "http", "url": "`+endpoint+`"}}
+	}`, "")
+	status, body := f.request(t, http.MethodGet, "/api/v1/workspaces/"+f.workspace.ID+"/mcp/tavily/resources", "")
+	if status != http.StatusOK {
+		t.Fatalf("GET resources = %d (%s), want 200", status, body)
+	}
+	var list protocol.MCPResourceList
+	if err := json.Unmarshal(body, &list); err != nil {
+		t.Fatalf("decode MCPResourceList: %v (%s)", err, body)
+	}
+	if list.Items == nil || len(list.Items) != 0 {
+		t.Fatalf("items = %+v, want non-nil empty slice", list.Items)
+	}
+}
+
 // TestMCPResourceReadServesTextInlineOnly proves the read endpoint's inline
 // contract: text within the cap rides inline, oversized text arrives capped
 // with the truncation marker, and binary content — which has no honest inline

@@ -201,7 +201,14 @@ func (a *ToolAdapter) result(env *tool.Env, result *ToolResult) (*tool.Result, e
 	if err != nil {
 		raw = nil
 	}
-	return &tool.Result{Content: parts, Metadata: raw, Output: result.StructuredContent}, nil
+	// V2's runtime forbids Result.Output without a declared OutputSchema. Some
+	// MCP servers (e.g. tavily-proxy) omit outputSchema yet still attach
+	// structuredContent; surface their payload through Content text instead.
+	var structuredOutput json.RawMessage
+	if len(a.tool.OutputSchema) > 0 {
+		structuredOutput = result.StructuredContent
+	}
+	return &tool.Result{Content: parts, Metadata: raw, Output: structuredOutput}, nil
 }
 
 // storeMedia stores one binary part as an attachment owned by the call.

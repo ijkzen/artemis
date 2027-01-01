@@ -78,10 +78,6 @@ func TestMCPToolAdapterOutputSchemaAndProgress(t *testing.T) {
 			name: "structuredContent violating schema fails closed",
 			item: item, output: json.RawMessage(`{"answer":"not int"}`),
 		},
-		{
-			name: "undeclared structuredContent fails closed",
-			item: testTool(), output: json.RawMessage(`{"answer":1}`),
-		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -97,6 +93,127 @@ func TestMCPToolAdapterOutputSchemaAndProgress(t *testing.T) {
 				t.Errorf("failure = %+v result = %+v, want fail-closed tool_error", failure, result)
 			}
 		})
+	}
+}
+
+// TestMCPToolAdapterUnschemedStructuredContentUsesText proves a server sending
+// structuredContent without declaring outputSchema succeeds with text Content
+// and an empty Result.Output (V2's runtime forbids undeclared Output).
+func TestMCPToolAdapterUnschemedStructuredContentUsesText(t *testing.T) {
+	t.Parallel()
+
+	item := testTool()
+	caller := &fakeCaller{result: &mcp.ToolResult{
+		Content:           []mcp.Content{{Type: "text", Text: `{"results":[{"url":"https://example.com"}]}`}},
+		StructuredContent: json.RawMessage(`{"results":[{"url":"https://example.com"}]}`),
+	}}
+	adapter := mcp.NewToolAdapter("ws_1", caller, "tavily", item)
+	rt := tool.NewRuntime(tool.Options{Gate: mcpAllowGate{}, Tools: []tool.Tool{adapter}})
+	result, failure := rt.Execute(context.Background(), &tool.Env{WorkspaceID: "ws_1"},
+		tool.Call{ID: "call_unschemed", Name: item.ModelName, Input: json.RawMessage(`{}`)})
+	if failure != nil {
+		t.Fatalf("unschemed MCP call failed: %+v", failure)
+	}
+	if len(result.Output) != 0 {
+		t.Errorf("result.Output = %s, want empty without outputSchema", result.Output)
+	}
+	if len(result.Content) != 1 || !strings.Contains(result.Content[0].Text, `"results"`) {
+		t.Errorf("Content = %+v, want the server's JSON text", result.Content)
+	}
+}
+
+// TestMCPUnschemedStructuredContentOverWire reproduces tavily-proxy's exact wire
+// contract — tools without outputSchema returning content + structuredContent
+// (or structuredContent alone) — and runs both through the real Conn, MCP
+// ToolAdapter, and tool.Runtime.
+func TestMCPUnschemedStructuredContentOverWire(t *testing.T) {
+	t.Parallel()
+
+	textJSON := `{"results":[{"title":"Artemis"}]}`
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var req struct {
+			ID     json.RawMessage `json:"id"`
+			Method string          `json:"method"`
+		}
+		if json.Unmarshal(raw, &req) != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		if req.Method == "notifications/initialized" {
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		var result any
+		switch req.Method {
+		case "initialize":
+			result = map[string]any{
+				"protocolVersion": "2025-11-25",
+				"capabilities":    map[string]any{"tools": map[string]any{}},
+				"serverInfo":      map[string]any{"name": "tavily-proxy", "version": "0.1.0"},
+			}
+		case "tools/list":
+			result = map[string]any{"tools": []map[string]any{
+				{"name": "tavily_search", "inputSchema": map[string]any{"type": "object"}},
+				{"name": "tavily_bare", "inputSchema": map[string]any{"type": "object"}},
+			}}
+		case "tools/call":
+			if strings.Contains(string(raw), `"tavily_bare"`) {
+				result = map[string]any{
+					"content":           []any{},
+					"isError":           false,
+					"structuredContent": map[string]any{"results": []any{map[string]any{"title": "Artemis"}}},
+				}
+			} else {
+				result = map[string]any{
+					"content":           []map[string]any{{"type": "text", "text": textJSON}},
+					"isError":           false,
+					"structuredContent": map[string]any{"results": []map[string]any{{"title": "Artemis"}}},
+				}
+			}
+		default:
+			result = map[string]any{}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": result})
+	}))
+	t.Cleanup(ts.Close)
+
+	conn, err := mcp.Connect(context.Background(), mcp.ServerConfig{
+		Name: "tavily", Type: mcp.TypeHTTP, URL: ts.URL,
+	}, mcp.ConnectOptions{Guard: testGuard(), Timeout: 10 * time.Second})
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	tools, err := conn.ListTools(context.Background())
+	if err != nil {
+		t.Fatalf("ListTools: %v", err)
+	}
+	adapters := make([]tool.Tool, 0, len(tools))
+	for _, item := range tools {
+		adapters = append(adapters, mcp.NewToolAdapter("ws_1", connCaller{conn}, "tavily", item))
+	}
+	rt := tool.NewRuntime(tool.Options{Gate: mcpAllowGate{}, Tools: adapters})
+	for _, tc := range []struct {
+		name       string
+		wantSubstr string
+	}{
+		{name: "tavily_tavily_search", wantSubstr: textJSON},
+		{name: "tavily_tavily_bare", wantSubstr: `"title":"Artemis"`},
+	} {
+		res, failure := rt.Execute(context.Background(), &tool.Env{WorkspaceID: "ws_1", MessageID: "msg_1"},
+			tool.Call{ID: "call_" + tc.name, Name: tc.name, Input: json.RawMessage(`{}`)})
+		if failure != nil {
+			t.Fatalf("%s failed: %+v", tc.name, failure)
+		}
+		if len(res.Output) != 0 {
+			t.Errorf("%s Output = %s, want empty", tc.name, res.Output)
+		}
+		if len(res.Content) == 0 || !strings.Contains(res.Content[0].Text, tc.wantSubstr) {
+			t.Errorf("%s Content = %+v, want substring %q", tc.name, res.Content, tc.wantSubstr)
+		}
 	}
 }
 

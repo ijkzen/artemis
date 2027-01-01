@@ -1,6 +1,7 @@
 package mcp_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -13,6 +14,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -358,6 +360,116 @@ func TestHTTPClientListsAndReadsResources(t *testing.T) {
 	}
 	if len(capped) != artemismcp.MaxToolTextBytes {
 		t.Errorf("capped text = %d bytes, want %d", len(capped), artemismcp.MaxToolTextBytes)
+	}
+}
+
+// resourcelessHTTPServer serves a tool-only MCP server. When advertise is true
+// the server claims the resources capability, and every resources/list call is
+// answered with JSON-RPC -32601 ("未知方法: resources/list", Tavily's wire reply).
+// It returns the endpoint and a counter of received resources/list calls.
+func resourcelessHTTPServer(t *testing.T, advertise bool) (string, *atomic.Int32) {
+	t.Helper()
+	opts := &mcp.ServerOptions{Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	if advertise {
+		opts.Capabilities = &mcp.ServerCapabilities{Resources: &mcp.ResourceCapabilities{}}
+	}
+	server := mcp.NewServer(&mcp.Implementation{Name: "tools-only", Version: "1.0.0"}, opts)
+	server.AddTool(&mcp.Tool{
+		Name:        "search",
+		Description: "Search the web",
+		InputSchema: map[string]any{"type": "object"},
+	}, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "ok"}}}, nil
+	})
+	stream := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server },
+		&mcp.StreamableHTTPOptions{Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	calls := &atomic.Int32{}
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			raw, err := io.ReadAll(r.Body)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			_ = r.Body.Close()
+			r.Body = io.NopCloser(bytes.NewReader(raw))
+			var req struct {
+				ID     json.RawMessage `json:"id"`
+				Method string          `json:"method"`
+			}
+			if json.Unmarshal(raw, &req) == nil && req.Method == "resources/list" {
+				calls.Add(1)
+				if advertise {
+					w.Header().Set("Content-Type", "application/json")
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"jsonrpc": "2.0",
+						"id":      req.ID,
+						"error": map[string]any{
+							"code":    -32601,
+							"message": "未知方法: resources/list",
+						},
+					})
+					return
+				}
+			}
+		}
+		stream.ServeHTTP(w, r)
+	}))
+	t.Cleanup(ts.Close)
+	return ts.URL, calls
+}
+
+// TestHTTPClientWithoutResourceCapabilitySkipsListing proves a server that does
+// not advertise the resources capability never receives resources/list and
+// lists zero resources without error on both connect and explicit refresh.
+func TestHTTPClientWithoutResourceCapabilitySkipsListing(t *testing.T) {
+	t.Parallel()
+
+	endpoint, calls := resourcelessHTTPServer(t, false)
+	conn, err := artemismcp.Connect(context.Background(), artemismcp.ServerConfig{
+		Name: "tavily", Type: artemismcp.TypeHTTP, URL: endpoint,
+	}, artemismcp.ConnectOptions{Guard: testGuard(), Timeout: 10 * time.Second})
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	resources, err := conn.ListResources(context.Background())
+	if err != nil {
+		t.Fatalf("ListResources: %v", err)
+	}
+	if len(resources) != 0 || len(conn.Resources()) != 0 {
+		t.Fatalf("resources = %+v, want empty", resources)
+	}
+	if n := calls.Load(); n != 0 {
+		t.Fatalf("resources/list calls = %d, want 0 (skipped by capability)", n)
+	}
+}
+
+// TestHTTPClientMethodNotFoundOnResourcesListsEmpty proves a server that
+// advertises resources yet rejects resources/list with JSON-RPC -32601 yields
+// an empty resource list instead of failing the request.
+func TestHTTPClientMethodNotFoundOnResourcesListsEmpty(t *testing.T) {
+	t.Parallel()
+
+	endpoint, calls := resourcelessHTTPServer(t, true)
+	conn, err := artemismcp.Connect(context.Background(), artemismcp.ServerConfig{
+		Name: "tavily", Type: artemismcp.TypeHTTP, URL: endpoint,
+	}, artemismcp.ConnectOptions{Guard: testGuard(), Timeout: 10 * time.Second})
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	resources, err := conn.ListResources(context.Background())
+	if err != nil {
+		t.Fatalf("ListResources after -32601: %v", err)
+	}
+	if len(resources) != 0 {
+		t.Fatalf("resources = %+v, want empty", resources)
+	}
+	if n := calls.Load(); n < 2 {
+		t.Fatalf("resources/list calls = %d, want >= 2 (connect refresh + ListResources)", n)
 	}
 }
 

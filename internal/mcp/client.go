@@ -16,6 +16,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/yosida95/uritemplate/v3"
 
@@ -481,17 +482,30 @@ func (c *Conn) refreshTools(ctx context.Context) error {
 }
 
 // refreshResources lists the server's resources and resource templates.
+// A server that does not advertise the resources capability — or answers
+// resources/list with method-not-found despite its capabilities — exposes no
+// resources: that clears the cached lists rather than failing the call.
 func (c *Conn) refreshResources(ctx context.Context) error {
 	// Serialize refreshes per connection, but do not hold resourcesMu across
 	// network I/O so status readers never block on a server listing call.
 	c.refreshResMu.Lock()
 	defer c.refreshResMu.Unlock()
 
+	if result := c.session.InitializeResult(); result != nil && result.Capabilities != nil && result.Capabilities.Resources == nil {
+		c.clearResources()
+		return nil
+	}
+
 	catalogCtx, cancel := context.WithTimeout(ctx, c.cfg.catalog())
 	defer cancel()
 	resources := make([]Resource, 0, 8)
 	for resource, err := range c.session.Resources(catalogCtx, nil) {
 		if err != nil {
+			if isMethodNotFound(err) {
+				c.log.Debug("mcp: resources/list unsupported by server")
+				c.clearResources()
+				return nil
+			}
 			return err
 		}
 		if len(resources) >= MaxResourcesPerServer {
@@ -528,6 +542,20 @@ func (c *Conn) refreshResources(ctx context.Context) error {
 	c.templates = templates
 	c.resourcesMu.Unlock()
 	return nil
+}
+
+// clearResources resets the cached resource lists under resourcesMu.
+func (c *Conn) clearResources() {
+	c.resourcesMu.Lock()
+	c.resources = nil
+	c.templates = nil
+	c.resourcesMu.Unlock()
+}
+
+// isMethodNotFound reports a JSON-RPC -32601 response.
+func isMethodNotFound(err error) bool {
+	var rpcErr *jsonrpc.Error
+	return errors.As(err, &rpcErr) && rpcErr.Code == jsonrpc.CodeMethodNotFound
 }
 
 // Tools returns the advertised tools in listing order.
@@ -757,15 +785,19 @@ func (c *Conn) toToolResult(result *sdkmcp.CallToolResult) (*ToolResult, error) 
 		}
 	}
 	flushText()
-	if len(out.Content) == 0 {
-		out.Content = []Content{{Type: "text", Text: "The tool returned no content."}}
-	}
 	if result.StructuredContent != nil {
 		raw, err := json.Marshal(result.StructuredContent)
 		if err != nil {
 			return nil, fmt.Errorf("mcp: encode structured content: %w", err)
 		}
 		out.StructuredContent = raw
+	}
+	if len(out.Content) == 0 && len(out.StructuredContent) > 0 {
+		appendText(string(out.StructuredContent))
+		flushText()
+	}
+	if len(out.Content) == 0 {
+		out.Content = []Content{{Type: "text", Text: "The tool returned no content."}}
 	}
 	return out, nil
 }
