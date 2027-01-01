@@ -1006,23 +1006,16 @@ func (co *composer) draftProject() (id, name string, ok bool) {
 func (co *composer) projectChip(c *ui.Context, projectID, name string) {
 	t := c.Theme()
 	wo, hasWT := co.worktreeDraft()
-	ui.Column(c.Key("composer-project-group")).Gap(clientui.Space4).FillWidth().Children(func() {
-		ui.Row(c.Key("composer-project-row")).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
-			ui.Themed(c, clientui.ComposerMenuTheme(t)).Background(ui.Transparent).Children(func() {
-				co.projectChipButton(c, t, projectID, name)
-			})
-			if hasWT && wo.Checked {
-				clientui.WorktreeBranchCapsule(c, wo)
-			}
-			if hasWT {
-				ui.Spacer(c)
-				clientui.WorktreeToggleCheckbox(c, wo)
-			}
+	ui.Row(c.Key("composer-project-row")).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+		ui.Themed(c, clientui.ComposerMenuTheme(t)).Background(ui.Transparent).Children(func() {
+			co.projectChipButton(c, t, projectID, name)
 		})
 		if hasWT && wo.Checked {
-			ui.Column(c).Padding(4, 8).FillWidth().Children(func() {
-				clientui.WorktreeDraftNotes(c, wo)
-			})
+			clientui.WorktreeBranchCapsule(c, wo)
+		}
+		if hasWT {
+			ui.Spacer(c)
+			clientui.WorktreeToggleCheckbox(c, wo)
 		}
 	})
 }

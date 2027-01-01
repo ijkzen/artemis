@@ -25,7 +25,7 @@ func TestMobileWorktreeDeletedDirectoryHidesComposer(t *testing.T) {
 	roBytes, _ := json.Marshal(raw)
 	hRO := newMobileHarnessSync(t, string(roBytes), "")
 	hRO.tt.Frame()
-	if !hRO.tt.HasText("The worktree directory was deleted") {
+	if !hRO.tt.HasText("Worktree directory deleted") {
 		t.Error("mobile read-only session did not render worktree read-only banner")
 	}
 	for _, a := range hRO.tt.AccessAll() {
@@ -38,7 +38,7 @@ func TestMobileWorktreeDeletedDirectoryHidesComposer(t *testing.T) {
 	okBytes, _ := json.Marshal(raw)
 	hOK := newMobileHarnessSync(t, string(okBytes), "")
 	hOK.tt.Frame()
-	if hOK.tt.HasText("The worktree directory was deleted") {
+	if hOK.tt.HasText("Worktree directory deleted") {
 		t.Error("mobile healthy session rendered read-only banner")
 	}
 	foundField := false

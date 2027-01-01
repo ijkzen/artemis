@@ -6,6 +6,8 @@
 > 用户最终边界：① 只做 ZCode 的**新建 worktree**（草稿勾选 worktree + 起点分支 + 创建进度与失败恢复 + 持久“已创建 worktree”标记），**既有 Fork 功能代码一并从根上删除**（删除 HTTP `POST /sessions/{id}/fork` 与 OpenAPI operation、daemon handler、`internal/state/fork.go` 与 `Store.ForkSession`、SDK/clientkit 的 `ForkSession`、`sessionFork` capability 与相关创建测试；仅参照仓库移除 revert 的先例保留历史 `session.forked` 事件的只读解码/回放/导入兼容，确保已有持久日志和导出包仍能读取，绝无任何新建 fork 的代码路径）；② **Artemis 不提供任何面向用户的 worktree 列表查看器、管理页面、管理弹窗或设置项管理分区**（不进设置项，别处也不加列表管理 UI）——worktree 的后续清理/管理由用户让 Agent 通过普通 `git` 命令行完成；③ 手机端同样开放 worktree 新建；④ 新 worktree 严格对齐 ZCode 初始 **`detached HEAD`（游离 HEAD，不预建分支）**；⑤ 任何原因导致 worktree 目录被删除后，关联会话历史保留并变为只读，绝不以 `internal_error` 裸崩；⑥ **不为旧 SDK 做兼容**：worktree 相关 SDK 按新模型直接重写（`CreateWorktree` 统一为 detached，不保留私有分支/MoveSession 迁移双轨接口）。
 > 因此，前文 **§7–§10 属于早期映射草稿**，其中涉及的“设置 › Worktrees 管理页 / fork 分叉与改动携带 / 私有分支 `artemis/<slug>` / Inventory 列表页 / 占用空间测算 / 旧 SDK 兼容保留”均已被 §14 取代（§1–§6 是对 ZCode 参考设计与 Artemis 现状的事实记录，保留备查）。前文 §13 为三轮拍板记录。
 
+> **后续 UI 拍板覆盖说明（2027-01-01，优先级高于 §14 草稿细节）**：① 草稿 `worktree` 开关放在 composer 仓库胶囊那一行右侧，勾选后起点分支胶囊跟在仓库胶囊旁边同一行；② **彻底移除仓库行下方的常驻说明文字**（原 `worktree.ref.note` 与 `.worktreeinclude` 清单提示段落全部删除，已同步改写威胁模型 WS-6 的 UI 展示要求、`DESIGN.md` CPY-04/CPY-07 与 `AGENTS.md`），错误文案只写一行短语。
+
 路径前缀约定：
 
 - `$ZC` = `/Users/ijkzen/Projects/FRONT-Project/ZCode`，checkout HEAD `82a618d4`（`chore: sync ZCode source v4.2.0`，2026-12-07）。

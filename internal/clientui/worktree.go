@@ -23,7 +23,6 @@ type WorktreeDraftBarOptions struct {
 	HeadDetailLabel   string // branch or detached sha label inside Current HEAD (...)
 	LocalBranches     []string
 	RemoteBranches    []string
-	IncludeEntries    []string
 	Touch             bool // true on mobile rows (44-DIP touch targets)
 	OnToggle          func(on bool)
 	OnSelectRef       func(ref string) // "" selects current HEAD
@@ -116,23 +115,6 @@ func WorktreeToggleCheckbox(c *ui.Context, o WorktreeDraftBarOptions) {
 	if checked != o.Checked && o.OnToggle != nil {
 		o.OnToggle(checked)
 	}
-}
-
-// WorktreeDraftNotes renders compact start-point and WS-6 include notes
-// below the repository row only while worktree is checked.
-func WorktreeDraftNotes(c *ui.Context, o WorktreeDraftBarOptions) {
-	if !o.Checked {
-		return
-	}
-	t := c.Theme()
-	ui.Column(c.Key("worktree-draft-notes")).FillWidth().Gap(Space2).Children(func() {
-		ui.Text(c, msg(c, "worktree.ref.note", nil)).FontSize(12).TextColor(t.TextMuted).FillWidth()
-		if len(o.IncludeEntries) > 0 {
-			patterns := strings.Join(o.IncludeEntries, ", ")
-			ui.Text(c, msg(c, "worktree.include.note", map[string]any{"patterns": patterns})).
-				FontSize(12).TextColor(t.TextMuted).FillWidth()
-		}
-	})
 }
 
 // WorktreeCreationViewOptions configures the in-flight / failed worktree

@@ -143,7 +143,6 @@ func (m *Mobile) worktreeDraftOptionsForComposer() (clientui.WorktreeDraftBarOpt
 	if refs != nil {
 		bar.LocalBranches = refs.LocalBranches
 		bar.RemoteBranches = refs.RemoteBranches
-		bar.IncludeEntries = refs.IncludeEntries
 		if head, ok := refs.Head.Get(); ok {
 			if head.Branch.Or("") != "" {
 				bar.CurrentBranchName = head.Branch.Or("")

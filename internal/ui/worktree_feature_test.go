@@ -53,11 +53,17 @@ func TestDesktopWorktreeDeletedDirectoryHidesComposer(t *testing.T) {
 	roSync := desktopSessionSyncVariant(t, "/state/worktrees/ws123456/ab12", "/state/worktrees/ws123456/ab12", &falseVal)
 	hRO := newDesktopHarnessWith(t, roSync)
 	hRO.tt.Frame()
-	if !hRO.tt.HasText("The worktree directory was deleted") {
+	if !hRO.tt.HasText("Worktree directory deleted") {
 		t.Error("read-only banner text not rendered for missing worktree directory")
 	}
-	if info, ok := hRO.tt.Access("The worktree directory was deleted. This session is read-only: history stays available, but new prompts cannot be sent."); !ok || info.Bounds.W <= 0 {
-		t.Errorf("read-only banner not visible in a11y tree: ok=%v", ok)
+	roVisible := false
+	for _, a := range hRO.tt.AccessAll() {
+		if strings.Contains(a.Name, "Worktree directory deleted") && a.Bounds.W > 0 {
+			roVisible = true
+		}
+	}
+	if !roVisible {
+		t.Error("read-only banner not visible in a11y tree")
 	}
 	if n := countRole(hRO.tt, ui.RoleTextField); n != 0 {
 		t.Errorf("read-only session rendered %d editable text fields, want 0", n)
@@ -66,7 +72,7 @@ func TestDesktopWorktreeDeletedDirectoryHidesComposer(t *testing.T) {
 	okSync := desktopSessionSyncVariant(t, "/repo", "", nil)
 	hOK := newDesktopHarnessWith(t, okSync)
 	hOK.tt.Frame()
-	if hOK.tt.HasText("The worktree directory was deleted") {
+	if hOK.tt.HasText("Worktree directory deleted") {
 		t.Error("healthy session rendered the worktree deleted banner")
 	}
 	if n := countRole(hOK.tt, ui.RoleTextField); n == 0 {
@@ -161,9 +167,9 @@ func TestDesktopWorktreeDraftToggleSelectAndSendThroughOrchestration(t *testing.
 	if draft := h.d.drafts[wireWorkspace]; draft == nil || draft.worktreeRef != "feature" {
 		t.Fatalf("draft worktreeRef after choosing feature = %+v", h.d.drafts[wireWorkspace])
 	}
-	// Include pattern preview visible when checked (WS-6).
-	if !h.tt.HasText(".env") {
-		t.Error(".worktreeinclude pattern preview not visible on desktop draft")
+	// User decision: no verbose caption text below the repository row when checked.
+	if h.tt.HasText("Uncommitted changes are not included") || h.tt.HasText(".worktreeinclude") {
+		t.Error("verbose explanatory caption rendered on desktop draft card")
 	}
 
 	h.d.composer.setPrompt("worktree hello from ui")

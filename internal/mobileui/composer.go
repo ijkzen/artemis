@@ -726,11 +726,6 @@ func (co *mobileComposer) view(c *ui.Context, foldable bool) {
 							clientui.WorktreeToggleCheckbox(c, wo)
 						}
 					})
-					if hasWT && wo.Checked {
-						ui.Column(c).Padding(4, 8).FillWidth().Children(func() {
-							clientui.WorktreeDraftNotes(c, wo)
-						})
-					}
 				}
 			}
 			card := co.cardView(c, queueEntries, false, 1)

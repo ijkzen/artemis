@@ -1,6 +1,7 @@
 package clientui_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -10,16 +11,15 @@ import (
 	"github.com/ijkzen/artemis/protocol"
 )
 
-// TestWorktreeDraftPiecesToggleBranchAndIncludeNotes proves the composable
-// branch capsule, checkbox and notes work when placed in the repo row.
-func TestWorktreeDraftPiecesToggleBranchAndIncludeNotes(t *testing.T) {
+// TestWorktreeDraftPiecesRepoRowNoCaptions proves row pieces render labels only
+// with zero always-on explanatory captions below them.
+func TestWorktreeDraftPiecesRepoRowNoCaptions(t *testing.T) {
 	checked := false
 	tt := ui.NewTester(func(c *ui.Context) {
 		o := clientui.WorktreeDraftBarOptions{
 			Checked:           checked,
 			CurrentBranchName: "main",
 			LocalBranches:     []string{"main", "feature"},
-			IncludeEntries:    []string{".env", "config/local.json"},
 			OnToggle:          func(on bool) { checked = on },
 		}
 		ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
@@ -30,30 +30,24 @@ func TestWorktreeDraftPiecesToggleBranchAndIncludeNotes(t *testing.T) {
 			ui.Spacer(c)
 			clientui.WorktreeToggleCheckbox(c, o)
 		})
-		if o.Checked {
-			clientui.WorktreeDraftNotes(c, o)
-		}
-	}, 640, 300)
+	}, 640, 200)
 	tt.Frame()
-	if !tt.HasText("worktree") {
-		t.Fatal("worktree checkbox label not rendered")
-	}
-	if tt.HasText("Will copy ignored files") {
-		t.Error("include note should only render when checked")
-	}
 	mustClickWorktree(t, tt, "worktree")
 	tt.Frame()
 	if !checked {
 		t.Fatal("clicking worktree checkbox did not toggle state")
 	}
-
-	checked = true
-	tt.Frame()
-	if !tt.HasText(".env, config/local.json") {
-		t.Error("include pattern preview missing when worktree checked (WS-6)")
+	if !tt.HasText("main") {
+		t.Error("branch capsule label missing when checked")
+	}
+	// User decision: never render persistent explanation captions under the repo row.
+	for _, text := range tt.Texts() {
+		if strings.Contains(text, "Will copy") || strings.Contains(text, "未提交") || strings.Contains(text, "不切换") || strings.Contains(text, ".worktreeinclude") {
+			t.Errorf("verbose caption text rendered under worktree row: %q", text)
+		}
 	}
 	if _, ok := tt.Access("worktree: main"); !ok {
-		t.Error("branch capsule button accessible label missing")
+		t.Error("branch capsule accessible label missing")
 	}
 }
 
@@ -78,8 +72,8 @@ func TestWorktreeCreationViewFailureButtonsAndDisabledState(t *testing.T) {
 		})
 	}, 640, 500)
 	tt.Frame()
-	if !tt.HasText("This repository has no commits yet") {
-		t.Error("unborn_head localized message not shown")
+	if !tt.HasText("No commits in this repository yet") {
+		t.Error("unborn_head short error phrase not shown")
 	}
 	if !tt.HasText("git error detail") {
 		t.Error("expanded output not shown")
