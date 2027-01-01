@@ -2,6 +2,7 @@ package clientcore
 
 import (
 	"context"
+	"log/slog"
 	"sync"
 
 	"github.com/ijkzen/artemis/internal/clientkit"
@@ -35,10 +36,14 @@ type ServerCore struct {
 
 	// mu guards the store. Mutations happen only on the owner goroutine;
 	// reads come from any goroutine.
-	mu        sync.Mutex
-	focus     []protocol.ID
-	sessions  map[protocol.ID]*sessionState
-	summaries summaryList
+	mu       sync.Mutex
+	focus    []protocol.ID
+	sessions map[protocol.ID]*sessionState
+	// syncErrors holds the terminal reason a focused session failed to
+	// produce its first projection. Populated under mu on the owner
+	// goroutine; cleared by SetFocus or a successful sync.
+	syncErrors map[protocol.ID]error
+	summaries  summaryList
 	// activity keeps each session's activity batch across focus changes and
 	// sync reads, so a dismissed or ended batch survives switching away and
 	// back. Entries drop with their session or workspace.
@@ -132,6 +137,7 @@ func newServerCore(core *Core, id string) *ServerCore {
 		stopped: make(chan struct{}),
 
 		sessions:     map[protocol.ID]*sessionState{},
+		syncErrors:   map[protocol.ID]error{},
 		activity:     map[protocol.ID]SessionActivity{},
 		replyLocks:   map[string]struct{}{},
 		interrupting: map[protocol.ID]struct{}{},
@@ -243,6 +249,12 @@ func (s *ServerCore) SetFocus(ids []protocol.ID) error {
 		if !containsID(focus, id) {
 			delete(s.sessions, id)
 		}
+	}
+	// A focus assertion is also how the shell retries a failed open: forget
+	// the prior initial-sync failure so the placeholder shows again while
+	// the connection re-syncs.
+	for id := range s.syncErrors {
+		delete(s.syncErrors, id)
 	}
 	conn := s.conn
 	s.mu.Unlock()
@@ -383,17 +395,40 @@ func (s *ServerCore) Session(id protocol.ID) (SessionProjection, bool) {
 	return copyProjection(&state.projection), true
 }
 
-// markStale marks a session whose durable events this build cannot
-// interpret.
-func (s *ServerCore) markStale(id protocol.ID) {
+// SessionSyncError returns the terminal reason the focused session's initial
+// sync stopped before a projection arrived, or nil while it is syncing or
+// after a sync succeeded. It never reports failures of an already loaded
+// projection, which carry Stale on the projection instead.
+func (s *ServerCore) SessionSyncError(id protocol.ID) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.syncErrors[id]
+}
+
+// markStale records a watch the connection stopped following. A session that
+// already has a projection gets the Stale flag on it; one whose initial sync
+// never landed keeps the failure in syncErrors so callers can tell a failed
+// open apart from an in-flight one.
+func (s *ServerCore) markStale(id protocol.ID, reason error) {
 	s.mu.Lock()
 	state, ok := s.sessions[id]
-	if !ok || state.projection.Stale {
+	if ok {
+		if state.projection.Stale {
+			s.mu.Unlock()
+			return
+		}
+		state.projection.Stale = true
+		s.mu.Unlock()
+		s.core.changed()
+		return
+	}
+	if reason == nil {
 		s.mu.Unlock()
 		return
 	}
-	state.projection.Stale = true
+	s.syncErrors[id] = reason
 	s.mu.Unlock()
+	slog.Warn("clientcore: focused session stopped before initial sync", "server", s.id, "session", string(id), "err", reason)
 	s.core.changed()
 }
 

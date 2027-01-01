@@ -66,6 +66,7 @@ func (s *ServerCore) applyEventLocked(state *sessionState, envelope protocol.Eve
 	case *protocol.SessionDeletedData:
 		s.summaries.remove(session)
 		delete(s.sessions, session)
+		delete(s.syncErrors, session)
 		return true
 	case *protocol.MessageCreatedData:
 		message := protocol.Message{

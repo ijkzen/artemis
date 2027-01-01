@@ -39,6 +39,10 @@ const (
 	// sidebarAnimation is the sidebar's collapse and expand motion: DESIGN's
 	// 150–200 ms band, ease-out.
 	sidebarAnimation = 180 * time.Millisecond
+	// sessionOpenTimeout is how long a selected session's first projection
+	// may fail or stay unsynced before the opening placeholder switches to
+	// an explicit retry view. The background sync keeps running either way.
+	sessionOpenTimeout = 20 * time.Second
 	// confirmDialogWidth is the width of the sidebar's delete confirmation:
 	// wide enough to name the object, narrow enough to stay a dialog.
 	confirmDialogWidth = 420
@@ -244,6 +248,7 @@ func (d *Desktop) syncSessionView() {
 	d.mu.Lock()
 	sessionID := d.activeSessionID
 	d.mu.Unlock()
+	d.trackSessionOpenWait(sessionID)
 	if sessionID == "" {
 		if d.shownSession != "" {
 			d.transcript = newTranscript()
@@ -311,6 +316,19 @@ func (d *Desktop) syncSessionView() {
 		return
 	}
 	if !ok {
+		if server != nil && server.SessionSyncError(clientcore.ParseID(sessionID)) != nil {
+			d.mu.Lock()
+			fromRestore := d.restoredSessionID == sessionID
+			d.mu.Unlock()
+			if fromRestore {
+				// A restored session whose initial sync ended without a
+				// projection (gone or refused) leaves the dead selection now
+				// instead of holding the opening placeholder forever. A
+				// manual selection stays put with the error and retry view.
+				d.fallbackFromFailedOpen(server, sessionID)
+				return
+			}
+		}
 		// The projection has not synced yet: the empty state shows until
 		// the sync read lands.
 		d.transcript = newTranscript()
@@ -319,6 +337,11 @@ func (d *Desktop) syncSessionView() {
 		d.shownRevision = revision
 		return
 	}
+	if d.sessionOpenTimer != nil {
+		d.sessionOpenTimer.Stop()
+		d.sessionOpenTimer = nil
+	}
+	d.sessionOpenSince = time.Time{}
 	d.shownWorkspace = string(proj.Session.WorkspaceID)
 	if summaryListed {
 		d.shownSummarySeen = true
@@ -336,6 +359,78 @@ func (d *Desktop) syncSessionView() {
 	}
 	d.shownSession = sessionID
 	d.shownRevision = revision
+}
+
+// trackSessionOpenWait starts the first-open clock and its one-shot repaint
+// timer when the selected session changes; it runs on the UI thread from
+// syncSessionView. An empty sessionID or a loaded projection stops the timer.
+func (d *Desktop) trackSessionOpenWait(sessionID string) {
+	if sessionID == d.sessionOpenFor {
+		return
+	}
+	if d.sessionOpenTimer != nil {
+		d.sessionOpenTimer.Stop()
+		d.sessionOpenTimer = nil
+	}
+	d.sessionOpenFor = sessionID
+	d.sessionOpenSince = time.Time{}
+	if sessionID != "" {
+		d.restartSessionOpenTimer()
+	}
+}
+
+// restartSessionOpenTimer re-arms the timeout clock and its repaint nudge
+// after a manual retry, so the next window also lands on the retry view even
+// while the session watcher retries silently in the background.
+func (d *Desktop) restartSessionOpenTimer() {
+	if d.sessionOpenTimer != nil {
+		d.sessionOpenTimer.Stop()
+	}
+	d.sessionOpenSince = time.Now()
+	d.sessionOpenTimer = time.AfterFunc(sessionOpenTimeout, func() {
+		d.mu.Lock()
+		quitting := d.quitting
+		d.mu.Unlock()
+		if !quitting {
+			d.onMain(func() {})
+		}
+	})
+}
+
+// fallbackFromFailedOpen drops a session whose first sync ended in a terminal
+// failure and returns to its workspace's draft (or the preferred draft), as a
+// local delete does. The cleared session is persisted before the fallback
+// draft saves so a relaunch never restores the dead selection.
+func (d *Desktop) fallbackFromFailedOpen(server *clientcore.ServerCore, sessionID string) {
+	workspace := ""
+	workspaces := server.Workspaces()
+	for _, summary := range server.Summaries() {
+		if string(summary.ID) != sessionID {
+			continue
+		}
+		for _, ws := range workspaces {
+			if ws.ID == summary.WorkspaceID {
+				workspace = string(ws.ID)
+				break
+			}
+		}
+		break
+	}
+	if workspace == "" && len(workspaces) > 0 {
+		workspace = preferredWorkspace(server, workspaces)
+	}
+	d.mu.Lock()
+	d.activeSessionID = ""
+	d.restoredSessionID = ""
+	d.mu.Unlock()
+	d.shownSummarySeen = false
+	d.trackSessionOpenWait("")
+	if workspace != "" {
+		d.startDraft(workspace)
+		return
+	}
+	d.saveNavigation()
+	d.ensureDraft()
 }
 
 // transcriptPageRows is how many rows of the open session's projection the
@@ -1701,11 +1796,37 @@ func childrenOf(members []groupSession, parent string) []groupSession {
 func (d *Desktop) sessionEmptyState(c *ui.Context) {
 	t := c.Theme()
 	d.mu.Lock()
-	opening := d.activeSessionID != ""
+	sessionID := d.activeSessionID
 	d.mu.Unlock()
+	opening := sessionID != ""
 	ui.Column(c).Grow(1).Justify(ui.Center).AlignItems(ui.Center).Padding(24, 24).Children(func() {
 		ui.Column(c).MaxWidth(560).Gap(12).AlignItems(ui.Center).Children(func() {
 			if opening {
+				server, _, hasServer := d.activeServer()
+				var syncErr error
+				if hasServer {
+					syncErr = server.SessionSyncError(clientcore.ParseID(sessionID))
+				}
+				timedOut := d.sessionOpenFor == sessionID && !d.sessionOpenSince.IsZero() &&
+					time.Since(d.sessionOpenSince) >= sessionOpenTimeout
+				if syncErr != nil || timedOut {
+					ui.Text(c, msg(c, "shell.openFailed", nil)).Bold().FontSize(20)
+					ui.Text(c, msg(c, "shell.openFailed.hint", nil)).TextColor(t.TextMuted).Justify(ui.Center)
+					if syncErr != nil {
+						ui.Text(c, syncErr.Error()).FontSize(12).TextColor(t.TextMuted).Justify(ui.Center)
+					}
+					if ui.PrimaryButton(c, msg(c, "shell.retry", nil)).Clicked() {
+						if hasServer {
+							// Re-asserting focus clears the error and respawns
+							// a watcher that had ended; Foreground cuts any
+							// backoff so a retrying watcher syncs now.
+							_ = server.SetFocus(server.Focus())
+							server.Connection().Foreground()
+						}
+						d.restartSessionOpenTimer()
+					}
+					return
+				}
 				ui.Text(c, msg(c, "shell.opening", nil)).Bold().FontSize(20)
 				ui.Text(c, msg(c, "shell.opening.hint", nil)).TextColor(t.TextMuted)
 				return

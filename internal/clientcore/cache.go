@@ -185,6 +185,11 @@ func (s *ServerCore) dropUnfocusedState() {
 				dropped = true
 			}
 		}
+		for id := range s.syncErrors {
+			if !s.isFocused(id) {
+				delete(s.syncErrors, id)
+			}
+		}
 		s.mu.Unlock()
 		if dropped {
 			s.core.changed()

@@ -196,6 +196,7 @@ func (s *ServerCore) hookSync(ctx context.Context, sync *protocol.SessionSync) {
 			sync.Subagents, sync.Subagents != nil, s.summaries.items, id)
 		s.activity[id] = copyActivity(state.projection.Activity)
 		state.appliedSeq = sync.Watermark
+		delete(s.syncErrors, id)
 		delete(s.interrupting, id) // the snapshot is authoritative
 		s.reconcileApprovalIntentLocked(id)
 		// A session created and focused in one shell may have its
@@ -244,7 +245,7 @@ func (s *ServerCore) hookSessionEvent(ctx context.Context, id protocol.ID, envel
 
 // hookStale marks a session the connection stopped following as stale.
 func (s *ServerCore) hookStale(ctx context.Context, id protocol.ID, reason error) {
-	s.enqueue(func() { s.markStale(id) })
+	s.enqueue(func() { s.markStale(id, reason) })
 }
 
 // applyDeliveredEvent reduces one envelope, whatever stream delivered it.
@@ -445,6 +446,7 @@ func (s *ServerCore) applyWorkspaceEventLocked(envelope protocol.EventEnvelope) 
 		for id, state := range s.sessions {
 			if state.projection.Session.WorkspaceID == workspaceID {
 				delete(s.sessions, id)
+				delete(s.syncErrors, id)
 			}
 		}
 		for id := range s.activity {
@@ -510,6 +512,7 @@ func (s *ServerCore) applySummaryLevelEventLocked(session protocol.ID, envelope 
 	case protocol.EventSessionDeleted:
 		s.summaries.remove(session)
 		delete(s.sessions, session)
+		delete(s.syncErrors, session)
 		delete(s.activity, session)
 		// The ask dies with its session: the summary badge must not
 		// outlive the row it sat on.

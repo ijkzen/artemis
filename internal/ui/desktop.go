@@ -164,6 +164,19 @@ type Desktop struct {
 	shownRevision    uint64
 	shownSummarySeen bool
 	shownWorkspace   string
+	// sessionOpenFor and sessionOpenSince bound how long the empty state
+	// reports a selected session as opening before offering a retry. The
+	// timer nudges a repaint at the deadline even when no core event lands.
+	// Touched on the UI thread under viewMu; sessionOpenFor != "" while a
+	// session is selected.
+	sessionOpenFor   string
+	sessionOpenSince time.Time
+	sessionOpenTimer *time.Timer
+	// restoredSessionID names a session opened by restoreNavigation that
+	// has not synced or failed yet. Only such a restore-origin open auto-falls
+	// back to a draft on a terminal sync error; a manual selection stays put
+	// with the error and its retry control. Guarded by mu.
+	restoredSessionID string
 
 	// The dock's state, all under mu: the shown ask's ID (empty when no
 	// ask waits), its memory-only input draft, the transient
@@ -1404,6 +1417,7 @@ func (d *Desktop) restoreNavigation() {
 	d.activeServerID = state.Server
 	if state.Session != "" {
 		d.activeSessionID = string(state.Session)
+		d.restoredSessionID = string(state.Session)
 	}
 	session := d.activeSessionID
 	d.mu.Unlock()
@@ -2234,6 +2248,7 @@ func (d *Desktop) selectSession(sessionID string) {
 	d.leaveDraft()
 	d.mu.Lock()
 	d.activeSessionID = sessionID
+	d.restoredSessionID = ""
 	server := d.activeServerID
 	d.mu.Unlock()
 	// Opening the session is seeing it: its waiting intents drop, so the

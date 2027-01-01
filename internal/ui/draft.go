@@ -58,6 +58,7 @@ func (d *Desktop) startDraft(workspace string) {
 	d.stashDraft()
 	d.mu.Lock()
 	d.activeSessionID = ""
+	d.restoredSessionID = ""
 	d.mu.Unlock()
 	_ = server.SetFocus(nil)
 	d.draftWorkspace = workspace

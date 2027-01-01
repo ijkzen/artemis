@@ -56,6 +56,10 @@ func (s State) Terminal() bool {
 // increasingly patient cadence.
 const DefaultLiveReset = time.Minute
 
+// DefaultInitialSessionSyncTimeout is how long a connect attempt waits for
+// all focused sessions to attach before going live without the stragglers.
+const DefaultInitialSessionSyncTimeout = 20 * time.Second
+
 // DefaultFastPathBuffer bounds the global feed's buffer during the initial
 // sync: the documented global buffer size in events. Overflow drops the
 // oldest events; the per-session ledger still covers every durable event, and
@@ -169,6 +173,13 @@ type ConnectionConfig struct {
 	// RequestTimeout bounds every non-stream request, including the /meta
 	// handshake. Zero uses the documented 30 seconds.
 	RequestTimeout time.Duration
+	// InitialSessionSyncTimeout bounds how long a connect attempt waits for
+	// focused sessions' first sync and ledger attach before going live.
+	// Sessions that have not attached by then keep syncing in the background
+	// under the lifetime, so one slow session cannot park the whole
+	// connection in syncing or block later focus changes. Zero uses
+	// DefaultInitialSessionSyncTimeout.
+	InitialSessionSyncTimeout time.Duration
 	// Classify, when set, maps a transport failure to a State before the
 	// built-in classification runs. The relay link uses it to report
 	// relay_denied for a refused ticket. Returning false falls through.
@@ -191,18 +202,19 @@ type ConnectionConfig struct {
 type Connection struct {
 	cfg ConnectionConfig
 
-	base           string
-	direct         bool
-	client         *http.Client
-	clientVersion  string
-	heartbeat      time.Duration
-	requestTimeout time.Duration
-	backoffBase    time.Duration
-	backoffMax     time.Duration
-	liveReset      time.Duration
-	schedule       *Backoff
-	fastPathCount  int
-	fastPathBytes  int64
+	base                      string
+	direct                    bool
+	client                    *http.Client
+	clientVersion             string
+	heartbeat                 time.Duration
+	requestTimeout            time.Duration
+	initialSessionSyncTimeout time.Duration
+	backoffBase               time.Duration
+	backoffMax                time.Duration
+	liveReset                 time.Duration
+	schedule                  *Backoff
+	fastPathCount             int
+	fastPathBytes             int64
 
 	mu            sync.Mutex
 	refreshMu     sync.Mutex // serializes manual RefreshLists calls
@@ -343,6 +355,10 @@ func NewConnection(cfg ConnectionConfig) (*Connection, error) {
 	if requestTimeout <= 0 {
 		requestTimeout = DefaultRequestTimeout
 	}
+	initialSessionSyncTimeout := cfg.InitialSessionSyncTimeout
+	if initialSessionSyncTimeout <= 0 {
+		initialSessionSyncTimeout = DefaultInitialSessionSyncTimeout
+	}
 	if cfg.Link == "" {
 		cfg.Link = protocol.ServerLinkKindDirect
 	}
@@ -365,23 +381,24 @@ func NewConnection(cfg ConnectionConfig) (*Connection, error) {
 		},
 	}
 	return &Connection{
-		cfg:            cfg,
-		base:           endpoint,
-		direct:         direct,
-		client:         client,
-		clientVersion:  clientVersion,
-		heartbeat:      heartbeat,
-		requestTimeout: requestTimeout,
-		backoffBase:    backoffBase,
-		backoffMax:     backoffMax,
-		liveReset:      liveReset,
-		schedule:       NewBackoff(backoffBase, backoffMax),
-		fastPathCount:  fastPathCount,
-		fastPathBytes:  fastPathBytes,
-		state:          StateDisconnected,
-		watchers:       map[protocol.ID]*sessionWatch{},
-		cmds:           make(chan connCmd, maxCommands),
-		outcomes:       make(chan connOutcome, maxCommands),
+		cfg:                       cfg,
+		base:                      endpoint,
+		direct:                    direct,
+		client:                    client,
+		clientVersion:             clientVersion,
+		heartbeat:                 heartbeat,
+		requestTimeout:            requestTimeout,
+		initialSessionSyncTimeout: initialSessionSyncTimeout,
+		backoffBase:               backoffBase,
+		backoffMax:                backoffMax,
+		liveReset:                 liveReset,
+		schedule:                  NewBackoff(backoffBase, backoffMax),
+		fastPathCount:             fastPathCount,
+		fastPathBytes:             fastPathBytes,
+		state:                     StateDisconnected,
+		watchers:                  map[protocol.ID]*sessionWatch{},
+		cmds:                      make(chan connCmd, maxCommands),
+		outcomes:                  make(chan connOutcome, maxCommands),
 	}, nil
 }
 
@@ -914,20 +931,31 @@ func (c *Connection) attempt(ctx context.Context) attemptResult {
 		c.spawnSession(gen, ctx, id)
 		awaiting[id] = struct{}{}
 	}
-	for len(awaiting) > 0 {
-		select {
-		case oc := <-c.outcomes:
-			if oc.gen != gen {
-				continue
+	if len(awaiting) > 0 {
+		timer := time.NewTimer(c.initialSessionSyncTimeout)
+		defer timer.Stop()
+	waitSessions:
+		for len(awaiting) > 0 {
+			select {
+			case oc := <-c.outcomes:
+				if oc.gen != gen {
+					continue
+				}
+				if fail := c.absorb(oc); fail != nil {
+					return *fail
+				}
+				if oc.kind == outcomeSessionAttached || oc.kind == outcomeSessionEnded {
+					delete(awaiting, oc.id)
+				}
+			case <-timer.C:
+				// A session still failing or slow to sync keeps its own retry
+				// loop under this lifetime and reports OnSync when it lands.
+				// The connection goes live now so focus changes and other
+				// sessions are not held behind one straggler.
+				break waitSessions
+			case <-ctx.Done():
+				return attemptResult{canceled: true}
 			}
-			if fail := c.absorb(oc); fail != nil {
-				return *fail
-			}
-			if oc.kind == outcomeSessionAttached || oc.kind == outcomeSessionEnded {
-				delete(awaiting, oc.id)
-			}
-		case <-ctx.Done():
-			return attemptResult{canceled: true}
 		}
 	}
 	c.set(StateLive, nil)
@@ -1020,7 +1048,9 @@ func (c *Connection) absorb(oc connOutcome) *attemptResult {
 // connection.
 func (c *Connection) sessionEnded(oc connOutcome) *attemptResult {
 	c.dropWatcher(oc.id)
-	if errors.Is(oc.err, context.Canceled) {
+	if oc.err == nil || errors.Is(oc.err, context.Canceled) {
+		// A clean end (the session's own deleted event) already reached the
+		// hooks; only the watcher bookkeeping needed closing.
 		return nil
 	}
 	var unknown *UnknownEventVersionError
@@ -1373,7 +1403,10 @@ func (c *Connection) watchSession(gen uint64, watchCtx context.Context, id proto
 			hooks.OnSessionEvent(watchCtx, id, envelope)
 		}
 	}
-	if endErr != nil && watchCtx.Err() == nil {
+	if watchCtx.Err() == nil {
+		// Clean ends report too: a watch that ended on session.deleted must
+		// still leave c.watchers (so refocusing spawns a fresh watch) and must
+		// release an attempt waiting for this session's attach.
 		c.outcomes <- connOutcome{kind: outcomeSessionEnded, gen: gen, id: id, err: endErr}
 	}
 }
