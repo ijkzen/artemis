@@ -134,6 +134,10 @@ type ComposerActions struct {
 	SelectProject func(id string)
 	// AddProject opens the add-project flow.
 	AddProject func()
+	// WorktreeDraft returns the draft worktree controls for the repository
+	// row when the draft belongs to an eligible Git workspace. Nil or false
+	// hides them. Never rendered for real session composers.
+	WorktreeDraft func() (clientui.WorktreeDraftBarOptions, bool)
 	// Queue is the queue panel's data and effects. Items nil hides the
 	// panel.
 	Queue QueuePanel
@@ -1001,11 +1005,33 @@ func (co *composer) draftProject() (id, name string, ok bool) {
 // add-project flow.
 func (co *composer) projectChip(c *ui.Context, projectID, name string) {
 	t := c.Theme()
-	ui.Row(c.Key("composer-project-row")).AlignItems(ui.Center).Children(func() {
-		ui.Themed(c, clientui.ComposerMenuTheme(t)).Background(ui.Transparent).Children(func() {
-			co.projectChipButton(c, t, projectID, name)
+	wo, hasWT := co.worktreeDraft()
+	ui.Column(c.Key("composer-project-group")).Gap(clientui.Space4).FillWidth().Children(func() {
+		ui.Row(c.Key("composer-project-row")).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
+			ui.Themed(c, clientui.ComposerMenuTheme(t)).Background(ui.Transparent).Children(func() {
+				co.projectChipButton(c, t, projectID, name)
+			})
+			if hasWT && wo.Checked {
+				clientui.WorktreeBranchCapsule(c, wo)
+			}
+			if hasWT {
+				ui.Spacer(c)
+				clientui.WorktreeToggleCheckbox(c, wo)
+			}
 		})
+		if hasWT && wo.Checked {
+			ui.Column(c).Padding(4, 8).FillWidth().Children(func() {
+				clientui.WorktreeDraftNotes(c, wo)
+			})
+		}
 	})
+}
+
+func (co *composer) worktreeDraft() (clientui.WorktreeDraftBarOptions, bool) {
+	if co.actions.WorktreeDraft == nil {
+		return clientui.WorktreeDraftBarOptions{}, false
+	}
+	return co.actions.WorktreeDraft()
 }
 
 // projectChipButton builds the chip inside the menu's theme, so the menu

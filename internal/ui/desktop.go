@@ -1452,6 +1452,7 @@ func (d *Desktop) composerActions() ComposerActions {
 		Projects:        d.composerProjects,
 		SelectProject:   d.startDraft,
 		AddProject:      d.quickAddWorkspace,
+		WorktreeDraft:   d.worktreeDraftOptionsForComposer,
 		Activity: clientui.ActivityActions{
 			OnCancelJob:      d.cancelActivityJob,
 			OnOpenJob:        d.openActivityJob,

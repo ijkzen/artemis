@@ -92,11 +92,6 @@ func (m *Mobile) draftPageView(c *ui.Context, top route) {
 			ui.Column(c).Grow(1).Justify(ui.Center).AlignItems(ui.Center).Padding(24, 16).Children(func() {
 				ui.Text(c, msg(c, "shell.draft.hint", nil)).TextColor(t.TextMuted).Justify(ui.Center)
 			})
-			if serverOK && m.worktreeDraftAvailable(server, workspace) {
-				ui.Column(c).FillWidth().Padding(0, clientui.Space16).Children(func() {
-					m.worktreeDraftBarView(c, server, workspace)
-				})
-			}
 			m.composerView(c, false)
 		}
 	})

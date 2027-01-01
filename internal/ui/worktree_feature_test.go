@@ -117,6 +117,24 @@ func TestDesktopWorktreeDraftToggleSelectAndSendThroughOrchestration(t *testing.
 	waitDesktopCond(t, h, "worktree toggle to load Git refs", func() bool {
 		return h.tt.HasText("worktree")
 	})
+	// Placement: checkbox sits on the SAME repository row as the project chip, to its right.
+	var projectBtn ui.AccessInfo
+	foundProj := false
+	for _, a := range h.tt.AccessAll() {
+		if strings.HasPrefix(a.Name, "Project: ") {
+			projectBtn = a
+			foundProj = true
+			break
+		}
+	}
+	wtBox, hasWT := h.tt.Access("worktree")
+	if !foundProj || !hasWT {
+		t.Fatalf("repo row geometry lookup failed: project=%v worktree=%v", foundProj, hasWT)
+	}
+	assertSameRepoRow(t, projectBtn.Bounds, wtBox.Bounds, "unchecked worktree toggle")
+	if _, hasBranch := h.tt.Access("worktree: main"); hasBranch {
+		t.Error("branch capsule should not appear while worktree unchecked")
+	}
 
 	if err := h.tt.Click("worktree"); err != nil {
 		t.Fatalf("click worktree checkbox: %v", err)
@@ -125,8 +143,16 @@ func TestDesktopWorktreeDraftToggleSelectAndSendThroughOrchestration(t *testing.
 	if draft := h.d.drafts[wireWorkspace]; draft == nil || !draft.worktree {
 		t.Fatal("worktree toggle click did not set draft.worktree")
 	}
-	// Branch capsule initially shows current branch main; open and pick feature.
-	clickLabelled(t, h.tt, "worktree")
+	// Branch capsule sits on the SAME row as project chip (not below it).
+	if branchBox, ok := h.tt.Access("worktree: main"); !ok {
+		t.Fatal("branch capsule label missing when checked")
+	} else {
+		assertSameRepoRow(t, projectBtn.Bounds, branchBox.Bounds, "branch capsule")
+	}
+	// Open branch dropdown and pick feature.
+	if err := h.tt.Click("worktree: main"); err != nil {
+		t.Fatalf("open branch menu: %v", err)
+	}
 	// ChooseMenuItem selects from the open popover menu.
 	if err := h.tt.ChooseMenuItem("feature"); err != nil {
 		t.Fatalf("ChooseMenuItem feature: %v", err)
@@ -173,5 +199,13 @@ func TestDesktopWorktreeDraftToggleSelectAndSendThroughOrchestration(t *testing.
 	// Draft map cleared after successful send.
 	if _, kept := h.d.drafts[wireWorkspace]; kept {
 		t.Error("worktree draft still present in drafts map after successful creation")
+	}
+}
+
+func assertSameRepoRow(t *testing.T, project, item ui.Rect, what string) {
+	t.Helper()
+	cy := item.Y + item.H/2
+	if cy < project.Y-2 || cy > project.Y+project.H+2 {
+		t.Errorf("%s center Y %.1f outside repo row band [%.1f, %.1f] — not on the repository row", what, cy, project.Y, project.Y+project.H)
 	}
 }

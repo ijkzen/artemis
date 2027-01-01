@@ -43,6 +43,7 @@ func (m *Mobile) composerActions() ComposerActions {
 		AddProject: func() {
 			m.openWorkspaceEditor("register", clientcore.Workspace{})
 		},
+		WorktreeDraft: m.worktreeDraftOptionsForComposer,
 		Activity: clientui.ActivityActions{
 			OnCancelJob:      m.cancelActivityJob,
 			OnOpenJob:        m.openActivityJob,

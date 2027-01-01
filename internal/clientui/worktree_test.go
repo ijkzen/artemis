@@ -10,19 +10,29 @@ import (
 	"github.com/ijkzen/artemis/protocol"
 )
 
-// TestWorktreeDraftBarToggleBranchAndIncludePreview proves the checkbox
-// toggles, branch menu lists refs, and include patterns render on screen.
-func TestWorktreeDraftBarToggleBranchAndIncludePreview(t *testing.T) {
+// TestWorktreeDraftPiecesToggleBranchAndIncludeNotes proves the composable
+// branch capsule, checkbox and notes work when placed in the repo row.
+func TestWorktreeDraftPiecesToggleBranchAndIncludeNotes(t *testing.T) {
 	checked := false
 	tt := ui.NewTester(func(c *ui.Context) {
-		clientui.WorktreeDraftBar(c, clientui.WorktreeDraftBarOptions{
+		o := clientui.WorktreeDraftBarOptions{
 			Checked:           checked,
-			Ref:               "",
 			CurrentBranchName: "main",
 			LocalBranches:     []string{"main", "feature"},
 			IncludeEntries:    []string{".env", "config/local.json"},
 			OnToggle:          func(on bool) { checked = on },
+		}
+		ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+			ui.Button(c, "repo")
+			if o.Checked {
+				clientui.WorktreeBranchCapsule(c, o)
+			}
+			ui.Spacer(c)
+			clientui.WorktreeToggleCheckbox(c, o)
 		})
+		if o.Checked {
+			clientui.WorktreeDraftNotes(c, o)
+		}
 	}, 640, 300)
 	tt.Frame()
 	if !tt.HasText("worktree") {
@@ -42,8 +52,8 @@ func TestWorktreeDraftBarToggleBranchAndIncludePreview(t *testing.T) {
 	if !tt.HasText(".env, config/local.json") {
 		t.Error("include pattern preview missing when worktree checked (WS-6)")
 	}
-	if !tt.HasText("main") {
-		t.Error("branch capsule label missing when worktree checked")
+	if _, ok := tt.Access("worktree: main"); !ok {
+		t.Error("branch capsule button accessible label missing")
 	}
 }
 

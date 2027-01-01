@@ -261,14 +261,7 @@ func (d *Desktop) draftBody(c *ui.Context) {
 						if serverOK && d.worktreeCreationCardView(c, server, d.draftWorkspace) {
 							return
 						}
-						if serverOK && d.worktreeDraftAvailable(server, d.draftWorkspace) {
-							ui.Column(c).Gap(clientui.Space8).FillWidth().Children(func() {
-								d.worktreeDraftBarView(c, server, d.draftWorkspace)
-								d.composerView(c)
-							})
-						} else {
-							d.composerView(c)
-						}
+						d.composerView(c)
 					})
 				})
 			})

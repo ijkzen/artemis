@@ -12,8 +12,10 @@ import (
 // so large repositories keep the menu compact, matching the reference's 30.
 const maxWorktreeListedRefs = 30
 
-// WorktreeDraftBarOptions configures the draft-page worktree toggle and
-// starting-branch picker. Worktree is per-draft memory state, default off.
+// WorktreeDraftBarOptions configures the draft worktree controls that live
+// on the repository row of the composer: optional starting-branch capsule
+// next to the project chip, worktree checkbox at the row's right end, and
+// compact notes below the row. Touch switches sizing to mobile 44-DIP rows.
 type WorktreeDraftBarOptions struct {
 	Checked           bool
 	Ref               string // empty means current HEAD
@@ -22,56 +24,48 @@ type WorktreeDraftBarOptions struct {
 	LocalBranches     []string
 	RemoteBranches    []string
 	IncludeEntries    []string
+	Touch             bool // true on mobile rows (44-DIP touch targets)
 	OnToggle          func(on bool)
 	OnSelectRef       func(ref string) // "" selects current HEAD
 }
 
-// WorktreeDraftBar renders the draft worktree controls: optional branch
-// capsule on the left and the worktree checkbox pill on the right, followed
-// by the start-point note and the WS-6 .worktreeinclude pattern preview.
-func WorktreeDraftBar(c *ui.Context, o WorktreeDraftBarOptions) {
-	t := c.Theme()
-	ui.Column(c.Key("worktree-draft-bar")).FillWidth().Gap(Space4).Children(func() {
-		ui.Row(c.Key("worktree-draft-row")).FillWidth().AlignItems(ui.Center).Gap(Space8).Children(func() {
-			if o.Checked {
-				worktreeBranchPicker(c, o)
-			}
-			ui.Spacer(c)
-			checked := o.Checked
-			cb := ui.Checkbox(c.Key("worktree-toggle"), &checked, msg(c, "worktree.toggle.label", nil)).MinHeight(28)
-			Tooltip(c, cb, msg(c, "worktree.toggle.tooltip", nil))
-			if checked != o.Checked && o.OnToggle != nil {
-				o.OnToggle(checked)
-			}
-		})
-		if o.Checked {
-			ui.Text(c, msg(c, "worktree.ref.note", nil)).FontSize(12).TextColor(t.TextMuted).FillWidth()
-			if len(o.IncludeEntries) > 0 {
-				patterns := strings.Join(o.IncludeEntries, ", ")
-				ui.Text(c, msg(c, "worktree.include.note", map[string]any{"patterns": patterns})).
-					FontSize(12).TextColor(t.TextMuted).FillWidth()
-			}
-		}
-	})
+func (o WorktreeDraftBarOptions) minHeight() float32 {
+	if o.Touch {
+		return 44
+	}
+	return 28
 }
 
-func worktreeBranchPicker(c *ui.Context, o WorktreeDraftBarOptions) {
+func (o WorktreeDraftBarOptions) labelSize() float32 {
+	if o.Touch {
+		return 14
+	}
+	return 12
+}
+
+// WorktreeBranchCapsule renders the starting-branch picker capsule for
+// embedding inside the composer repository row when worktree is on.
+func WorktreeBranchCapsule(c *ui.Context, o WorktreeDraftBarOptions) {
 	t := c.Theme()
 	trigger := o.Ref
 	if trigger == "" {
 		trigger = o.CurrentBranchName
 	}
 	chip := ui.ButtonBase(c.Key("worktree-ref-picker")).Padding(Space4, Space8).Radius(6).Gap(Space4).
-		AlignItems(ui.Center).MinHeight(28).Label(msg(c, "worktree.branch.button", map[string]any{"branch": trigger}))
+		AlignItems(ui.Center).MinHeight(o.minHeight()).Label(msg(c, "worktree.branch.button", map[string]any{"branch": trigger}))
 	switch {
 	case chip.Pressed():
 		chip.Background(t.SurfacePressed)
 	case chip.Hovered():
 		chip.Background(t.SurfaceHover)
 	}
+	maxLabelW := float32(160)
+	if o.Touch {
+		maxLabelW = 104
+	}
 	chip.Children(func() {
 		ui.Icon(c, icons.GitBranch).FontSize(16).TextColor(t.TextMuted)
-		ui.Text(c, trigger).FontSize(12).SingleLine()
+		ui.Text(c, trigger).FontSize(o.labelSize()).MaxWidth(maxLabelW).SingleLine()
 		ui.Icon(c, icons.ChevronDown).FontSize(12).TextColor(t.TextMuted)
 	})
 	chip.PopoverMenuButton(func(m *ui.Menu) {
@@ -87,14 +81,12 @@ func worktreeBranchPicker(c *ui.Context, o WorktreeDraftBarOptions) {
 			o.OnSelectRef("")
 		}
 		listedAny := false
-		for groupIndex, branches := range [][]string{o.LocalBranches, o.RemoteBranches} {
+		for _, branches := range [][]string{o.LocalBranches, o.RemoteBranches} {
 			if len(branches) == 0 {
 				continue
 			}
-			if groupIndex > 0 || !listedAny {
-				if listedAny {
-					m.Separator()
-				}
+			if listedAny {
+				m.Separator()
 			}
 			limit := len(branches)
 			if limit > maxWorktreeListedRefs {
@@ -113,6 +105,34 @@ func worktreeBranchPicker(c *ui.Context, o WorktreeDraftBarOptions) {
 			}
 		}
 	}, ComposerMenuOptions(t, false, 288))
+}
+
+// WorktreeToggleCheckbox renders the worktree checkbox for the right end of
+// the composer repository row.
+func WorktreeToggleCheckbox(c *ui.Context, o WorktreeDraftBarOptions) {
+	checked := o.Checked
+	cb := ui.Checkbox(c.Key("worktree-toggle"), &checked, msg(c, "worktree.toggle.label", nil)).MinHeight(o.minHeight())
+	Tooltip(c, cb, msg(c, "worktree.toggle.tooltip", nil))
+	if checked != o.Checked && o.OnToggle != nil {
+		o.OnToggle(checked)
+	}
+}
+
+// WorktreeDraftNotes renders compact start-point and WS-6 include notes
+// below the repository row only while worktree is checked.
+func WorktreeDraftNotes(c *ui.Context, o WorktreeDraftBarOptions) {
+	if !o.Checked {
+		return
+	}
+	t := c.Theme()
+	ui.Column(c.Key("worktree-draft-notes")).FillWidth().Gap(Space2).Children(func() {
+		ui.Text(c, msg(c, "worktree.ref.note", nil)).FontSize(12).TextColor(t.TextMuted).FillWidth()
+		if len(o.IncludeEntries) > 0 {
+			patterns := strings.Join(o.IncludeEntries, ", ")
+			ui.Text(c, msg(c, "worktree.include.note", map[string]any{"patterns": patterns})).
+				FontSize(12).TextColor(t.TextMuted).FillWidth()
+		}
+	})
 }
 
 // WorktreeCreationViewOptions configures the in-flight / failed worktree
@@ -199,7 +219,7 @@ func WorktreeCreationView(c *ui.Context, o WorktreeCreationViewOptions) {
 					toggleLabel = msg(c, "worktree.hideOutput", nil)
 				}
 				toggle := ui.ButtonBase(c.Key("worktree-output-toggle")).Padding(Space4, Space8).Radius(6).
-					MinHeight(28).Label(toggleLabel)
+					MinHeight(28).Justify(ui.Start).Label(toggleLabel)
 				if toggle.Clicked() && o.OnToggleOutput != nil {
 					o.OnToggleOutput()
 				}

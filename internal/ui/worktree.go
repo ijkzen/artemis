@@ -122,13 +122,15 @@ func (d *Desktop) worktreeDraftAvailable(server *clientcore.ServerCore, workspac
 	return entry.refs != nil && entry.refs.IsGit
 }
 
-func (d *Desktop) worktreeDraftBarView(c *ui.Context, server *clientcore.ServerCore, workspace string) {
-	if !d.worktreeDraftAvailable(server, workspace) {
-		return
+func (d *Desktop) worktreeDraftOptionsForComposer() (clientui.WorktreeDraftBarOptions, bool) {
+	workspace := d.draftWorkspace
+	server, _, ok := d.activeServer()
+	if !ok || !d.worktreeDraftAvailable(server, workspace) {
+		return clientui.WorktreeDraftBarOptions{}, false
 	}
 	draft := d.drafts[workspace]
 	if draft == nil {
-		return
+		return clientui.WorktreeDraftBarOptions{}, false
 	}
 	wu := d.worktreesUI()
 	refs := wu.refs[workspace].refs
@@ -167,7 +169,7 @@ func (d *Desktop) worktreeDraftBarView(c *ui.Context, server *clientcore.ServerC
 		bar.CurrentBranchName = "HEAD"
 		bar.HeadDetailLabel = "HEAD"
 	}
-	clientui.WorktreeDraftBar(c, bar)
+	return bar, true
 }
 
 func (d *Desktop) worktreeCreationCardView(c *ui.Context, server *clientcore.ServerCore, workspace string) bool {

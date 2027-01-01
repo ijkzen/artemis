@@ -111,19 +111,25 @@ func (m *Mobile) worktreeDraftAvailable(server *clientcore.ServerCore, workspace
 	return entry.refs != nil && entry.refs.IsGit
 }
 
-func (m *Mobile) worktreeDraftBarView(c *ui.Context, server *clientcore.ServerCore, workspace string) {
-	if !m.worktreeDraftAvailable(server, workspace) {
-		return
+func (m *Mobile) worktreeDraftOptionsForComposer() (clientui.WorktreeDraftBarOptions, bool) {
+	workspace := ""
+	if top, active := m.draftActive(); active {
+		workspace = string(top.workspace)
+	}
+	server, _, ok := m.activeServer()
+	if !ok || !m.worktreeDraftAvailable(server, workspace) {
+		return clientui.WorktreeDraftBarOptions{}, false
 	}
 	draft := m.drafts[workspace]
 	if draft == nil {
-		return
+		return clientui.WorktreeDraftBarOptions{}, false
 	}
 	wu := m.worktreesUI()
 	refs := wu.refs[workspace].refs
 	bar := clientui.WorktreeDraftBarOptions{
 		Checked: draft.worktree,
 		Ref:     draft.worktreeRef,
+		Touch:   true,
 		OnToggle: func(on bool) {
 			draft.worktree = on
 			if !on {
@@ -156,7 +162,7 @@ func (m *Mobile) worktreeDraftBarView(c *ui.Context, server *clientcore.ServerCo
 		bar.CurrentBranchName = "HEAD"
 		bar.HeadDetailLabel = "HEAD"
 	}
-	clientui.WorktreeDraftBar(c, bar)
+	return bar, true
 }
 
 func (m *Mobile) worktreeCreationCardView(c *ui.Context, server *clientcore.ServerCore, workspace string) bool {

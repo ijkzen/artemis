@@ -106,6 +106,9 @@ type ComposerActions struct {
 	SelectProject func(id string)
 	// AddProject opens the add-project flow.
 	AddProject func()
+	// WorktreeDraft returns the draft worktree controls for the repository
+	// row when ok is true; ok=false hides them.
+	WorktreeDraft func() (clientui.WorktreeDraftBarOptions, bool)
 	// Queue is the queue panel's data and effects. Items nil hides the
 	// panel.
 	Queue QueuePanel
@@ -709,7 +712,25 @@ func (co *mobileComposer) view(c *ui.Context, foldable bool) {
 			co.statusMessages(c)
 			if co.actions.Project != nil {
 				if _, name, ok := co.actions.Project(); ok {
-					co.projectChip(c, name)
+					wo, hasWT := clientui.WorktreeDraftBarOptions{}, false
+					if co.actions.WorktreeDraft != nil {
+						wo, hasWT = co.actions.WorktreeDraft()
+					}
+					ui.Row(c.Key("composer-project-row")).FillWidth().AlignItems(ui.Center).Gap(clientui.Space8).Children(func() {
+						co.projectChip(c, name)
+						if hasWT && wo.Checked {
+							clientui.WorktreeBranchCapsule(c, wo)
+						}
+						if hasWT {
+							ui.Spacer(c)
+							clientui.WorktreeToggleCheckbox(c, wo)
+						}
+					})
+					if hasWT && wo.Checked {
+						ui.Column(c).Padding(4, 8).FillWidth().Children(func() {
+							clientui.WorktreeDraftNotes(c, wo)
+						})
+					}
 				}
 			}
 			card := co.cardView(c, queueEntries, false, 1)
