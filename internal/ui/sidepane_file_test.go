@@ -216,3 +216,27 @@ func TestTranscriptFileClickOpensReusesAndClosesWorkspaceFileTab(t *testing.T) {
 		return codeEditorVisible(tt, "tracked.txt") && workspaceTabTextIs(h.d, "tracked.txt", fullText2)
 	}, "reopening a closed file tab to reconstruct its state and refetch")
 }
+
+// TestPathInsideRootDirNormalizesCrossOSPaths proves root containment compares
+// slash-normalized paths independent of the client's native separator, so a
+// Windows client resolves a POSIX server's "/repo/..." paths against "/repo".
+func TestPathInsideRootDirNormalizesCrossOSPaths(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		root, target, wantRel string
+		wantOK                bool
+	}{
+		{"/repo", "/repo/tracked.txt", "tracked.txt", true},
+		{"/repo/", "/repo/sub/a.txt", "sub/a.txt", true},
+		{`C:\repo`, `C:\repo\src\main.go`, "src/main.go", true},
+		{`C:\repo`, "C:/repo/src/main.go", "src/main.go", true},
+		{`c:\repo`, "C:/REPO/UPPER.TXT", "UPPER.TXT", true},
+		{"/repo", "C:/other/a.txt", "", false},
+	}
+	for _, tc := range cases {
+		rel, ok := pathInsideRootDir(tc.root, tc.target)
+		if rel != tc.wantRel || ok != tc.wantOK {
+			t.Errorf("pathInsideRootDir(%q, %q) = (%q, %v), want (%q, %v)", tc.root, tc.target, rel, ok, tc.wantRel, tc.wantOK)
+		}
+	}
+}

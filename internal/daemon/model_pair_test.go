@@ -576,13 +576,38 @@ func TestSubagentModelPairPriority(t *testing.T) {
 				continue
 			}
 			childrenSeen++
-			syncView, err := env.api.GetSessionSync(context.Background(), protocol.GetSessionSyncParams{ID: item.ID})
-			if err != nil {
-				t.Errorf("GetSessionSync child %s: %v", item.ID, err)
-				continue
-			}
-			if !syncView.Execution.Set || syncView.Execution.Value.Status != protocol.ExecutionStatusSucceeded {
-				t.Errorf("child session %s execution = %+v, want succeeded", item.ID, syncView.Execution)
+			// Parent turn completion and a child's terminal execution row can
+			// land a beat apart under Windows -race load; poll with the same
+			// bounded budget instead of asserting on one instant snapshot.
+			deadline := time.Now().Add(20 * time.Second)
+			settled := false
+			for {
+				syncView, err := env.api.GetSessionSync(context.Background(), protocol.GetSessionSyncParams{ID: item.ID})
+				if err != nil {
+					t.Errorf("GetSessionSync child %s: %v", item.ID, err)
+					break
+				}
+				if syncView.Execution.Set {
+					st := syncView.Execution.Value.Status
+					switch st {
+					case protocol.ExecutionStatusSucceeded:
+						settled = true
+					case protocol.ExecutionStatusFailed, protocol.ExecutionStatusInterrupted:
+						t.Errorf("child session %s execution finished unsuccessfully: %+v", item.ID, syncView.Execution.Value)
+						settled = true
+					}
+					if !settled && time.Now().After(deadline) {
+						t.Errorf("child session %s execution = %s, want succeeded", item.ID, st)
+						break
+					}
+				} else if time.Now().After(deadline) {
+					t.Errorf("child session %s has no execution after deadline, want succeeded", item.ID)
+					break
+				}
+				if settled {
+					break
+				}
+				time.Sleep(20 * time.Millisecond)
 			}
 		}
 		if childrenSeen != 3 {

@@ -83,11 +83,18 @@ func hasWindowsVolume(p string) bool {
 	return len(p) >= 2 && ((p[0] >= 'a' && p[0] <= 'z') || (p[0] >= 'A' && p[0] <= 'Z')) && p[1] == ':'
 }
 
+// cleanSlashPath normalizes either POSIX or Windows separators into a clean
+// slash path, independent of the client's own OS (server roots and tool paths
+// follow the server's convention, not the client's).
+func cleanSlashPath(s string) string {
+	return path.Clean(strings.ReplaceAll(s, "\\", "/"))
+}
+
 // pathInsideRootDir returns target's slash-separated path relative to root
 // when target is inside (or equal to) root.
 func pathInsideRootDir(root, target string) (string, bool) {
-	rootSlash := strings.TrimSuffix(filepath.ToSlash(filepath.Clean(root)), "/")
-	targetSlash := filepath.ToSlash(filepath.Clean(target))
+	rootSlash := strings.TrimSuffix(cleanSlashPath(root), "/")
+	targetSlash := cleanSlashPath(target)
 	if rootSlash == "" {
 		return "", false
 	}
@@ -98,8 +105,8 @@ func pathInsideRootDir(root, target string) (string, bool) {
 	if strings.HasPrefix(targetSlash, prefix) {
 		return strings.TrimPrefix(targetSlash, prefix), true
 	}
-	if strings.HasPrefix(strings.ToLower(targetSlash), strings.ToLower(prefix)) {
-		return strings.TrimPrefix(targetSlash, prefix), true
+	if strings.HasPrefix(strings.ToLower(targetSlash), strings.ToLower(prefix)) && len(targetSlash) >= len(prefix) {
+		return targetSlash[len(prefix):], true
 	}
 	return "", false
 }
@@ -135,11 +142,12 @@ func (d *Desktop) resolveTranscriptFileLoc(workspace, rawPath string) (stateKey,
 			candidates = append(candidates, r)
 		}
 	}
+	rawSlash := cleanSlashPath(rawPath)
 	var abs string
-	if filepath.IsAbs(rawPath) || strings.HasPrefix(rawPath, string(filepath.Separator)) {
-		abs = filepath.Clean(rawPath)
+	if strings.HasPrefix(rawSlash, "/") || hasWindowsVolume(rawSlash) || filepath.IsAbs(rawPath) {
+		abs = rawSlash
 	} else {
-		abs = filepath.Join(cwd, filepath.FromSlash(rawPath))
+		abs = path.Join(cleanSlashPath(cwd), rawSlash)
 	}
 	for _, r := range candidates {
 		if rel, ok := pathInsideRootDir(r, abs); ok && rel != "" {
@@ -147,7 +155,7 @@ func (d *Desktop) resolveTranscriptFileLoc(workspace, rawPath string) (stateKey,
 				return workspaceFileStateKey(workspace, rel), "", sessionID, rel, clientui.WorkspaceFileTabKind(rel)
 			}
 			sk := workspaceFileStateKey(r, rel)
-			absInRoot := filepath.Join(r, filepath.FromSlash(rel))
+			absInRoot := path.Join(cleanSlashPath(r), rel)
 			return sk, r, sessionID, absInRoot, clientui.WorkspaceFileTabKind(absInRoot)
 		}
 	}
