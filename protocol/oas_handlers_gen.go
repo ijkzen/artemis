@@ -33,6 +33,186 @@ func (c *codeRecorder) Unwrap() http.ResponseWriter {
 	return c.ResponseWriter
 }
 
+// handleActOnWorktreeCreationRequest handles actOnWorktreeCreation operation.
+//
+// Actions: `retry` (resume or rebuild after failure; `initializeBranch` may explicitly confirm an
+// unborn initial empty commit), `without-worktree` (remove leftover worktree and run the first prompt
+// in Workspace.Root), `dismiss` (clean leftover worktree and return `phase: "dismissed"` with
+// `promptText` so the client can restore its draft; refuses with 409 if a session was already
+// started), `submit-prompt` (submit the deferred first prompt with client-uploaded `attachments` to
+// the already created `sessionID`). Idempotent on the deterministic first-message ID.
+//
+// POST /api/v1/worktree-creations/{id}/action
+func (s *Server) handleActOnWorktreeCreationRequest(args [1]string, argsEscaped bool, w http.ResponseWriter, r *http.Request) {
+	// Set the matched route, so that instrumentation like otelhttp can use it
+	// as http.route.
+	r.Pattern = "/api/v1/worktree-creations/{id}/action"
+	statusWriter := &codeRecorder{ResponseWriter: w}
+	w = statusWriter
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("actOnWorktreeCreation"),
+		semconv.HTTPRequestMethodKey.String("POST"),
+		semconv.HTTPRouteKey.String("/api/v1/worktree-creations/{id}/action"),
+	}
+	// Add attributes from config.
+	otelAttrs = append(otelAttrs, s.cfg.Attributes...)
+
+	// Start a span for this request.
+	ctx, span := s.cfg.Tracer.Start(r.Context(), ActOnWorktreeCreationOperation,
+		trace.WithAttributes(otelAttrs...),
+		serverSpanKind,
+	)
+	defer span.End()
+
+	// Add Labeler to context.
+	labeler := &Labeler{attrs: otelAttrs}
+	ctx = contextWithLabeler(ctx, labeler)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		elapsedDuration := time.Since(startTime)
+
+		attrSet := labeler.AttributeSet()
+		attrs := attrSet.ToSlice()
+		code := statusWriter.status
+		if code != 0 {
+			codeAttr := semconv.HTTPResponseStatusCode(code)
+			attrs = append(attrs, codeAttr)
+			span.SetAttributes(attrs...)
+		}
+		attrOpt := metric.WithAttributes(attrs...)
+
+		// Increment request counter.
+		s.requests.Add(ctx, 1, attrOpt)
+
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		s.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), attrOpt)
+	}()
+
+	var (
+		recordError = func(stage string, err error) {
+			span.RecordError(err)
+
+			// https://opentelemetry.io/docs/specs/semconv/http/http-spans/#status
+			// Span Status MUST be left unset if HTTP status code was in the 1xx, 2xx or 3xx ranges,
+			// unless there was another error (e.g., network error receiving the response body; or 3xx codes with
+			// max redirects exceeded), in which case status MUST be set to Error.
+			code := statusWriter.status
+			if code < 100 || code >= 500 {
+				span.SetStatus(codes.Error, stage)
+			}
+
+			attrSet := labeler.AttributeSet()
+			attrs := attrSet.ToSlice()
+			if code != 0 {
+				attrs = append(attrs, semconv.HTTPResponseStatusCode(code))
+			}
+
+			s.errors.Add(ctx, 1, metric.WithAttributes(attrs...))
+		}
+		err          error
+		opErrContext = ogenerrors.OperationContext{
+			Name: ActOnWorktreeCreationOperation,
+			ID:   "actOnWorktreeCreation",
+		}
+	)
+	params, err := decodeActOnWorktreeCreationParams(args, argsEscaped, r)
+	if err != nil {
+		err = &ogenerrors.DecodeParamsError{
+			OperationContext: opErrContext,
+			Err:              err,
+		}
+		if encodeErr := encodeErrorResponse(s.h.NewError(ctx, err), w, span); encodeErr != nil {
+			defer recordError("DecodeParams", err)
+		}
+		return
+	}
+
+	var rawBody []byte
+	request, rawBody, close, err := s.decodeActOnWorktreeCreationRequest(r)
+	if err != nil {
+		err = &ogenerrors.DecodeRequestError{
+			OperationContext: opErrContext,
+			Err:              err,
+		}
+		if encodeErr := encodeErrorResponse(s.h.NewError(ctx, err), w, span); encodeErr != nil {
+			defer recordError("DecodeRequest", err)
+		}
+		return
+	}
+	defer func() {
+		if err := close(); err != nil {
+			recordError("CloseRequest", err)
+		}
+	}()
+
+	var response *WorktreeCreation
+	if m := s.cfg.Middleware; m != nil {
+		mreq := middleware.Request{
+			Context:          ctx,
+			OperationName:    ActOnWorktreeCreationOperation,
+			OperationSummary: "Retry, fall back, dismiss, or submit a worktree creation",
+			OperationID:      "actOnWorktreeCreation",
+			Body:             request,
+			RawBody:          rawBody,
+			Params: middleware.Parameters{
+				{
+					Name: "id",
+					In:   "path",
+				}: params.ID,
+			},
+			ParamsStruct: params,
+			Raw:          r,
+		}
+
+		type (
+			Request  = *WorktreeCreationActionRequest
+			Params   = ActOnWorktreeCreationParams
+			Response = *WorktreeCreation
+		)
+		response, err = middleware.HookMiddleware[
+			Request,
+			Params,
+			Response,
+		](
+			m,
+			mreq,
+			unpackActOnWorktreeCreationParams,
+			func(ctx context.Context, request Request, params Params) (response Response, err error) {
+				response, err = s.h.ActOnWorktreeCreation(ctx, request, params)
+				return response, err
+			},
+		)
+	} else {
+		response, err = s.h.ActOnWorktreeCreation(ctx, request, params)
+	}
+	if err != nil {
+		if errRes, ok := errors.Into[*ErrorStatusCode](err); ok {
+			if err := encodeErrorResponse(errRes, w, span); err != nil {
+				defer recordError("Internal", err)
+			}
+			return
+		}
+		if errors.Is(err, ht.ErrNotImplemented) {
+			s.cfg.ErrorHandler(ctx, w, r, err)
+			return
+		}
+		if err := encodeErrorResponse(s.h.NewError(ctx, err), w, span); err != nil {
+			defer recordError("Internal", err)
+		}
+		return
+	}
+
+	if err := encodeActOnWorktreeCreationResponse(response, w, span); err != nil {
+		defer recordError("EncodeResponse", err)
+		if !errors.Is(err, ht.ErrInternalServerErrorResponse) {
+			s.cfg.ErrorHandler(ctx, w, r, err)
+		}
+		return
+	}
+}
+
 // handleAttachPTYRequest handles attachPTY operation.
 //
 // Returns a single-use token valid for 60 seconds. The client opens
@@ -3292,14 +3472,14 @@ func (s *Server) handleCreateWorkspaceRequest(args [0]string, argsEscaped bool, 
 
 // handleCreateWorktreeRequest handles createWorktree operation.
 //
-// Creates a Git worktree outside the workspace root on a private `artemis/<name>` branch. Names are
-// validated; a name or branch that already exists gets a `-2`, `-3`, … suffix. The checkout is
-// created with `--no-checkout` and populated through `checkout-index`, so no repository hook, filter,
-// fsmonitor, or diff program runs, and the worktree is locked when complete. Only `.worktreeinclude`
-// matches are copied from the workspace; an entry or symlink that leaves the workspace is refused.
-// Errors: `404 workspace_not_found`, `409 unsupported` when the workspace is not a Git repository,
-// `409 worktree_root_inside_workspace` when the configured worktrees root is inside the workspace,
-// `400 invalid_name` or `invalid_base`.
+// Creates a detached Git worktree outside the workspace root at the resolved `base` commit (default
+// HEAD). It never creates a branch: `branch` is empty and `branch` listing is empty for detached
+// checkouts. Population uses `--no-checkout` + `read-tree` + `checkout-index` under the hardened Git
+// environment so no repository hook, filter, or fsmonitor runs. Only git-ignored files matched by
+// `.worktreeinclude` are copied from the workspace root. Errors: `404 workspace_not_found`,
+// `409 unsupported` (not Git), `409 worktree_root_inside_workspace`, `400 invalid_name`,
+// `400 invalid_base`, `409 unborn_head` when HEAD has no commits (create via session orchestration
+// with initializeBranch).
 //
 // POST /api/v1/worktrees
 func (s *Server) handleCreateWorktreeRequest(args [0]string, argsEscaped bool, w http.ResponseWriter, r *http.Request) {
@@ -6425,182 +6605,6 @@ func (s *Server) handleExportSessionRequest(args [1]string, argsEscaped bool, w 
 	}
 
 	if err := encodeExportSessionResponse(response, w, span); err != nil {
-		defer recordError("EncodeResponse", err)
-		if !errors.Is(err, ht.ErrInternalServerErrorResponse) {
-			s.cfg.ErrorHandler(ctx, w, r, err)
-		}
-		return
-	}
-}
-
-// handleForkSessionRequest handles forkSession operation.
-//
-// Copies the session's durable history into a new, independent root session. The fork's first event is
-// `session.forked`, which names the source session and is stamped at the copy; later events keep their
-// source timestamps but get new IDs and a fresh sequence space, and message, todo, inbox, compaction,
-// snapshot, and attachment IDs are remapped before the events are replayed into fresh projections. The
-// fork inherits no memory-only state: it starts idle, without pending asks, jobs, background outputs,
-// or streaming text. It can be watched, renamed, and deleted on its own, and deleting the source
-// leaves it untouched. The fork is self-contained: every message, attachment, snapshot, session, and
-// other id its log, tool-result metadata, or generated text names belongs to the fork. Text the user
-// wrote — a prompt or a command expansion — and text a shell command printed are copied byte for
-// byte, including a block they quote. In the server-authored text a fork copies — a subagent result,
-// a background shell's start notice, an assistant reply, a compaction summary, or a job or subagent
-// completion note — a subagent or shell block's `id` attribute and the job ID a shell start-up
-// notice states (after "job ID: " and in its output file name) become `detached`, because the fork
-// owns neither the child session nor the job. Provider reasoning artifacts are opaque replay data and
-// are copied verbatim. An inbox item from a job or subagent keeps its source type but drops the
-// pointer; a command origin keeps its command ID. Session export itself is not part of this operation.
-// Errors: `404 session_not_found`, `409 busy` while an execution is open (interrupt it first). Legacy
-// staged revert records from older builds are not copied and do not block the fork.
-//
-// POST /api/v1/sessions/{id}/fork
-func (s *Server) handleForkSessionRequest(args [1]string, argsEscaped bool, w http.ResponseWriter, r *http.Request) {
-	// Set the matched route, so that instrumentation like otelhttp can use it
-	// as http.route.
-	r.Pattern = "/api/v1/sessions/{id}/fork"
-	statusWriter := &codeRecorder{ResponseWriter: w}
-	w = statusWriter
-	otelAttrs := []attribute.KeyValue{
-		otelogen.OperationID("forkSession"),
-		semconv.HTTPRequestMethodKey.String("POST"),
-		semconv.HTTPRouteKey.String("/api/v1/sessions/{id}/fork"),
-	}
-	// Add attributes from config.
-	otelAttrs = append(otelAttrs, s.cfg.Attributes...)
-
-	// Start a span for this request.
-	ctx, span := s.cfg.Tracer.Start(r.Context(), ForkSessionOperation,
-		trace.WithAttributes(otelAttrs...),
-		serverSpanKind,
-	)
-	defer span.End()
-
-	// Add Labeler to context.
-	labeler := &Labeler{attrs: otelAttrs}
-	ctx = contextWithLabeler(ctx, labeler)
-
-	// Run stopwatch.
-	startTime := time.Now()
-	defer func() {
-		elapsedDuration := time.Since(startTime)
-
-		attrSet := labeler.AttributeSet()
-		attrs := attrSet.ToSlice()
-		code := statusWriter.status
-		if code != 0 {
-			codeAttr := semconv.HTTPResponseStatusCode(code)
-			attrs = append(attrs, codeAttr)
-			span.SetAttributes(attrs...)
-		}
-		attrOpt := metric.WithAttributes(attrs...)
-
-		// Increment request counter.
-		s.requests.Add(ctx, 1, attrOpt)
-
-		// Use floating point division here for higher precision (instead of Millisecond method).
-		s.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), attrOpt)
-	}()
-
-	var (
-		recordError = func(stage string, err error) {
-			span.RecordError(err)
-
-			// https://opentelemetry.io/docs/specs/semconv/http/http-spans/#status
-			// Span Status MUST be left unset if HTTP status code was in the 1xx, 2xx or 3xx ranges,
-			// unless there was another error (e.g., network error receiving the response body; or 3xx codes with
-			// max redirects exceeded), in which case status MUST be set to Error.
-			code := statusWriter.status
-			if code < 100 || code >= 500 {
-				span.SetStatus(codes.Error, stage)
-			}
-
-			attrSet := labeler.AttributeSet()
-			attrs := attrSet.ToSlice()
-			if code != 0 {
-				attrs = append(attrs, semconv.HTTPResponseStatusCode(code))
-			}
-
-			s.errors.Add(ctx, 1, metric.WithAttributes(attrs...))
-		}
-		err          error
-		opErrContext = ogenerrors.OperationContext{
-			Name: ForkSessionOperation,
-			ID:   "forkSession",
-		}
-	)
-	params, err := decodeForkSessionParams(args, argsEscaped, r)
-	if err != nil {
-		err = &ogenerrors.DecodeParamsError{
-			OperationContext: opErrContext,
-			Err:              err,
-		}
-		if encodeErr := encodeErrorResponse(s.h.NewError(ctx, err), w, span); encodeErr != nil {
-			defer recordError("DecodeParams", err)
-		}
-		return
-	}
-
-	var rawBody []byte
-
-	var response *Session
-	if m := s.cfg.Middleware; m != nil {
-		mreq := middleware.Request{
-			Context:          ctx,
-			OperationName:    ForkSessionOperation,
-			OperationSummary: "Fork a session",
-			OperationID:      "forkSession",
-			Body:             nil,
-			RawBody:          rawBody,
-			Params: middleware.Parameters{
-				{
-					Name: "id",
-					In:   "path",
-				}: params.ID,
-			},
-			ParamsStruct: params,
-			Raw:          r,
-		}
-
-		type (
-			Request  = struct{}
-			Params   = ForkSessionParams
-			Response = *Session
-		)
-		response, err = middleware.HookMiddleware[
-			Request,
-			Params,
-			Response,
-		](
-			m,
-			mreq,
-			unpackForkSessionParams,
-			func(ctx context.Context, request Request, params Params) (response Response, err error) {
-				response, err = s.h.ForkSession(ctx, params)
-				return response, err
-			},
-		)
-	} else {
-		response, err = s.h.ForkSession(ctx, params)
-	}
-	if err != nil {
-		if errRes, ok := errors.Into[*ErrorStatusCode](err); ok {
-			if err := encodeErrorResponse(errRes, w, span); err != nil {
-				defer recordError("Internal", err)
-			}
-			return
-		}
-		if errors.Is(err, ht.ErrNotImplemented) {
-			s.cfg.ErrorHandler(ctx, w, r, err)
-			return
-		}
-		if err := encodeErrorResponse(s.h.NewError(ctx, err), w, span); err != nil {
-			defer recordError("Internal", err)
-		}
-		return
-	}
-
-	if err := encodeForkSessionResponse(response, w, span); err != nil {
 		defer recordError("EncodeResponse", err)
 		if !errors.Is(err, ht.ErrInternalServerErrorResponse) {
 			s.cfg.ErrorHandler(ctx, w, r, err)
@@ -13764,6 +13768,329 @@ func (s *Server) handleListWorkspacesRequest(args [0]string, argsEscaped bool, w
 	}
 }
 
+// handleListWorktreeCreationsRequest handles listWorktreeCreations operation.
+//
+// Returns the server's in-memory creation records currently in progress, awaiting client attachment
+// upload, or failed (awaiting retry, fallback, or dismissal). Terminal and dismissed records are
+// omitted. Clients reconcile this list on load and reconnect and apply `worktree.creation.updated`
+// transient events between reads.
+//
+// GET /api/v1/worktree-creations
+func (s *Server) handleListWorktreeCreationsRequest(args [0]string, argsEscaped bool, w http.ResponseWriter, r *http.Request) {
+	// Set the matched route, so that instrumentation like otelhttp can use it
+	// as http.route.
+	r.Pattern = "/api/v1/worktree-creations"
+	statusWriter := &codeRecorder{ResponseWriter: w}
+	w = statusWriter
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("listWorktreeCreations"),
+		semconv.HTTPRequestMethodKey.String("GET"),
+		semconv.HTTPRouteKey.String("/api/v1/worktree-creations"),
+	}
+	// Add attributes from config.
+	otelAttrs = append(otelAttrs, s.cfg.Attributes...)
+
+	// Start a span for this request.
+	ctx, span := s.cfg.Tracer.Start(r.Context(), ListWorktreeCreationsOperation,
+		trace.WithAttributes(otelAttrs...),
+		serverSpanKind,
+	)
+	defer span.End()
+
+	// Add Labeler to context.
+	labeler := &Labeler{attrs: otelAttrs}
+	ctx = contextWithLabeler(ctx, labeler)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		elapsedDuration := time.Since(startTime)
+
+		attrSet := labeler.AttributeSet()
+		attrs := attrSet.ToSlice()
+		code := statusWriter.status
+		if code != 0 {
+			codeAttr := semconv.HTTPResponseStatusCode(code)
+			attrs = append(attrs, codeAttr)
+			span.SetAttributes(attrs...)
+		}
+		attrOpt := metric.WithAttributes(attrs...)
+
+		// Increment request counter.
+		s.requests.Add(ctx, 1, attrOpt)
+
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		s.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), attrOpt)
+	}()
+
+	var (
+		recordError = func(stage string, err error) {
+			span.RecordError(err)
+
+			// https://opentelemetry.io/docs/specs/semconv/http/http-spans/#status
+			// Span Status MUST be left unset if HTTP status code was in the 1xx, 2xx or 3xx ranges,
+			// unless there was another error (e.g., network error receiving the response body; or 3xx codes with
+			// max redirects exceeded), in which case status MUST be set to Error.
+			code := statusWriter.status
+			if code < 100 || code >= 500 {
+				span.SetStatus(codes.Error, stage)
+			}
+
+			attrSet := labeler.AttributeSet()
+			attrs := attrSet.ToSlice()
+			if code != 0 {
+				attrs = append(attrs, semconv.HTTPResponseStatusCode(code))
+			}
+
+			s.errors.Add(ctx, 1, metric.WithAttributes(attrs...))
+		}
+		err          error
+		opErrContext = ogenerrors.OperationContext{
+			Name: ListWorktreeCreationsOperation,
+			ID:   "listWorktreeCreations",
+		}
+	)
+	params, err := decodeListWorktreeCreationsParams(args, argsEscaped, r)
+	if err != nil {
+		err = &ogenerrors.DecodeParamsError{
+			OperationContext: opErrContext,
+			Err:              err,
+		}
+		if encodeErr := encodeErrorResponse(s.h.NewError(ctx, err), w, span); encodeErr != nil {
+			defer recordError("DecodeParams", err)
+		}
+		return
+	}
+
+	var rawBody []byte
+
+	var response *WorktreeCreationList
+	if m := s.cfg.Middleware; m != nil {
+		mreq := middleware.Request{
+			Context:          ctx,
+			OperationName:    ListWorktreeCreationsOperation,
+			OperationSummary: "List active or failed worktree session creations",
+			OperationID:      "listWorktreeCreations",
+			Body:             nil,
+			RawBody:          rawBody,
+			Params: middleware.Parameters{
+				{
+					Name: "workspaceID",
+					In:   "query",
+				}: params.WorkspaceID,
+			},
+			ParamsStruct: params,
+			Raw:          r,
+		}
+
+		type (
+			Request  = struct{}
+			Params   = ListWorktreeCreationsParams
+			Response = *WorktreeCreationList
+		)
+		response, err = middleware.HookMiddleware[
+			Request,
+			Params,
+			Response,
+		](
+			m,
+			mreq,
+			unpackListWorktreeCreationsParams,
+			func(ctx context.Context, request Request, params Params) (response Response, err error) {
+				response, err = s.h.ListWorktreeCreations(ctx, params)
+				return response, err
+			},
+		)
+	} else {
+		response, err = s.h.ListWorktreeCreations(ctx, params)
+	}
+	if err != nil {
+		if errRes, ok := errors.Into[*ErrorStatusCode](err); ok {
+			if err := encodeErrorResponse(errRes, w, span); err != nil {
+				defer recordError("Internal", err)
+			}
+			return
+		}
+		if errors.Is(err, ht.ErrNotImplemented) {
+			s.cfg.ErrorHandler(ctx, w, r, err)
+			return
+		}
+		if err := encodeErrorResponse(s.h.NewError(ctx, err), w, span); err != nil {
+			defer recordError("Internal", err)
+		}
+		return
+	}
+
+	if err := encodeListWorktreeCreationsResponse(response, w, span); err != nil {
+		defer recordError("EncodeResponse", err)
+		if !errors.Is(err, ht.ErrInternalServerErrorResponse) {
+			s.cfg.ErrorHandler(ctx, w, r, err)
+		}
+		return
+	}
+}
+
+// handleListWorktreeRefsRequest handles listWorktreeRefs operation.
+//
+// Read-only listing of HEAD, local branches, remote-tracking branches (excluding `<remote>/HEAD`), and
+// `.worktreeinclude` pattern lines for the worktree creation UI. Never fetches and never switches
+// branches. Uses hardened Git (no hooks or filters). Errors: `404 workspace_not_found`.
+//
+// GET /api/v1/workspaces/{id}/worktree-refs
+func (s *Server) handleListWorktreeRefsRequest(args [1]string, argsEscaped bool, w http.ResponseWriter, r *http.Request) {
+	// Set the matched route, so that instrumentation like otelhttp can use it
+	// as http.route.
+	r.Pattern = "/api/v1/workspaces/{id}/worktree-refs"
+	statusWriter := &codeRecorder{ResponseWriter: w}
+	w = statusWriter
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("listWorktreeRefs"),
+		semconv.HTTPRequestMethodKey.String("GET"),
+		semconv.HTTPRouteKey.String("/api/v1/workspaces/{id}/worktree-refs"),
+	}
+	// Add attributes from config.
+	otelAttrs = append(otelAttrs, s.cfg.Attributes...)
+
+	// Start a span for this request.
+	ctx, span := s.cfg.Tracer.Start(r.Context(), ListWorktreeRefsOperation,
+		trace.WithAttributes(otelAttrs...),
+		serverSpanKind,
+	)
+	defer span.End()
+
+	// Add Labeler to context.
+	labeler := &Labeler{attrs: otelAttrs}
+	ctx = contextWithLabeler(ctx, labeler)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		elapsedDuration := time.Since(startTime)
+
+		attrSet := labeler.AttributeSet()
+		attrs := attrSet.ToSlice()
+		code := statusWriter.status
+		if code != 0 {
+			codeAttr := semconv.HTTPResponseStatusCode(code)
+			attrs = append(attrs, codeAttr)
+			span.SetAttributes(attrs...)
+		}
+		attrOpt := metric.WithAttributes(attrs...)
+
+		// Increment request counter.
+		s.requests.Add(ctx, 1, attrOpt)
+
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		s.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), attrOpt)
+	}()
+
+	var (
+		recordError = func(stage string, err error) {
+			span.RecordError(err)
+
+			// https://opentelemetry.io/docs/specs/semconv/http/http-spans/#status
+			// Span Status MUST be left unset if HTTP status code was in the 1xx, 2xx or 3xx ranges,
+			// unless there was another error (e.g., network error receiving the response body; or 3xx codes with
+			// max redirects exceeded), in which case status MUST be set to Error.
+			code := statusWriter.status
+			if code < 100 || code >= 500 {
+				span.SetStatus(codes.Error, stage)
+			}
+
+			attrSet := labeler.AttributeSet()
+			attrs := attrSet.ToSlice()
+			if code != 0 {
+				attrs = append(attrs, semconv.HTTPResponseStatusCode(code))
+			}
+
+			s.errors.Add(ctx, 1, metric.WithAttributes(attrs...))
+		}
+		err          error
+		opErrContext = ogenerrors.OperationContext{
+			Name: ListWorktreeRefsOperation,
+			ID:   "listWorktreeRefs",
+		}
+	)
+	params, err := decodeListWorktreeRefsParams(args, argsEscaped, r)
+	if err != nil {
+		err = &ogenerrors.DecodeParamsError{
+			OperationContext: opErrContext,
+			Err:              err,
+		}
+		if encodeErr := encodeErrorResponse(s.h.NewError(ctx, err), w, span); encodeErr != nil {
+			defer recordError("DecodeParams", err)
+		}
+		return
+	}
+
+	var rawBody []byte
+
+	var response *WorktreeRefs
+	if m := s.cfg.Middleware; m != nil {
+		mreq := middleware.Request{
+			Context:          ctx,
+			OperationName:    ListWorktreeRefsOperation,
+			OperationSummary: "List worktree starting point refs",
+			OperationID:      "listWorktreeRefs",
+			Body:             nil,
+			RawBody:          rawBody,
+			Params: middleware.Parameters{
+				{
+					Name: "id",
+					In:   "path",
+				}: params.ID,
+			},
+			ParamsStruct: params,
+			Raw:          r,
+		}
+
+		type (
+			Request  = struct{}
+			Params   = ListWorktreeRefsParams
+			Response = *WorktreeRefs
+		)
+		response, err = middleware.HookMiddleware[
+			Request,
+			Params,
+			Response,
+		](
+			m,
+			mreq,
+			unpackListWorktreeRefsParams,
+			func(ctx context.Context, request Request, params Params) (response Response, err error) {
+				response, err = s.h.ListWorktreeRefs(ctx, params)
+				return response, err
+			},
+		)
+	} else {
+		response, err = s.h.ListWorktreeRefs(ctx, params)
+	}
+	if err != nil {
+		if errRes, ok := errors.Into[*ErrorStatusCode](err); ok {
+			if err := encodeErrorResponse(errRes, w, span); err != nil {
+				defer recordError("Internal", err)
+			}
+			return
+		}
+		if errors.Is(err, ht.ErrNotImplemented) {
+			s.cfg.ErrorHandler(ctx, w, r, err)
+			return
+		}
+		if err := encodeErrorResponse(s.h.NewError(ctx, err), w, span); err != nil {
+			defer recordError("Internal", err)
+		}
+		return
+	}
+
+	if err := encodeListWorktreeRefsResponse(response, w, span); err != nil {
+		defer recordError("EncodeResponse", err)
+		if !errors.Is(err, ht.ErrInternalServerErrorResponse) {
+			s.cfg.ErrorHandler(ctx, w, r, err)
+		}
+		return
+	}
+}
+
 // handleListWorktreesRequest handles listWorktrees operation.
 //
 // Returns Artemis-created Git worktrees, oldest first. A malformed repository row is reported by
@@ -18811,6 +19138,172 @@ func (s *Server) handleSetWorkspaceModelRequest(args [1]string, argsEscaped bool
 	}
 
 	if err := encodeSetWorkspaceModelResponse(response, w, span); err != nil {
+		defer recordError("EncodeResponse", err)
+		if !errors.Is(err, ht.ErrInternalServerErrorResponse) {
+			s.cfg.ErrorHandler(ctx, w, r, err)
+		}
+		return
+	}
+}
+
+// handleStartWorktreeCreationRequest handles startWorktreeCreation operation.
+//
+// Orchestrates creating a detached Git worktree, copying `.worktreeinclude` ignored files, creating
+// the session directly with `directory` inside that worktree, recording the persistent worktree marker
+// event, and submitting the first prompt. Execution runs on a server-owned context so closing the
+// client does not lose the first prompt. Business failures return `200` with `phase: "failed"`, a
+// structured `errorCode`, detail, and git output, and keep the record for retry, without-worktree, or
+// dismiss. When `deferPrompt` is true the server stops after session and marker creation at
+// `phase: "awaiting-attachments"` with `sessionID` set so the client can upload local attachments to
+// that session and call the `submit-prompt` action. Idempotent by `clientRequestID`.
+//
+// POST /api/v1/worktree-creations
+func (s *Server) handleStartWorktreeCreationRequest(args [0]string, argsEscaped bool, w http.ResponseWriter, r *http.Request) {
+	// Set the matched route, so that instrumentation like otelhttp can use it
+	// as http.route.
+	r.Pattern = "/api/v1/worktree-creations"
+	statusWriter := &codeRecorder{ResponseWriter: w}
+	w = statusWriter
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("startWorktreeCreation"),
+		semconv.HTTPRequestMethodKey.String("POST"),
+		semconv.HTTPRouteKey.String("/api/v1/worktree-creations"),
+	}
+	// Add attributes from config.
+	otelAttrs = append(otelAttrs, s.cfg.Attributes...)
+
+	// Start a span for this request.
+	ctx, span := s.cfg.Tracer.Start(r.Context(), StartWorktreeCreationOperation,
+		trace.WithAttributes(otelAttrs...),
+		serverSpanKind,
+	)
+	defer span.End()
+
+	// Add Labeler to context.
+	labeler := &Labeler{attrs: otelAttrs}
+	ctx = contextWithLabeler(ctx, labeler)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		elapsedDuration := time.Since(startTime)
+
+		attrSet := labeler.AttributeSet()
+		attrs := attrSet.ToSlice()
+		code := statusWriter.status
+		if code != 0 {
+			codeAttr := semconv.HTTPResponseStatusCode(code)
+			attrs = append(attrs, codeAttr)
+			span.SetAttributes(attrs...)
+		}
+		attrOpt := metric.WithAttributes(attrs...)
+
+		// Increment request counter.
+		s.requests.Add(ctx, 1, attrOpt)
+
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		s.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), attrOpt)
+	}()
+
+	var (
+		recordError = func(stage string, err error) {
+			span.RecordError(err)
+
+			// https://opentelemetry.io/docs/specs/semconv/http/http-spans/#status
+			// Span Status MUST be left unset if HTTP status code was in the 1xx, 2xx or 3xx ranges,
+			// unless there was another error (e.g., network error receiving the response body; or 3xx codes with
+			// max redirects exceeded), in which case status MUST be set to Error.
+			code := statusWriter.status
+			if code < 100 || code >= 500 {
+				span.SetStatus(codes.Error, stage)
+			}
+
+			attrSet := labeler.AttributeSet()
+			attrs := attrSet.ToSlice()
+			if code != 0 {
+				attrs = append(attrs, semconv.HTTPResponseStatusCode(code))
+			}
+
+			s.errors.Add(ctx, 1, metric.WithAttributes(attrs...))
+		}
+		err          error
+		opErrContext = ogenerrors.OperationContext{
+			Name: StartWorktreeCreationOperation,
+			ID:   "startWorktreeCreation",
+		}
+	)
+
+	var rawBody []byte
+	request, rawBody, close, err := s.decodeStartWorktreeCreationRequest(r)
+	if err != nil {
+		err = &ogenerrors.DecodeRequestError{
+			OperationContext: opErrContext,
+			Err:              err,
+		}
+		if encodeErr := encodeErrorResponse(s.h.NewError(ctx, err), w, span); encodeErr != nil {
+			defer recordError("DecodeRequest", err)
+		}
+		return
+	}
+	defer func() {
+		if err := close(); err != nil {
+			recordError("CloseRequest", err)
+		}
+	}()
+
+	var response *WorktreeCreation
+	if m := s.cfg.Middleware; m != nil {
+		mreq := middleware.Request{
+			Context:          ctx,
+			OperationName:    StartWorktreeCreationOperation,
+			OperationSummary: "Start a session in a new worktree",
+			OperationID:      "startWorktreeCreation",
+			Body:             request,
+			RawBody:          rawBody,
+			Params:           middleware.Parameters{},
+			ParamsStruct:     nil,
+			Raw:              r,
+		}
+
+		type (
+			Request  = *StartWorktreeCreationRequest
+			Params   = struct{}
+			Response = *WorktreeCreation
+		)
+		response, err = middleware.HookMiddleware[
+			Request,
+			Params,
+			Response,
+		](
+			m,
+			mreq,
+			nil,
+			func(ctx context.Context, request Request, params Params) (response Response, err error) {
+				response, err = s.h.StartWorktreeCreation(ctx, request)
+				return response, err
+			},
+		)
+	} else {
+		response, err = s.h.StartWorktreeCreation(ctx, request)
+	}
+	if err != nil {
+		if errRes, ok := errors.Into[*ErrorStatusCode](err); ok {
+			if err := encodeErrorResponse(errRes, w, span); err != nil {
+				defer recordError("Internal", err)
+			}
+			return
+		}
+		if errors.Is(err, ht.ErrNotImplemented) {
+			s.cfg.ErrorHandler(ctx, w, r, err)
+			return
+		}
+		if err := encodeErrorResponse(s.h.NewError(ctx, err), w, span); err != nil {
+			defer recordError("Internal", err)
+		}
+		return
+	}
+
+	if err := encodeStartWorktreeCreationResponse(response, w, span); err != nil {
 		defer recordError("EncodeResponse", err)
 		if !errors.Is(err, ht.ErrInternalServerErrorResponse) {
 			s.cfg.ErrorHandler(ctx, w, r, err)

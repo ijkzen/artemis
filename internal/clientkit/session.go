@@ -21,16 +21,6 @@ import (
 // archive is refused here before the caller buffers it.
 const maxExportBytes = 250 << 20
 
-// ForkSession copies one session's durable history into a new, independent
-// root session and returns it. The server refuses a busy source with 409.
-func (c *Connection) ForkSession(ctx context.Context, id protocol.ID) (*protocol.Session, error) {
-	var out protocol.Session
-	if err := c.postJSON(ctx, "/api/v1/sessions/"+url.PathEscape(string(id))+"/fork", nil, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
 // DeleteSession removes one session with its event log and projections. The
 // server refuses a busy session with 409; interrupt it first.
 func (c *Connection) DeleteSession(ctx context.Context, id protocol.ID) error {

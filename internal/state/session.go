@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 
 	"github.com/ijkzen/artemis/protocol"
 )
@@ -54,8 +56,11 @@ type Session struct {
 	InboxPaused bool
 	// InboxPauseReason is why the queue is paused, empty when it is not.
 	InboxPauseReason protocol.InboxPauseReason
-	CreatedMs        int64
-	UpdatedMs        int64
+	// WorktreeRoot is the managed worktree checkout root this session's cwd
+	// belongs to; empty for sessions running in the workspace root.
+	WorktreeRoot string
+	CreatedMs    int64
+	UpdatedMs    int64
 	// UnreadAt is the session's unread marker, Unix milliseconds, 0 when the
 	// session is read. It is organizational shell state read from its own
 	// table, never a projection of the event log.
@@ -67,6 +72,8 @@ var (
 	// ErrUnknownEvent reports an event type or version with no projection.
 	// The server never writes an event it cannot project.
 	ErrUnknownEvent = errors.New("state: unknown event type or version")
+	// ErrSessionBusy reports a session with an active execution.
+	ErrSessionBusy = errors.New("state: session has an active execution")
 	// ErrEventDataTooLarge reports a payload above MaxEventDataBytes.
 	ErrEventDataTooLarge = errors.New("state: event data exceeds the size limit")
 )
@@ -83,11 +90,31 @@ func (s *Store) CreateSession(ctx context.Context, workspaceID, title string) (*
 	if err != nil {
 		return nil, err
 	}
+	return s.CreateSessionAt(ctx, workspaceID, workspace.Root, "", title)
+}
+
+// CreateSessionAt creates a root session whose initial directory is directory
+// (an existing canonical directory). When worktreeRoot is non-empty the
+// session is bound to that managed worktree checkout root from birth: its
+// session.created event already carries Directory and worktreeRoot, so no
+// transitional session.moved or location notice is written.
+func (s *Store) CreateSessionAt(ctx context.Context, workspaceID, directory, worktreeRoot, title string) (*Session, error) {
+	workspace, err := s.GetWorkspace(ctx, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	if directory == "" || !filepath.IsAbs(directory) {
+		return nil, fmt.Errorf("%w: session directory must be absolute", ErrRootInvalid)
+	}
+	if info, statErr := os.Stat(directory); statErr != nil || !info.IsDir() {
+		return nil, fmt.Errorf("%w: %s", ErrWorktreeUnavailable, directory)
+	}
 	data, err := json.Marshal(protocol.SessionCreatedData{
-		WorkspaceID: workspace.ID,
-		Directory:   workspace.Root,
-		Title:       title,
-		AgentID:     protocol.DefaultAgentID,
+		WorkspaceID:  workspace.ID,
+		Directory:    directory,
+		WorktreeRoot: worktreeRoot,
+		Title:        title,
+		AgentID:      protocol.DefaultAgentID,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("state: encode session.created: %w", err)
@@ -238,6 +265,7 @@ func (s *Store) readSession(ctx context.Context, q queryRower, id string) (*Sess
 				return nil, err
 			}
 		}
+		session.WorktreeRoot = worktreeRootOf(ctx, q, session.ID, s.SchemaVersion)
 		return &session, nil
 	}
 	err := q.QueryRowContext(ctx, `
@@ -253,7 +281,19 @@ func (s *Store) readSession(ctx context.Context, q queryRower, id string) (*Sess
 	if err != nil {
 		return nil, fmt.Errorf("state: read session: %w", err)
 	}
+	session.WorktreeRoot = worktreeRootOf(ctx, q, session.ID, s.SchemaVersion)
 	return &session, nil
+}
+
+func worktreeRootOf(ctx context.Context, q queryRower, sessionID string, schemaVersion int64) string {
+	if schemaVersion < 39 {
+		return ""
+	}
+	var root sql.NullString
+	if err := q.QueryRowContext(ctx, `SELECT worktree_root FROM sessions WHERE id = ?`, sessionID).Scan(&root); err != nil {
+		return ""
+	}
+	return root.String
 }
 
 // SessionWorkspace returns the workspace the session belongs to, or an error
@@ -295,5 +335,6 @@ func (s *Store) SessionSync(ctx context.Context, id string) (*Session, int64, er
 	if err != nil {
 		return nil, 0, fmt.Errorf("state: read session sync: %w", err)
 	}
+	session.WorktreeRoot = worktreeRootOf(ctx, s.Read, session.ID, s.SchemaVersion)
 	return &session, watermark, nil
 }

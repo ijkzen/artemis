@@ -17,11 +17,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/ijkzen/artemis/internal/childenv"
 )
@@ -295,4 +297,185 @@ func stripInheritedGit(base []string) []string {
 		out = append(out, entry)
 	}
 	return out
+}
+
+// runLimit runs one hardened git command capping captured stdout at maxBytes.
+func (g *gitRunner) runLimit(ctx context.Context, dir string, maxBytes int, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, worktreeListTimeout)
+	defer cancel()
+	env, err := g.env(ctx, dir)
+	if err != nil {
+		return nil, err
+	}
+	cmd := exec.CommandContext(ctx, g.path, args...)
+	cmd.Dir = dir
+	cmd.Env = env
+	w := &cappedBuffer{limit: maxBytes}
+	cmd.Stdout = w
+	var stderr bytes.Buffer
+	cmd.Stderr = &limitedBuffer{buf: &stderr, limit: 8192}
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+	}
+	if w.overflow {
+		return nil, fmt.Errorf("git %s: %w", strings.Join(args, " "), ErrIncludeTooLarge)
+	}
+	return w.buf.Bytes(), nil
+}
+
+type cappedBuffer struct {
+	buf      bytes.Buffer
+	limit    int
+	overflow bool
+}
+
+func (w *cappedBuffer) Write(p []byte) (int, error) {
+	n := len(p)
+	remain := w.limit - w.buf.Len()
+	if remain < len(p) {
+		w.overflow = true
+		if remain > 0 {
+			_, _ = w.buf.Write(p[:remain])
+		}
+		return n, nil
+	}
+	_, _ = w.buf.Write(p)
+	return n, nil
+}
+
+type limitedBuffer struct {
+	buf   *bytes.Buffer
+	limit int
+}
+
+func (w *limitedBuffer) Write(p []byte) (int, error) {
+	if w.buf.Len() < w.limit {
+		remain := w.limit - w.buf.Len()
+		if len(p) <= remain {
+			_, _ = w.buf.Write(p)
+		} else {
+			_, _ = w.buf.Write(p[:remain])
+		}
+	}
+	return len(p), nil
+}
+
+// runStream runs a hardened git command with a timeout, streaming stdout and
+// stderr chunks to onOutput while keeping a bounded return of stdout.
+func (g *gitRunner) runStream(ctx context.Context, dir string, timeout time.Duration,
+	extraEnv map[string]string, onOutput func([]byte), args ...string) ([]byte, error) {
+	if timeout <= 0 {
+		timeout = worktreeListTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	env, err := g.env(ctx, dir)
+	if err != nil {
+		return nil, err
+	}
+	if len(extraEnv) > 0 {
+		keys := make([]string, 0, len(extraEnv))
+		for k := range extraEnv {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			env = append(env, k+"="+extraEnv[k])
+		}
+	}
+	cmd := exec.CommandContext(ctx, g.path, args...)
+	cmd.Dir = dir
+	cmd.Env = env
+	var stdout bytes.Buffer
+	sink := io.Writer(&limitedBuffer{buf: &stdout, limit: 32 << 20})
+	if onOutput != nil {
+		sink = io.MultiWriter(sink, writerFunc(onOutput))
+	}
+	cmd.Stdout = sink
+	// Separate stderr capture keeps stderr visible in errors even when stdout is quiet.
+	var stderr bytes.Buffer
+	if onOutput != nil {
+		cmd.Stderr = io.MultiWriter(&limitedBuffer{buf: &stderr, limit: 8192}, writerFunc(onOutput))
+	} else {
+		cmd.Stderr = &limitedBuffer{buf: &stderr, limit: 8192}
+	}
+	if err := cmd.Run(); err != nil {
+		detail := strings.TrimSpace(stderr.String())
+		if len(detail) > 2000 {
+			detail = detail[:2000] + "..."
+		}
+		if ctx.Err() == context.DeadlineExceeded {
+			return nil, fmt.Errorf("git %s timed out: %w: %s", strings.Join(args, " "), err, detail)
+		}
+		return nil, fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, detail)
+	}
+	return stdout.Bytes(), nil
+}
+
+type writerFunc func([]byte)
+
+func (f writerFunc) Write(p []byte) (int, error) {
+	if f != nil {
+		f(p)
+	}
+	return len(p), nil
+}
+
+// runWithUserConfig runs a read-only identity query (git var) with the user's
+// normal global configuration so a configured user.name/user.email is honored.
+// It still disables prompts, hooks, pagers, and inherited GIT_DIR redirection.
+func (g *gitRunner) runWithUserConfig(ctx context.Context, dir string, args ...string) ([]byte, error) {
+	env := childenv.Build(stripInheritedGit(os.Environ()), childenv.Options{})
+	env = withGitEnv(env, map[string]string{
+		"GIT_CONFIG_NOSYSTEM": "1",
+		"GIT_TERMINAL_PROMPT": "0",
+		"GIT_ASKPASS":         "true",
+		"GIT_PAGER":           "cat",
+		"PAGER":               "cat",
+		"GIT_OPTIONAL_LOCKS":  "0",
+		"GIT_ATTR_NOSYSTEM":   "1",
+	})
+	cmd := exec.CommandContext(ctx, g.path, append([]string{"-c", "user.useConfigOnly=true"}, args...)...)
+	cmd.Dir = dir
+	cmd.Env = env
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+	}
+	return stdout.Bytes(), nil
+}
+
+func isGitExitCode(err error, code int) bool {
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		return exitErr.ExitCode() == code
+	}
+	return false
+}
+
+// runStdinLimit runs a hardened git command with stdin text and caps stdout.
+func (g *gitRunner) runStdinLimit(ctx context.Context, dir, stdin string, maxBytes int, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, worktreeListTimeout)
+	defer cancel()
+	env, err := g.env(ctx, dir)
+	if err != nil {
+		return nil, err
+	}
+	cmd := exec.CommandContext(ctx, g.path, args...)
+	cmd.Dir = dir
+	cmd.Env = env
+	cmd.Stdin = strings.NewReader(stdin)
+	w := &cappedBuffer{limit: maxBytes}
+	cmd.Stdout = w
+	var stderr bytes.Buffer
+	cmd.Stderr = &limitedBuffer{buf: &stderr, limit: 8192}
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+	}
+	if w.overflow {
+		return nil, fmt.Errorf("git %s: %w", strings.Join(args, " "), ErrIncludeTooLarge)
+	}
+	return w.buf.Bytes(), nil
 }

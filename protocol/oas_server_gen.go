@@ -8,6 +8,17 @@ import (
 
 // Handler handles operations described by OpenAPI v3 specification.
 type Handler interface {
+	// ActOnWorktreeCreation implements actOnWorktreeCreation operation.
+	//
+	// Actions: `retry` (resume or rebuild after failure; `initializeBranch` may explicitly confirm an
+	// unborn initial empty commit), `without-worktree` (remove leftover worktree and run the first prompt
+	// in Workspace.Root), `dismiss` (clean leftover worktree and return `phase: "dismissed"` with
+	// `promptText` so the client can restore its draft; refuses with 409 if a session was already
+	// started), `submit-prompt` (submit the deferred first prompt with client-uploaded `attachments` to
+	// the already created `sessionID`). Idempotent on the deterministic first-message ID.
+	//
+	// POST /api/v1/worktree-creations/{id}/action
+	ActOnWorktreeCreation(ctx context.Context, req *WorktreeCreationActionRequest, params ActOnWorktreeCreationParams) (*WorktreeCreation, error)
 	// AttachPTY implements attachPTY operation.
 	//
 	// Returns a single-use token valid for 60 seconds. The client opens
@@ -232,14 +243,14 @@ type Handler interface {
 	CreateWorkspace(ctx context.Context, req *CreateWorkspaceRequest) (*Workspace, error)
 	// CreateWorktree implements createWorktree operation.
 	//
-	// Creates a Git worktree outside the workspace root on a private `artemis/<name>` branch. Names are
-	// validated; a name or branch that already exists gets a `-2`, `-3`, … suffix. The checkout is
-	// created with `--no-checkout` and populated through `checkout-index`, so no repository hook, filter,
-	// fsmonitor, or diff program runs, and the worktree is locked when complete. Only `.worktreeinclude`
-	// matches are copied from the workspace; an entry or symlink that leaves the workspace is refused.
-	// Errors: `404 workspace_not_found`, `409 unsupported` when the workspace is not a Git repository,
-	// `409 worktree_root_inside_workspace` when the configured worktrees root is inside the workspace,
-	// `400 invalid_name` or `invalid_base`.
+	// Creates a detached Git worktree outside the workspace root at the resolved `base` commit (default
+	// HEAD). It never creates a branch: `branch` is empty and `branch` listing is empty for detached
+	// checkouts. Population uses `--no-checkout` + `read-tree` + `checkout-index` under the hardened Git
+	// environment so no repository hook, filter, or fsmonitor runs. Only git-ignored files matched by
+	// `.worktreeinclude` are copied from the workspace root. Errors: `404 workspace_not_found`,
+	// `409 unsupported` (not Git), `409 worktree_root_inside_workspace`, `400 invalid_name`,
+	// `400 invalid_base`, `409 unborn_head` when HEAD has no commits (create via session orchestration
+	// with initializeBranch).
 	//
 	// POST /api/v1/worktrees
 	CreateWorktree(ctx context.Context, req *CreateWorktreeRequest) (*Worktree, error)
@@ -394,29 +405,6 @@ type Handler interface {
 	//
 	// GET /api/v1/sessions/{id}/export
 	ExportSession(ctx context.Context, params ExportSessionParams) (*ExportSessionOKHeaders, error)
-	// ForkSession implements forkSession operation.
-	//
-	// Copies the session's durable history into a new, independent root session. The fork's first event is
-	// `session.forked`, which names the source session and is stamped at the copy; later events keep their
-	// source timestamps but get new IDs and a fresh sequence space, and message, todo, inbox, compaction,
-	// snapshot, and attachment IDs are remapped before the events are replayed into fresh projections. The
-	// fork inherits no memory-only state: it starts idle, without pending asks, jobs, background outputs,
-	// or streaming text. It can be watched, renamed, and deleted on its own, and deleting the source
-	// leaves it untouched. The fork is self-contained: every message, attachment, snapshot, session, and
-	// other id its log, tool-result metadata, or generated text names belongs to the fork. Text the user
-	// wrote — a prompt or a command expansion — and text a shell command printed are copied byte for
-	// byte, including a block they quote. In the server-authored text a fork copies — a subagent result,
-	// a background shell's start notice, an assistant reply, a compaction summary, or a job or subagent
-	// completion note — a subagent or shell block's `id` attribute and the job ID a shell start-up
-	// notice states (after "job ID: " and in its output file name) become `detached`, because the fork
-	// owns neither the child session nor the job. Provider reasoning artifacts are opaque replay data and
-	// are copied verbatim. An inbox item from a job or subagent keeps its source type but drops the
-	// pointer; a command origin keeps its command ID. Session export itself is not part of this operation.
-	// Errors: `404 session_not_found`, `409 busy` while an execution is open (interrupt it first). Legacy
-	// staged revert records from older builds are not copied and do not block the fork.
-	//
-	// POST /api/v1/sessions/{id}/fork
-	ForkSession(ctx context.Context, params ForkSessionParams) (*Session, error)
 	// GenerateSession implements generateSession operation.
 	//
 	// Generates text from the session's current context without mutating durable messages, the inbox, or
@@ -824,6 +812,23 @@ type Handler interface {
 	//
 	// GET /api/v1/workspaces
 	ListWorkspaces(ctx context.Context, params ListWorkspacesParams) (*WorkspaceList, error)
+	// ListWorktreeCreations implements listWorktreeCreations operation.
+	//
+	// Returns the server's in-memory creation records currently in progress, awaiting client attachment
+	// upload, or failed (awaiting retry, fallback, or dismissal). Terminal and dismissed records are
+	// omitted. Clients reconcile this list on load and reconnect and apply `worktree.creation.updated`
+	// transient events between reads.
+	//
+	// GET /api/v1/worktree-creations
+	ListWorktreeCreations(ctx context.Context, params ListWorktreeCreationsParams) (*WorktreeCreationList, error)
+	// ListWorktreeRefs implements listWorktreeRefs operation.
+	//
+	// Read-only listing of HEAD, local branches, remote-tracking branches (excluding `<remote>/HEAD`), and
+	// `.worktreeinclude` pattern lines for the worktree creation UI. Never fetches and never switches
+	// branches. Uses hardened Git (no hooks or filters). Errors: `404 workspace_not_found`.
+	//
+	// GET /api/v1/workspaces/{id}/worktree-refs
+	ListWorktreeRefs(ctx context.Context, params ListWorktreeRefsParams) (*WorktreeRefs, error)
 	// ListWorktrees implements listWorktrees operation.
 	//
 	// Returns Artemis-created Git worktrees, oldest first. A malformed repository row is reported by
@@ -1114,6 +1119,19 @@ type Handler interface {
 	//
 	// PUT /api/v1/workspaces/{id}/model
 	SetWorkspaceModel(ctx context.Context, req *SetWorkspaceModelRequest, params SetWorkspaceModelParams) (*Workspace, error)
+	// StartWorktreeCreation implements startWorktreeCreation operation.
+	//
+	// Orchestrates creating a detached Git worktree, copying `.worktreeinclude` ignored files, creating
+	// the session directly with `directory` inside that worktree, recording the persistent worktree marker
+	// event, and submitting the first prompt. Execution runs on a server-owned context so closing the
+	// client does not lose the first prompt. Business failures return `200` with `phase: "failed"`, a
+	// structured `errorCode`, detail, and git output, and keep the record for retry, without-worktree, or
+	// dismiss. When `deferPrompt` is true the server stops after session and marker creation at
+	// `phase: "awaiting-attachments"` with `sessionID` set so the client can upload local attachments to
+	// that session and call the `submit-prompt` action. Idempotent by `clientRequestID`.
+	//
+	// POST /api/v1/worktree-creations
+	StartWorktreeCreation(ctx context.Context, req *StartWorktreeCreationRequest) (*WorktreeCreation, error)
 	// UpdateAgentDefinition implements updateAgentDefinition operation.
 	//
 	// Rewrites the agent's global definition file. Fields the request does not edit — permission rules,

@@ -6,6 +6,7 @@ package protocol
 type OperationName = string
 
 const (
+	ActOnWorktreeCreationOperation    OperationName = "ActOnWorktreeCreation"
 	AttachPTYOperation                OperationName = "AttachPTY"
 	BackgroundSessionOperation        OperationName = "BackgroundSession"
 	CancelJobOperation                OperationName = "CancelJob"
@@ -44,7 +45,6 @@ const (
 	DisconnectMCPServerOperation      OperationName = "DisconnectMCPServer"
 	EditInboxItemOperation            OperationName = "EditInboxItem"
 	ExportSessionOperation            OperationName = "ExportSession"
-	ForkSessionOperation              OperationName = "ForkSession"
 	GenerateSessionOperation          OperationName = "GenerateSession"
 	GetAttachmentOperation            OperationName = "GetAttachment"
 	GetAutomationOperation            OperationName = "GetAutomation"
@@ -89,6 +89,8 @@ const (
 	ListWorkspaceFilesOperation       OperationName = "ListWorkspaceFiles"
 	ListWorkspaceSkillsOperation      OperationName = "ListWorkspaceSkills"
 	ListWorkspacesOperation           OperationName = "ListWorkspaces"
+	ListWorktreeCreationsOperation    OperationName = "ListWorktreeCreations"
+	ListWorktreeRefsOperation         OperationName = "ListWorktreeRefs"
 	ListWorktreesOperation            OperationName = "ListWorktrees"
 	LockInboxItemEditOperation        OperationName = "LockInboxItemEdit"
 	MarkSessionReadOperation          OperationName = "MarkSessionRead"
@@ -118,6 +120,7 @@ const (
 	RunProjectionMaintenanceOperation OperationName = "RunProjectionMaintenance"
 	SetAutomationEnabledOperation     OperationName = "SetAutomationEnabled"
 	SetWorkspaceModelOperation        OperationName = "SetWorkspaceModel"
+	StartWorktreeCreationOperation    OperationName = "StartWorktreeCreation"
 	UpdateAgentDefinitionOperation    OperationName = "UpdateAgentDefinition"
 	UpdateAutomationOperation         OperationName = "UpdateAutomation"
 	UpdateCommandDefinitionOperation  OperationName = "UpdateCommandDefinition"

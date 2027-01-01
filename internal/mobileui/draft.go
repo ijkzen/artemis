@@ -21,6 +21,8 @@ type mobileDraft struct {
 	attachments []AttachedFile
 	model       string
 	agent       string
+	worktree    bool
+	worktreeRef string
 }
 
 // draftActive reports whether the top page is a new-session draft.
@@ -117,6 +119,10 @@ func (m *Mobile) sendDraft(server *clientcore.ServerCore, workspace, text string
 	rawModel := ""
 	if draft != nil {
 		rawModel = draft.model
+	}
+	if draft != nil && draft.worktree {
+		m.sendWorktreeDraft(server, workspace, text, files)
+		return
 	}
 	excerpt := clientui.SessionExcerpt(text)
 	if excerpt == "" && len(files) > 0 {

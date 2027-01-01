@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/ijkzen/artemis/internal/daemon"
@@ -55,13 +54,13 @@ func TestWorktreeHandlersCreateListAndMove(t *testing.T) {
 
 	created, err := handler.CreateWorktree(ctx, &protocol.CreateWorktreeRequest{
 		WorkspaceID: protocol.ID(workspace.ID),
-		Name:        "feature",
+		Name:        protocol.NewOptString("feature"),
 	})
 	if err != nil {
 		t.Fatalf("CreateWorktree: %v", err)
 	}
-	if created.State != protocol.WorktreeStateReady || created.Branch != "artemis/feature" {
-		t.Errorf("worktree = %+v, want ready artemis/feature", *created)
+	if created.State != protocol.WorktreeStateReady || created.Branch != "" {
+		t.Errorf("worktree = %+v, want ready detached (branch empty)", *created)
 	}
 	if created.SessionID.Set {
 		t.Errorf("new worktree session = %v, want none", created.SessionID)
@@ -107,17 +106,17 @@ func TestWorktreeHandlersMapTheirRefusals(t *testing.T) {
 		t.Fatalf("RegisterWorkspace plain: %v", err)
 	}
 	_, err = handler.CreateWorktree(ctx, &protocol.CreateWorktreeRequest{
-		WorkspaceID: protocol.ID(plain.ID), Name: "feature",
+		WorkspaceID: protocol.ID(plain.ID), Name: protocol.NewOptString("feature"),
 	})
 	wantAPICode(t, err, http.StatusConflict, "unsupported")
 
 	_, err = handler.CreateWorktree(ctx, &protocol.CreateWorktreeRequest{
-		WorkspaceID: protocol.ID(workspace.ID), Name: "../escape",
+		WorkspaceID: protocol.ID(workspace.ID), Name: protocol.NewOptString("../escape"),
 	})
 	wantAPICode(t, err, http.StatusBadRequest, "invalid_name")
 
 	created, err := handler.CreateWorktree(ctx, &protocol.CreateWorktreeRequest{
-		WorkspaceID: protocol.ID(workspace.ID), Name: "feature",
+		WorkspaceID: protocol.ID(workspace.ID), Name: protocol.NewOptString("feature"),
 	})
 	if err != nil {
 		t.Fatalf("CreateWorktree: %v", err)
@@ -271,7 +270,7 @@ func TestStartReconcilesWorktrees(t *testing.T) {
 	if err != nil {
 		t.Fatalf("worktree.New: %v", err)
 	}
-	created, err := manager.Create(ctx, workspace.ID, "feature", "")
+	created, err := manager.Create(ctx, workspace.ID, worktree.CreateOptions{Name: "feature"})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -287,6 +286,7 @@ func TestStartReconcilesWorktrees(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(&logs, nil))
 	srv, err := daemon.Start(ctx, daemon.Options{
 		StateDir:           stateDir,
+		Listen:             "127.0.0.1:0",
 		ConfigHome:         t.TempDir(),
 		Home:               t.TempDir(),
 		DisableConfigWatch: true,
@@ -297,9 +297,16 @@ func TestStartReconcilesWorktrees(t *testing.T) {
 	}
 	defer func() { _ = srv.Shutdown(context.Background()) }()
 
-	if !strings.Contains(logs.String(), "worktree: reconcile found an orphan") ||
-		!strings.Contains(logs.String(), "missing_directory") {
-		t.Errorf("startup log does not report the orphaned worktree:\n%s", logs.String())
+	// Startup metadata self-clean removes the dead worktree DB row without
+	// touching user files or workspace roots; HTTP listing is now empty.
+	resp, body := doJSONBody(t, testClient(t), http.MethodGet,
+		srv.Endpoint()+"/api/v1/worktrees?workspaceID="+string(workspace.ID), srv.LocalToken(), nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("list worktrees = %d: %s", resp.StatusCode, body)
+	}
+	var list protocol.WorktreeList
+	if err := json.Unmarshal(body, &list); err != nil || len(list.Items) != 0 {
+		t.Errorf("startup stale metadata cleanup left worktrees = %+v, %v; logs:\n%s", list, err, logs.String())
 	}
 }
 
@@ -326,7 +333,7 @@ func TestCreateWorktreeMapsARootInsideTheWorkspace(t *testing.T) {
 	}
 	handler := daemon.NewHandler(store, protocol.Meta{}, nil, nil, nil, false, daemon.WithWorktrees(manager))
 	_, err = handler.CreateWorktree(ctx, &protocol.CreateWorktreeRequest{
-		WorkspaceID: protocol.ID(workspace.ID), Name: "feature",
+		WorkspaceID: protocol.ID(workspace.ID), Name: protocol.NewOptString("feature"),
 	})
 	wantAPICode(t, err, http.StatusConflict, "worktree_root_inside_workspace")
 }

@@ -40,13 +40,18 @@ func (m *Mobile) sessionPageView(c *ui.Context) {
 		// what it does not show.
 		ask := m.sheetDockView(c)
 		_, proj, ok := m.activeSession()
+		readOnly := ok && !proj.Session.DirectoryAvailable.Or(true)
 		queued := ok && len(pendingAsks(&proj)) > 1
-		if !ask || queued {
+		if (!ask || queued) && !readOnly {
 			m.composerBadge(c)
 		}
 		m.failureBanner(c)
 		if !ask {
-			m.composerView(c, true)
+			if readOnly {
+				clientui.WorktreeReadOnlyBanner(c)
+			} else {
+				m.composerView(c, true)
+			}
 		}
 	})
 }
@@ -72,10 +77,28 @@ func (m *Mobile) draftPageView(c *ui.Context, top route) {
 			name = m.workspaceName(c, server, top.workspace)
 		}
 		ui.Text(c, name).TextColor(t.TextMuted).FontSize(13).Padding(0, 16, 8, 16)
-		ui.Column(c).Grow(1).Justify(ui.Center).AlignItems(ui.Center).Padding(24, 16).Children(func() {
-			ui.Text(c, msg(c, "shell.draft.hint", nil)).TextColor(t.TextMuted).Justify(ui.Center)
-		})
-		m.composerView(c, false)
+		serverOK := ok
+		workspace := string(top.workspace)
+		jobShown := false
+		if serverOK {
+			if _, hasJob := m.worktreesUI().controller.View(server, workspace); hasJob {
+				jobShown = true
+				ui.Column(c).Grow(1).FillWidth().Padding(16, 16, 0, 16).Children(func() {
+					m.worktreeCreationCardView(c, server, workspace)
+				})
+			}
+		}
+		if !jobShown {
+			ui.Column(c).Grow(1).Justify(ui.Center).AlignItems(ui.Center).Padding(24, 16).Children(func() {
+				ui.Text(c, msg(c, "shell.draft.hint", nil)).TextColor(t.TextMuted).Justify(ui.Center)
+			})
+			if serverOK && m.worktreeDraftAvailable(server, workspace) {
+				ui.Column(c).FillWidth().Padding(0, clientui.Space16).Children(func() {
+					m.worktreeDraftBarView(c, server, workspace)
+				})
+			}
+			m.composerView(c, false)
+		}
 	})
 }
 

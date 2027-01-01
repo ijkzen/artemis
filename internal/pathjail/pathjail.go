@@ -62,6 +62,10 @@ type Root struct {
 type Options struct {
 	SessionDir    string
 	WorkspaceRoot string
+	// ExcludeWorkspaceRoot keeps WorkspaceRoot out of the trusted roots and
+	// skips canonicalizing it. Managed worktree sessions outside Workspace.Root
+	// use this so writes to the main checkout go through external_directory.
+	ExcludeWorkspaceRoot bool
 	// ReadOnlyRoots are additional trusted roots that tools may read but
 	// never write.
 	ReadOnlyRoots []string
@@ -86,9 +90,12 @@ func New(opts Options) (*Jail, error) {
 	if err != nil {
 		return nil, fmt.Errorf("pathjail: session directory: %w", err)
 	}
-	workspaceRoot, err := canonicalDirectory(opts.WorkspaceRoot)
-	if err != nil {
-		return nil, fmt.Errorf("pathjail: workspace root: %w", err)
+	var workspaceRoot string
+	if !opts.ExcludeWorkspaceRoot {
+		workspaceRoot, err = canonicalDirectory(opts.WorkspaceRoot)
+		if err != nil {
+			return nil, fmt.Errorf("pathjail: workspace root: %w", err)
+		}
 	}
 
 	jail := &Jail{
@@ -105,7 +112,9 @@ func New(opts Options) (*Jail, error) {
 		jail.roots = append(jail.roots, Root{Path: path, Kind: kind})
 	}
 	addRoot(sessionDir, RootSession)
-	addRoot(workspaceRoot, RootWorkspace)
+	if !opts.ExcludeWorkspaceRoot {
+		addRoot(workspaceRoot, RootWorkspace)
+	}
 	for _, root := range opts.ReadOnlyRoots {
 		canonical, err := canonicalDirectory(root)
 		if err != nil {

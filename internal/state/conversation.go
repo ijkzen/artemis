@@ -97,14 +97,6 @@ const InboxSourceCommand = "command"
 // mutation restriction the ID is empty.
 const InboxSourceAutomation = "automation"
 
-// Inbox source types the fork cannot carry an origin ID for. A job process
-// is ephemeral and a child session does not follow a fork, so its ID names
-// no row in the fork.
-const (
-	inboxSourceJob      = "job"
-	inboxSourceSubagent = "subagent"
-)
-
 // Execution is one busy period, projected from its terminal facts.
 type Execution struct {
 	ID        string
@@ -122,13 +114,14 @@ type Execution struct {
 // the watermark its state is valid to. Legacy sessions.revert_json is not part
 // of live sync state.
 type SessionState struct {
-	Session     *Session
-	Watermark   int64
-	Messages    []Message
-	Inbox       []InboxItem
-	Todos       []todo.Item
-	Compactions []Compaction
-	Execution   *Execution
+	Session         *Session
+	Watermark       int64
+	Messages        []Message
+	Inbox           []InboxItem
+	Todos           []todo.Item
+	Compactions     []Compaction
+	WorktreeMarkers []WorktreeMarker
+	Execution       *Execution
 }
 
 // AppendBatch records several durable events for one session in a single
@@ -527,6 +520,7 @@ func (s *Store) SessionState(ctx context.Context, sessionID string) (*SessionSta
 	if err != nil {
 		return nil, fmt.Errorf("state: read session sync: %w", err)
 	}
+	session.WorktreeRoot = worktreeRootOf(ctx, tx, session.ID, s.SchemaVersion)
 	out.Session = &session
 
 	messageRows, err := tx.QueryContext(ctx, messageSelect+`
@@ -563,6 +557,11 @@ func (s *Store) SessionState(ctx context.Context, sessionID string) (*SessionSta
 	}
 
 	out.Compactions, err = listCompactions(ctx, tx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+
+	out.WorktreeMarkers, err = listWorktreeMarkers(ctx, tx, sessionID)
 	if err != nil {
 		return nil, err
 	}

@@ -68,14 +68,7 @@ func (s *Store) Append(ctx context.Context, sessionID, eventType string, version
 // projection, and queues the event for publication after the transaction
 // commits.
 func (w *writeTx) append(ctx context.Context, sessionID, eventType string, version int64, data []byte, p projection) (Event, error) {
-	return w.appendAt(ctx, sessionID, eventType, version, data, p, nowMs())
-}
-
-// appendAt records one event at createdMs instead of the current time. A fork
-// copy uses it to keep the source event's timestamp, which message ordering and
-// historical boundary projections depend on.
-func (w *writeTx) appendAt(ctx context.Context, sessionID, eventType string, version int64, data []byte, p projection, createdMs int64) (Event, error) {
-	event, err := appendEvent(ctx, w.tx, "", sessionID, eventType, version, data, p, createdMs)
+	event, err := appendEvent(ctx, w.tx, "", sessionID, eventType, version, data, p, nowMs())
 	if err != nil {
 		return Event{}, err
 	}
@@ -158,6 +151,13 @@ func projectSessionCreated(ctx context.Context, tx *sql.Tx, e *Event) error {
 		created.Title, agentID, created.Depth, StatusIdle, e.Seq+1, e.CreatedMs, e.CreatedMs)
 	if err != nil {
 		return fmt.Errorf("create session row: %w", err)
+	}
+	if created.WorktreeRoot != "" {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE sessions SET worktree_root = ? WHERE id = ?`,
+			created.WorktreeRoot, e.SessionID); err != nil {
+			return fmt.Errorf("bind session worktree root: %w", err)
+		}
 	}
 	return nil
 }

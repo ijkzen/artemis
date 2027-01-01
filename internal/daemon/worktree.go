@@ -35,12 +35,24 @@ func (h *Handler) CreateWorktree(ctx context.Context, req *protocol.CreateWorktr
 	if h.worktrees == nil {
 		return nil, worktreesUnavailable()
 	}
-	created, err := h.worktrees.Create(ctx, string(req.WorkspaceID), req.Name, req.Base.Or(""))
+	created, err := h.worktrees.Create(ctx, string(req.WorkspaceID), worktree.CreateOptions{
+		Name: req.Name.Or(""),
+		Base: req.Base.Or(""),
+	})
 	switch {
 	case err == nil:
-		return toWorktree(created), nil
+		return toWorktree(created.Worktree), nil
 	case errors.Is(err, state.ErrNotFound):
 		return nil, notFound(err, "workspace_not_found", "workspace not found")
+	case errors.Is(err, worktree.ErrUnbornHead):
+		return nil, apierr.New(http.StatusConflict, apierr.TypeConflict,
+			"unborn_head", "the repository HEAD has no commits; create an initial commit first")
+	case errors.Is(err, worktree.ErrStartRefMissingSubdir):
+		return nil, apierr.New(http.StatusConflict, apierr.TypeConflict,
+			"start_ref_missing_subdir", "the selected base commit does not contain the workspace subdirectory")
+	case errors.Is(err, worktree.ErrCopyFailed), errors.Is(err, worktree.ErrUnsafeInclude):
+		return nil, apierr.New(http.StatusConflict, apierr.TypeConflict,
+			"copy_failed", "copying .worktreeinclude files failed; nothing was kept")
 	case errors.Is(err, worktree.ErrInvalidName):
 		return nil, apierr.New(http.StatusBadRequest, apierr.TypeInvalidRequest,
 			"invalid_name", "the worktree name is not valid")

@@ -144,24 +144,6 @@ _, err = client.RenameSession(ctx, session.ID, "Refactor the scheduler")
 `*sdk.APIError` values carrying the server's stable `Code`, such as
 `workspace_exists` or `session_not_found`.
 
-`ForkSession` copies a session's durable history into a new, independent root
-session. The fork's first event is `session.forked`, stamped at the copy so the
-new session lists as recently active; copied events keep their source
-timestamps but get new IDs and sequences, message, todo, inbox, compaction,
-snapshot, attachment, and tool-result metadata IDs are remapped, and the fork
-starts idle with no memory-only state. Text the user wrote, and text a shell
-command printed, is copied byte for byte, even when it quotes a block that
-names a child session. In the text the server authored — a subagent result, a
-background shell's start notice, an assistant reply, a compaction summary, or a
-job or subagent completion note — a subagent or shell block's `id` becomes
-`detached`, and so does the job ID a shell start-up notice states, because the
-fork owns neither the child session nor the job. An inbox item from a job or
-subagent keeps its origin type but drops the pointer. A fork can be watched,
-renamed, exported, and deleted on its own. Its log and projections name only
-the fork's own rows and IDs, so `ExportSession` carries it without reaching
-back into the source. A busy session is a `409` APIError. A legacy staged
-revert record from an older build is not copied and does not block a fork.
-
 Step boundary snapshots and `GET /api/v1/sessions/{id}/changes` remain available
 for read-only change display. Session revert (`StageRevert`, `CommitRevert`, `ClearRevert`)
 is removed from `sdk.Client` and the HTTP API; historical `session.revert.*`
@@ -169,58 +151,81 @@ events are decoded and replayed only for compatibility with older logs.
 
 ## Worktrees and session move
 
-`CreateWorktree` makes a Git checkout outside the workspace root on a private
-`artemis/<name>` branch. Names are validated and a taken name gets a numeric
-suffix. The checkout is populated without a normal `git checkout`, so no
-repository hook, filter, fsmonitor, or diff program runs, and only
-`.worktreeinclude` matches are copied. A non-Git workspace is a `409` APIError
-with code `unsupported`; a worktrees root inside the workspace is
-`worktree_root_inside_workspace`.
+Artemis creates Git worktrees in **detached HEAD** (`branch` is empty) outside
+the workspace root and never pre-creates a branch. Population runs under the
+hardened Git environment (`--no-checkout` + `read-tree` + `checkout-index`), so
+no repository hook, filter, or fsmonitor executes; only git-ignored files
+matched by the workspace root's `.worktreeinclude` are copied from the main
+checkout (symlink sources are skipped, existing destination files never
+overwritten).
+
+### Create a session in a new worktree (orchestrated)
+
+`StartWorktreeSession` runs the whole flow on the server: build the detached
+worktree, copy `.worktreeinclude` files, create the session directly at its
+directory inside the worktree (no transitional root session or `session.moved`
+notice), persist a `worktree.session.created` timeline marker (never a message,
+never model context), and admit the first prompt. It runs on a server-owned
+context, so closing the client mid-checkout does not lose the first message.
 
 ```go
-worktree, err := client.CreateWorktree(ctx, sdk.CreateWorktreeRequest{
-	WorkspaceID: workspace.ID,
-	Name:        "feature",
+refs, err := client.WorktreeRefs(ctx, workspace.ID) // HEAD, local/remote refs, include patterns
+created, err := client.StartWorktreeSession(ctx, sdk.WorktreeSessionStartRequest{
+	ClientRequestID: "client-unique-id-123", // idempotency key per send gesture
+	WorkspaceID:     workspace.ID,
+	Base:            "feature",              // optional; empty = current HEAD
+	PromptText:      "Fix the login redirect",
 })
-session, err = client.MoveSession(ctx, session.ID, worktree.ID)
-_, err = client.MoveSession(ctx, session.ID, "") // back to the workspace root
+if created.Phase == "done" {
+	// Open created.SessionID — the session already runs in created.Path's worktree.
+}
 ```
 
-Legacy `MoveSession` keeps its idle worktree behavior (`worktreeID` into a
-worktree of the same workspace, or `""` back to the workspace root). A legacy
-idle call on a busy session without a live actor is `409 busy`; a worktree of
-another workspace or held by another session, is `409`. Legacy staged revert
-records never block a move.
-`DeleteWorktree` refuses a dirty checkout unless `force` is set, and always
-refuses one a session still works in.
+Business failures return `200` with `Phase == "failed"`, `ErrorCode`
+(`unborn_head`, `invalid_base`, `start_ref_missing_subdir`, `copy_failed`,
+`not_repository`, `git_failed`, `session_failed`, …), `ErrorDetail`, `Output`
+(trailing 32 KiB), and `UnbornBranch` (for `unborn_head`). Keep the record for
+`ActOnWorktreeCreation`:
 
-`MoveSessionTo` moves to either a worktree or any existing directory
+- `"retry"`: resumes from existing work/session state; for `unborn_head` pass
+  `InitializeBranch: created.UnbornBranch` to approve one CAS-protected empty
+  initial commit (staged files are never committed).
+- `"without-worktree"`: cleans leftover worktree and starts the first prompt in
+  the workspace root (if a session was already created it is never deleted).
+- `"dismiss"`: removes the unstarted worktree and returns `Phase == "dismissed"`
+  with `PromptText` so the caller can restore its draft.
+
+Drafts with local attachment files pass `DeferPrompt: true`: the server stops
+at `Phase == "awaiting-attachments"` with `SessionID` set; the caller uploads
+files with `UploadAttachment(ctx, sessionID, ...)` and then calls
+`ActOnWorktreeCreation(ctx, created.ID, sdk.WorktreeCreationAction{
+	Action: "submit-prompt", Attachments: refs,
+})`. Actions are idempotent on the deterministic first-message ID.
+
+### Low-level worktree primitives and session move
+
+`CreateWorktree` (also detached) and `ListWorktrees`/`DeleteWorktree` remain
+low-level SDK helpers. `DeleteWorktree` refuses a dirty checkout unless `force`
+is set and always refuses one a session still works in.
+
+`MoveSessionTo` moves an existing session to an arbitrary existing directory
 (`Directory`, canonicalized with symlinks resolved; `~` and session-relative
-paths are supported). Plain directory targets are not restricted to the
-workspace root — the moved session's new directory becomes a trusted root of
-its path jail (`os.Root`):
+paths are supported). Idle sessions move immediately and return the new
+`Directory`; active sessions persist a durable move control that commits at
+the next safe Step boundary (`step.ended` durable), writing `session.moved` and
+a location notice message in one transaction and re-resolving system prompt,
+tool jail, shell cwd, and snapshots on subsequent steps. Passing both
+`WorktreeID` and `Directory` is `400 invalid_move_target`; a conflicting pending
+move is `409 move_conflict`. Moving away from a worktree clears its worktree
+binding. Managed worktree sessions have their worktree cwd as a trusted root;
+the main workspace checkout is an external directory unless permitted. When a
+worktree directory is deleted externally (for example by `git worktree remove`),
+`Session.DirectoryAvailable` is `false`, sessions stay readable as read-only,
+and new prompts are refused with `409 directory_unavailable`.
 
-```go
-moved, err := client.MoveSessionTo(ctx, session.ID, sdk.MoveSessionRequest{
-	Directory: "/path/to/another/checkout",
-})
-```
-
-An idle session moves immediately and `moved.Directory` is already the new
-canonical directory. When the session has a running execution, the server
-persists a move control, wakes the scheduler, and returns `200` with the
-session's current (old) directory; the move executes at the next safe Step
-boundary after the current provider stream and every started tool of that Step
-have finished and `step.ended` is durable. `session.moved`, the worktree
-binding change (detached for a plain `directory` target), a location notice
-message (`notice: "location"`), and deletion of the move-control row commit in
-one transaction. Subsequent Steps re-resolve their system prompt, tool jail,
-shell default cwd, and snapshots in the new directory while the old execution
-continues. Move controls survive a server restart and never execute twice.
-Passing both `worktreeID` and `Directory` is `400 invalid_move_target`; a
-missing target is `400 destination_not_found` and a non-directory target is
-`400 destination_not_directory`; a second move while one control is still
-pending (including an identical repeat) is `409 move_conflict`.
+Session fork endpoints and SDK methods have been removed. Historical
+`session.forked` origin events in stored logs or import archives remain
+decodable and replayable for compatibility.
 
 ## Session background control
 

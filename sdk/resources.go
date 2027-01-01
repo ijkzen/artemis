@@ -287,23 +287,6 @@ func (c *Client) MarkSessionUnread(ctx context.Context, id protocol.ID, at int64
 	return session, publicError(err)
 }
 
-// ForkSession copies a session's durable history into a new, independent root
-// session. The fork's first event is session.forked, stamped at the copy and
-// naming the source; message, todo, inbox, compaction, snapshot, attachment,
-// and tool-result metadata IDs are remapped, and the fork inherits no
-// memory-only state. Text the user wrote and a shell command's output are copied
-// verbatim; in server-authored text a subagent or shell block's id and a shell
-// start-up notice's job ID become "detached". A busy session is a 409 APIError;
-// legacy staged revert records from older builds do not block a fork.
-func (c *Client) ForkSession(ctx context.Context, id protocol.ID) (*protocol.Session, error) {
-	api, err := c.generated()
-	if err != nil {
-		return nil, err
-	}
-	session, err := api.ForkSession(ctx, protocol.ForkSessionParams{ID: id})
-	return session, publicError(err)
-}
-
 // SessionSync performs the session's sync read: its state and the watermark
 // that state is valid to. Attach to the log after the watermark to continue
 // without a gap.

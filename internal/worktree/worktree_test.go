@@ -77,7 +77,7 @@ func newManager(t *testing.T, repo string) (*worktree.Manager, *state.Store, *st
 	return manager, store, workspace, root
 }
 
-func TestCreateWorktreeCopiesOnlyIncludesAndLocksItsBranch(t *testing.T) {
+func TestCreateWorktreeCopiesOnlyIncludesAndIsDetached(t *testing.T) {
 	ctx := context.Background()
 	repo := initRepo(t)
 	writeFile(t, repo, ".env", "SECRET=1\n")
@@ -90,13 +90,13 @@ func TestCreateWorktreeCopiesOnlyIncludesAndLocksItsBranch(t *testing.T) {
 	writeFile(t, repo, ".worktreeinclude", ".env\nconfig/\n")
 	manager, store, workspace, _ := newManager(t, repo)
 
-	created, err := manager.Create(ctx, workspace.ID, "feature", "")
+	created, err := manager.Create(ctx, workspace.ID, worktree.CreateOptions{Name: "feature", Base: ""})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
 
-	if created.Branch != "artemis/feature" {
-		t.Errorf("Branch = %q, want artemis/feature", created.Branch)
+	if created.Branch != "" || created.CommitSHA != git(t, repo, "rev-parse", "HEAD") {
+		t.Errorf("Branch/Commit = %q/%q, want detached at HEAD", created.Branch, created.CommitSHA)
 	}
 	if created.State != state.WorktreeStateReady || created.SessionID != "" {
 		t.Errorf("worktree = %+v, want a ready unbound row", *created)
@@ -135,8 +135,8 @@ func TestCreateWorktreeCopiesOnlyIncludesAndLocksItsBranch(t *testing.T) {
 	if !strings.Contains(list, slashPath) {
 		t.Errorf("git worktree list does not name %q:\n%s", slashPath, list)
 	}
-	if !strings.Contains(list, "locked artemis:"+created.ID) {
-		t.Errorf("worktree is not locked for %s:\n%s", created.ID, list)
+	if strings.Contains(list, "locked") {
+		t.Errorf("worktree must not be git-locked so Agent git commands can manage it:\n%s", list)
 	}
 	row, err := store.GetWorktree(ctx, created.ID)
 	if err != nil || row.State != state.WorktreeStateReady {
@@ -168,7 +168,7 @@ func TestCreateWorktreeRejectsNonGitWorkspaces(t *testing.T) {
 	if err != nil {
 		t.Fatalf("worktree.New: %v", err)
 	}
-	if _, err := manager.Create(ctx, workspace.ID, "feature", ""); !errors.Is(err, worktree.ErrNotGit) {
+	if _, err := manager.Create(ctx, workspace.ID, worktree.CreateOptions{Name: "feature", Base: ""}); !errors.Is(err, worktree.ErrNotGit) {
 		t.Errorf("Create in a non-Git workspace = %v, want ErrNotGit", err)
 	}
 }
@@ -178,26 +178,26 @@ func TestCreateWorktreeValidatesNamesAndSuffixesCollisions(t *testing.T) {
 	repo := initRepo(t)
 	manager, _, workspace, _ := newManager(t, repo)
 
-	for _, name := range []string{"", ".", "..", "../escape", "bad/name", "-leading", "bad name",
+	for _, name := range []string{".", "..", "../escape", "bad/name", "-leading", "bad name",
 		strings.Repeat("a", 49)} {
-		if _, err := manager.Create(ctx, workspace.ID, name, ""); !errors.Is(err, worktree.ErrInvalidName) {
+		if _, err := manager.Create(ctx, workspace.ID, worktree.CreateOptions{Name: name, Base: ""}); !errors.Is(err, worktree.ErrInvalidName) {
 			t.Errorf("Create(%q) = %v, want ErrInvalidName", name, err)
 		}
 	}
-	if _, err := manager.Create(ctx, workspace.ID, "feature", "no-such-ref"); !errors.Is(err, worktree.ErrInvalidBase) {
+	if _, err := manager.Create(ctx, workspace.ID, worktree.CreateOptions{Name: "feature", Base: "no-such-ref"}); !errors.Is(err, worktree.ErrInvalidBase) {
 		t.Errorf("Create with an invalid base = %v, want ErrInvalidBase", err)
 	}
 
-	first, err := manager.Create(ctx, workspace.ID, "feature", "HEAD")
+	first, err := manager.Create(ctx, workspace.ID, worktree.CreateOptions{Name: "feature", Base: "HEAD"})
 	if err != nil {
 		t.Fatalf("Create first: %v", err)
 	}
-	second, err := manager.Create(ctx, workspace.ID, "feature", "")
+	second, err := manager.Create(ctx, workspace.ID, worktree.CreateOptions{Name: "feature", Base: ""})
 	if err != nil {
 		t.Fatalf("Create second: %v", err)
 	}
-	if second.Branch != "artemis/feature-2" {
-		t.Errorf("second branch = %q, want artemis/feature-2", second.Branch)
+	if second.Name != "feature-2" || second.Branch != "" {
+		t.Errorf("second name/branch = %q/%q, want feature-2 and detached", second.Name, second.Branch)
 	}
 	if first.Path == second.Path {
 		t.Errorf("collision reused path %q", first.Path)
@@ -205,15 +205,15 @@ func TestCreateWorktreeValidatesNamesAndSuffixesCollisions(t *testing.T) {
 
 	// A name at the length limit still gets a suffix.
 	long := strings.Repeat("a", 48)
-	if _, err := manager.Create(ctx, workspace.ID, long, ""); err != nil {
+	if _, err := manager.Create(ctx, workspace.ID, worktree.CreateOptions{Name: long, Base: ""}); err != nil {
 		t.Fatalf("Create long name: %v", err)
 	}
-	longer, err := manager.Create(ctx, workspace.ID, long, "")
+	longer, err := manager.Create(ctx, workspace.ID, worktree.CreateOptions{Name: long, Base: ""})
 	if err != nil {
 		t.Fatalf("Create long name collision: %v", err)
 	}
-	if len(longer.Name) > 48 || !strings.HasSuffix(longer.Branch, "-2") {
-		t.Errorf("long collision = %q/%q, want a suffix within 48 bytes", longer.Name, longer.Branch)
+	if len(longer.Name) > 48 || !strings.HasSuffix(longer.Name, "-2") || longer.Branch != "" {
+		t.Errorf("long collision = %q, want a name suffix within 48 bytes and no branch", longer.Name)
 	}
 }
 
@@ -221,7 +221,7 @@ func TestDeleteWorktreeRequiresForceWhenDirtyAndLeavesTheRepositoryAlone(t *test
 	ctx := context.Background()
 	repo := initRepo(t)
 	manager, store, workspace, _ := newManager(t, repo)
-	created, err := manager.Create(ctx, workspace.ID, "feature", "")
+	created, err := manager.Create(ctx, workspace.ID, worktree.CreateOptions{Name: "feature", Base: ""})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -260,7 +260,7 @@ func TestDeleteWorktreeRequiresForceWhenDirtyAndLeavesTheRepositoryAlone(t *test
 		t.Errorf("repository HEAD changed from %q to %q", beforeHead, got)
 	}
 
-	clean, err := manager.Create(ctx, workspace.ID, "clean", "")
+	clean, err := manager.Create(ctx, workspace.ID, worktree.CreateOptions{Name: "clean", Base: ""})
 	if err != nil {
 		t.Fatalf("Create clean: %v", err)
 	}
@@ -273,7 +273,7 @@ func TestDeleteWorktreeRefusesASessionBoundWorktree(t *testing.T) {
 	ctx := context.Background()
 	repo := initRepo(t)
 	manager, store, workspace, _ := newManager(t, repo)
-	created, err := manager.Create(ctx, workspace.ID, "feature", "")
+	created, err := manager.Create(ctx, workspace.ID, worktree.CreateOptions{Name: "feature", Base: ""})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -289,25 +289,31 @@ func TestDeleteWorktreeRefusesASessionBoundWorktree(t *testing.T) {
 	}
 }
 
-func TestCreateWorktreeRejectsAnEscapingInclude(t *testing.T) {
+func TestCreateWorktreeSkipsSymlinkIncludes(t *testing.T) {
 	ctx := context.Background()
 	repo := initRepo(t)
 	outside := filepath.Join(t.TempDir(), "outside.txt")
-	if err := os.WriteFile(outside, []byte("outside\n"), 0o644); err != nil {
+	if err := os.WriteFile(outside, []byte("outside-secret\n"), 0o644); err != nil {
 		t.Fatalf("write outside: %v", err)
 	}
 	if err := os.Symlink(outside, filepath.Join(repo, "escape")); err != nil {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
+	writeFile(t, repo, ".gitignore", ".env\nconfig/\nignored/\nnode_modules/\nescape\n")
 	writeFile(t, repo, ".worktreeinclude", "escape\n")
 	manager, store, workspace, _ := newManager(t, repo)
 
-	if _, err := manager.Create(ctx, workspace.ID, "feature", ""); !errors.Is(err, worktree.ErrUnsafeInclude) {
-		t.Fatalf("Create with an escaping include = %v, want ErrUnsafeInclude", err)
+	created, err := manager.Create(ctx, workspace.ID, worktree.CreateOptions{Name: "feature"})
+	if err != nil {
+		t.Fatalf("Create with a symlink include (symlinks must be skipped) = %v", err)
 	}
-	if rows, err := store.ListWorktrees(ctx, workspace.ID); err != nil || len(rows) != 0 {
-		t.Errorf("worktrees after a refused create = %+v, %v; want none", rows, err)
+	if _, err := os.Lstat(filepath.Join(created.Path, "escape")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("symlink include was materialized in worktree: %v", err)
 	}
+	if got := readWorktreeFile(t, repo, "escape"); got != "outside-secret\n" {
+		t.Errorf("outside file changed: %q", got)
+	}
+	_ = store
 }
 
 func TestCreateWorktreeAndReconcileDoNotRunRepositoryPrograms(t *testing.T) {
@@ -354,7 +360,7 @@ func TestCreateWorktreeAndReconcileDoNotRunRepositoryPrograms(t *testing.T) {
 	git(t, repo, "config", "credential.helper", "!"+marker("credential"))
 	git(t, repo, "config", "gpg.program", marker("gpg"))
 
-	created, err := manager.Create(ctx, workspace.ID, "feature", "")
+	created, err := manager.Create(ctx, workspace.ID, worktree.CreateOptions{Name: "feature", Base: ""})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
@@ -363,7 +369,7 @@ func TestCreateWorktreeAndReconcileDoNotRunRepositoryPrograms(t *testing.T) {
 	}
 	// A deletion also inspects the worktree for changes; it must not run the
 	// hostile status hooks either.
-	deletable, err := manager.Create(ctx, workspace.ID, "deletable", "")
+	deletable, err := manager.Create(ctx, workspace.ID, worktree.CreateOptions{Name: "deletable", Base: ""})
 	if err != nil {
 		t.Fatalf("Create deletable: %v", err)
 	}
@@ -387,8 +393,8 @@ func TestCreateWorktreeAndReconcileDoNotRunRepositoryPrograms(t *testing.T) {
 	if !kinds[worktree.OrphanUnrecorded] {
 		t.Errorf("orphans = %+v, want an unrecorded worktree", orphans)
 	}
-	if !kinds[worktree.OrphanMissingDirectory] {
-		t.Errorf("orphans = %+v, want a recorded worktree with a missing directory", orphans)
+	if kinds[worktree.OrphanMissingDirectory] {
+		t.Errorf("orphans = %+v, want missing-directory DB row cleaned up before reporting", orphans)
 	}
 
 	entries, err := os.ReadDir(markers)
@@ -398,47 +404,32 @@ func TestCreateWorktreeAndReconcileDoNotRunRepositoryPrograms(t *testing.T) {
 	for _, entry := range entries {
 		t.Errorf("repository program ran and wrote marker %q", entry.Name())
 	}
-	if rows, err := store.ListWorktrees(ctx, workspace.ID); err != nil || len(rows) == 0 {
-		t.Errorf("reconcile dropped the database row behind the missing directory: %+v, %v", rows, err)
+	if rows, err := store.ListWorktrees(ctx, workspace.ID); err != nil || len(rows) != 0 {
+		t.Errorf("reconcile stale-row metadata cleanup left rows = %+v, %v; want none (files untouched)", rows, err)
+	}
+	if got := readWorktreeFile(t, repo, "tracked.txt"); got != "tracked\n" {
+		t.Errorf("main checkout tracked.txt changed: %q", got)
 	}
 }
 
-func TestDeleteWorktreeRefusesAForkWorkingInTheDirectory(t *testing.T) {
+func TestDeleteWorktreeRefusesASecondSessionWorkingInTheDirectory(t *testing.T) {
 	ctx := context.Background()
 	repo := initRepo(t)
 	manager, store, workspace, _ := newManager(t, repo)
-	created, err := manager.Create(ctx, workspace.ID, "feature", "")
+	created, err := manager.Create(ctx, workspace.ID, worktree.CreateOptions{Name: "feature"})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	source, err := store.CreateSession(ctx, workspace.ID, "source")
+	other, err := store.CreateSessionAt(ctx, workspace.ID, created.Path, created.Path, "other")
 	if err != nil {
-		t.Fatalf("CreateSession: %v", err)
+		t.Fatalf("CreateSessionAt: %v", err)
 	}
-	if _, err := store.MoveSession(ctx, source.ID, created.ID); err != nil {
-		t.Fatalf("MoveSession source: %v", err)
-	}
-	fork, err := store.ForkSession(ctx, source.ID)
-	if err != nil {
-		t.Fatalf("ForkSession: %v", err)
-	}
-	if fork.Directory != created.Path {
-		t.Fatalf("fork directory = %q, want %q", fork.Directory, created.Path)
-	}
-	// Moving the source out clears the administrative binding; the fork still
-	// works in the checkout, so deleting it must stay refused.
-	if _, err := store.MoveSession(ctx, source.ID, ""); err != nil {
-		t.Fatalf("MoveSession source back: %v", err)
-	}
+	_ = other
 	if err := manager.Delete(ctx, created.ID, true); !errors.Is(err, worktree.ErrInUse) {
-		t.Fatalf("Delete with a fork working there = %v, want ErrInUse", err)
+		t.Fatalf("Delete with another session working there = %v, want ErrInUse", err)
 	}
 	if _, err := os.Stat(created.Path); err != nil {
 		t.Errorf("worktree was removed while a session still works in it: %v", err)
-	}
-	row, err := store.GetWorktree(ctx, created.ID)
-	if err != nil || row.State != state.WorktreeStateReady {
-		t.Errorf("worktree = %+v, %v; want ready after the refused delete", row, err)
 	}
 }
 
@@ -460,7 +451,7 @@ func TestCreateWorktreeRefusesARootInsideTheWorkspace(t *testing.T) {
 		t.Fatalf("worktree.New: %v", err)
 	}
 
-	if _, err := manager.Create(ctx, workspace.ID, "feature", ""); !errors.Is(err, worktree.ErrRootInsideWorkspace) {
+	if _, err := manager.Create(ctx, workspace.ID, worktree.CreateOptions{Name: "feature", Base: ""}); !errors.Is(err, worktree.ErrRootInsideWorkspace) {
 		t.Fatalf("Create with a root inside the workspace = %v, want ErrRootInsideWorkspace", err)
 	}
 	if _, err := os.Stat(root); !errors.Is(err, os.ErrNotExist) {

@@ -779,6 +779,7 @@ func exportEventData(eventType string, eventVersion int64, data []byte, relative
 		}
 		created := decoded.(*protocol.SessionCreatedData)
 		created.WorkspaceID = ""
+		created.WorktreeRoot = ""
 		created.Directory = relativeDirectory
 		raw, err := json.Marshal(created)
 		if err != nil {
@@ -810,6 +811,14 @@ func exportEventData(eventType string, eventVersion int64, data []byte, relative
 			return nil, fmt.Errorf("state: encode %s: %w", eventType, err)
 		}
 		return raw, nil
+	case protocol.EventWorktreeSessionCreated:
+		decoded, err := protocol.DecodeEventData(eventType, eventVersion, data)
+		if err != nil {
+			return nil, err
+		}
+		marker := decoded.(*protocol.WorktreeSessionCreatedData)
+		marker.WorktreePath = ""
+		return json.Marshal(marker)
 	default:
 		return data, nil
 	}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
 
 	"github.com/ijkzen/artemis/internal/agent"
@@ -173,21 +174,6 @@ func (h *Handler) DeleteSession(ctx context.Context, params protocol.DeleteSessi
 	return nil
 }
 
-// ForkSession implements POST /api/v1/sessions/{id}/fork. The fork copies the
-// session's durable history into a new root session; the source must be idle.
-func (h *Handler) ForkSession(ctx context.Context, params protocol.ForkSessionParams) (*protocol.Session, error) {
-	session, err := h.store.ForkSession(ctx, string(params.ID))
-	switch {
-	case err == nil:
-	case errors.Is(err, state.ErrSessionBusy):
-		return nil, apierr.New(http.StatusConflict, apierr.TypeConflict,
-			"busy", "session has an active execution; interrupt it first")
-	default:
-		return nil, notFound(err, "session_not_found", "session not found")
-	}
-	return toSession(session), nil
-}
-
 // CreatePrompt implements POST /api/v1/sessions/{id}/prompt.
 func (h *Handler) CreatePrompt(ctx context.Context, req *protocol.PromptRequest, params protocol.CreatePromptParams) (*protocol.Prompt, error) {
 	if h.runtime != nil && !h.runtime.Accepting() {
@@ -198,6 +184,12 @@ func (h *Handler) CreatePrompt(ctx context.Context, req *protocol.PromptRequest,
 	session, err := h.store.GetSession(ctx, sessionID)
 	if err != nil {
 		return nil, notFound(err, "session_not_found", "session not found")
+	}
+	if session.WorktreeRoot != "" {
+		if info, statErr := os.Stat(session.Directory); statErr != nil || !info.IsDir() {
+			return nil, apierr.New(http.StatusConflict, apierr.TypeConflict,
+				"directory_unavailable", "the session's worktree directory has been deleted; this session is read-only")
+		}
 	}
 
 	delivery := req.Delivery.Or(protocol.InboxDeliveryQueue)
@@ -557,13 +549,17 @@ func (h *Handler) GetSessionSync(ctx context.Context, params protocol.GetSession
 	calls := toolCallsByMessage(exchanges)
 
 	sync := &protocol.SessionSync{
-		Session:     *toSession(current.Session),
-		Watermark:   current.Watermark,
-		Messages:    make([]protocol.Message, len(current.Messages)),
-		Inbox:       make([]protocol.InboxItem, len(current.Inbox)),
-		Todos:       make([]protocol.TodoItem, len(current.Todos)),
-		Compactions: make([]protocol.Compaction, len(current.Compactions)),
-		Questions:   []protocol.Question{},
+		Session:         *toSession(current.Session),
+		Watermark:       current.Watermark,
+		Messages:        make([]protocol.Message, len(current.Messages)),
+		Inbox:           make([]protocol.InboxItem, len(current.Inbox)),
+		Todos:           make([]protocol.TodoItem, len(current.Todos)),
+		Compactions:     make([]protocol.Compaction, len(current.Compactions)),
+		Questions:       []protocol.Question{},
+		WorktreeMarkers: make([]protocol.WorktreeMarker, 0, len(current.WorktreeMarkers)),
+	}
+	for i := range current.WorktreeMarkers {
+		sync.WorktreeMarkers = append(sync.WorktreeMarkers, toWorktreeMarker(&current.WorktreeMarkers[i]))
 	}
 	for i := range current.Messages {
 		sync.Messages[i] = *toMessage(&current.Messages[i], calls[current.Messages[i].ID])
@@ -730,6 +726,12 @@ func toSession(s *state.Session) *protocol.Session {
 	}
 	if s.UnreadAt > 0 {
 		out.UnreadAt = protocol.NewOptInt64(s.UnreadAt)
+	}
+	if s.WorktreeRoot != "" {
+		out.WorktreeRoot = protocol.NewOptString(s.WorktreeRoot)
+		if info, statErr := os.Stat(s.Directory); statErr != nil || !info.IsDir() {
+			out.DirectoryAvailable = protocol.NewOptBool(false)
+		}
 	}
 	if s.ParentID != "" {
 		out.ParentID = protocol.NewOptID(protocol.ID(s.ParentID))

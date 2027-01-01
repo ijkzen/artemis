@@ -46,7 +46,6 @@ const (
 	CapabilityAttachments    = "attachments"
 	CapabilityJobs           = "jobs"
 	CapabilityPTY            = "pty"
-	CapabilitySessionFork    = "sessionFork"
 	CapabilitySessionExport  = "sessionExport"
 	CapabilitySessionImport  = "sessionImport"
 	CapabilityCredentials    = "credentials"

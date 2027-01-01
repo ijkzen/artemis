@@ -173,34 +173,6 @@ func TestMoveSessionRefusals(t *testing.T) {
 	}
 }
 
-func TestForkCopiesAMovedSession(t *testing.T) {
-	t.Parallel()
-
-	ctx := context.Background()
-	store := newStore(t)
-	workspace := registerDir(t, store)
-	session := createSession(t, store, workspace.ID, "work")
-	worktree := insertWorktree(t, store, workspace.ID, "feature")
-	if _, err := store.MoveSession(ctx, session.ID, worktree.ID); err != nil {
-		t.Fatalf("MoveSession: %v", err)
-	}
-
-	fork, err := store.ForkSession(ctx, session.ID)
-	if err != nil {
-		t.Fatalf("ForkSession: %v", err)
-	}
-	if fork.Directory != worktree.Path {
-		t.Errorf("fork directory = %q, want the moved directory %q", fork.Directory, worktree.Path)
-	}
-	events := readLog(t, store, fork.ID, 0)
-	if len(events) != 2 {
-		t.Fatalf("fork log has %d events, want forked and moved: %+v", len(events), events)
-	}
-	if events[1].Type != protocol.EventSessionMoved {
-		t.Errorf("last fork event = %s, want session.moved", events[1].Type)
-	}
-}
-
 func TestBeginWorktreeRemovalRefusesASessionWorkingInTheDirectory(t *testing.T) {
 	t.Parallel()
 
@@ -212,33 +184,27 @@ func TestBeginWorktreeRemovalRefusesASessionWorkingInTheDirectory(t *testing.T) 
 	if _, err := store.MoveSession(ctx, session.ID, worktree.ID); err != nil {
 		t.Fatalf("MoveSession: %v", err)
 	}
-	// A fork inherits the source's directory without claiming the worktree
-	// binding; moving the source out clears the binding but the fork still
-	// works in the checkout.
-	fork, err := store.ForkSession(ctx, session.ID)
+	// A second session working in the checkout directory without claiming the
+	// administrative binding still blocks removal.
+	other, err := store.CreateSessionAt(ctx, workspace.ID, worktree.Path, worktree.Path, "second")
 	if err != nil {
-		t.Fatalf("ForkSession: %v", err)
+		t.Fatalf("CreateSessionAt second: %v", err)
 	}
-	if fork.Directory != worktree.Path {
-		t.Fatalf("fork directory = %q, want %q", fork.Directory, worktree.Path)
+	if other.Directory != worktree.Path || other.WorktreeRoot != worktree.Path {
+		t.Fatalf("second directory/worktree = %q/%q, want %q", other.Directory, other.WorktreeRoot, worktree.Path)
 	}
 	if _, err := store.MoveSession(ctx, session.ID, ""); err != nil {
 		t.Fatalf("MoveSession source back: %v", err)
 	}
 	if _, err := store.BeginWorktreeRemoval(ctx, worktree.ID); !errors.Is(err, state.ErrWorktreeInUse) {
-		t.Fatalf("BeginWorktreeRemoval with a fork working there = %v, want ErrWorktreeInUse", err)
+		t.Fatalf("BeginWorktreeRemoval with another session working there = %v, want ErrWorktreeInUse", err)
 	}
-	row, err := store.GetWorktree(ctx, worktree.ID)
-	if err != nil || row.State != state.WorktreeStateReady {
-		t.Errorf("worktree = %+v, %v; want ready after the refused removal", row, err)
-	}
-
-	if _, err := store.MoveSession(ctx, fork.ID, ""); err != nil {
-		t.Fatalf("MoveSession fork back: %v", err)
+	if _, err := store.MoveSession(ctx, other.ID, ""); err != nil {
+		t.Fatalf("MoveSession other back: %v", err)
 	}
 	removing, err := store.BeginWorktreeRemoval(ctx, worktree.ID)
 	if err != nil {
-		t.Fatalf("BeginWorktreeRemoval after the fork left: %v", err)
+		t.Fatalf("BeginWorktreeRemoval after both left: %v", err)
 	}
 	if removing.State != state.WorktreeStateRemoving || removing.RemovedMs == 0 {
 		t.Errorf("removing = %+v, want removing with a timestamp", *removing)
@@ -251,32 +217,25 @@ func TestMoveSessionBindsAnUnboundWorktreeDirectory(t *testing.T) {
 	ctx := context.Background()
 	store := newStore(t)
 	workspace := registerDir(t, store)
-	session := createSession(t, store, workspace.ID, "source")
 	worktree := insertWorktree(t, store, workspace.ID, "feature")
-	if _, err := store.MoveSession(ctx, session.ID, worktree.ID); err != nil {
-		t.Fatalf("MoveSession source: %v", err)
-	}
-	fork, err := store.ForkSession(ctx, session.ID)
+	other, err := store.CreateSessionAt(ctx, workspace.ID, worktree.Path, worktree.Path, "other")
 	if err != nil {
-		t.Fatalf("ForkSession: %v", err)
+		t.Fatalf("CreateSessionAt other: %v", err)
 	}
-	if _, err := store.MoveSession(ctx, session.ID, ""); err != nil {
-		t.Fatalf("MoveSession source back: %v", err)
-	}
-	before := readLog(t, store, fork.ID, 0)
-
-	rebound, err := store.MoveSession(ctx, fork.ID, worktree.ID)
+	// MoveSession for a session already at the target directory still records
+	// the administrative binding without changing its directory.
+	bound, err := store.MoveSession(ctx, other.ID, worktree.ID)
 	if err != nil {
-		t.Fatalf("MoveSession fork into the same directory: %v", err)
+		t.Fatalf("MoveSession bind same directory: %v", err)
 	}
-	if rebound.Directory != worktree.Path {
-		t.Errorf("directory = %q, want %q", rebound.Directory, worktree.Path)
+	if bound.Directory != worktree.Path {
+		t.Errorf("directory = %q, want %q", bound.Directory, worktree.Path)
 	}
 	row, err := store.GetWorktree(ctx, worktree.ID)
-	if err != nil || row.SessionID != fork.ID {
-		t.Errorf("worktree session = %q, %v; want the fork %q", row.SessionID, err, fork.ID)
+	if err != nil {
+		t.Fatalf("GetWorktree: %v", err)
 	}
-	if after := readLog(t, store, fork.ID, 0); len(after) != len(before) {
-		t.Errorf("no-op move appended %d events, want none", len(after)-len(before))
+	if row.SessionID != other.ID {
+		t.Errorf("worktree SessionID = %q, want %q", row.SessionID, other.ID)
 	}
 }

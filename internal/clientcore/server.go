@@ -78,6 +78,10 @@ type ServerCore struct {
 	// lifecycle changes that move the workspace overview counters, never on
 	// per-token streaming deltas.
 	workspaceStamp int64
+	// worktreesStamp and worktreeCreations track live worktree session
+	// creation progress records from worktree.creation.updated events.
+	worktreesStamp    int64
+	worktreeCreations map[string]protocol.WorktreeCreation
 	// restartedAt is the server.restarted event's time, zero until one
 	// arrives. The shells key a one-shot notice and their volatile-flag
 	// cleanup off its change.

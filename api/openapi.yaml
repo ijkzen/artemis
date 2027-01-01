@@ -528,17 +528,16 @@ paths:
       operationId: createWorktree
       summary: Create a worktree
       description: |
-        Creates a Git worktree outside the workspace root on a private
-        `artemis/<name>` branch. Names are validated; a name or branch that
-        already exists gets a `-2`, `-3`, … suffix. The checkout is created
-        with `--no-checkout` and populated through `checkout-index`, so no
-        repository hook, filter, fsmonitor, or diff program runs, and the
-        worktree is locked when complete. Only `.worktreeinclude` matches are
-        copied from the workspace; an entry or symlink that leaves the
-        workspace is refused. Errors: `404 workspace_not_found`, `409
-        unsupported` when the workspace is not a Git repository, `409
-        worktree_root_inside_workspace` when the configured worktrees root is
-        inside the workspace, `400 invalid_name` or `invalid_base`.
+        Creates a detached Git worktree outside the workspace root at the
+        resolved `base` commit (default HEAD). It never creates a branch:
+        `branch` is empty and `branch` listing is empty for detached checkouts.
+        Population uses `--no-checkout` + `read-tree` + `checkout-index` under
+        the hardened Git environment so no repository hook, filter, or
+        fsmonitor runs. Only git-ignored files matched by `.worktreeinclude`
+        are copied from the workspace root. Errors: `404 workspace_not_found`,
+        `409 unsupported` (not Git), `409 worktree_root_inside_workspace`,
+        `400 invalid_name`, `400 invalid_base`, `409 unborn_head` when HEAD has
+        no commits (create via session orchestration with initializeBranch).
       requestBody:
         required: true
         content:
@@ -577,6 +576,111 @@ paths:
       responses:
         "204":
           description: The worktree is deleted.
+        default:
+          $ref: "#/components/responses/Error"
+  /api/v1/workspaces/{id}/worktree-refs:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceID"
+    get:
+      operationId: listWorktreeRefs
+      summary: List worktree starting point refs
+      description: |
+        Read-only listing of HEAD, local branches, remote-tracking branches
+        (excluding `<remote>/HEAD`), and `.worktreeinclude` pattern lines for
+        the worktree creation UI. Never fetches and never switches branches.
+        Uses hardened Git (no hooks or filters). Errors: `404 workspace_not_found`.
+      responses:
+        "200":
+          description: Available starting refs and include patterns.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorktreeRefs"
+        default:
+          $ref: "#/components/responses/Error"
+  /api/v1/worktree-creations:
+    get:
+      operationId: listWorktreeCreations
+      summary: List active or failed worktree session creations
+      description: |
+        Returns the server's in-memory creation records currently in progress,
+        awaiting client attachment upload, or failed (awaiting retry, fallback,
+        or dismissal). Terminal and dismissed records are omitted. Clients
+        reconcile this list on load and reconnect and apply
+        `worktree.creation.updated` transient events between reads.
+      parameters:
+        - name: workspaceID
+          in: query
+          required: false
+          schema:
+            $ref: "#/components/schemas/ID"
+      responses:
+        "200":
+          description: Current creation records.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorktreeCreationList"
+        default:
+          $ref: "#/components/responses/Error"
+    post:
+      operationId: startWorktreeCreation
+      summary: Start a session in a new worktree
+      description: |
+        Orchestrates creating a detached Git worktree, copying `.worktreeinclude`
+        ignored files, creating the session directly with `directory` inside
+        that worktree, recording the persistent worktree marker event, and
+        submitting the first prompt. Execution runs on a server-owned context
+        so closing the client does not lose the first prompt. Business failures
+        return `200` with `phase: "failed"`, a structured `errorCode`, detail,
+        and git output, and keep the record for retry, without-worktree, or
+        dismiss. When `deferPrompt` is true the server stops after session and
+        marker creation at `phase: "awaiting-attachments"` with `sessionID` set
+        so the client can upload local attachments to that session and call
+        the `submit-prompt` action. Idempotent by `clientRequestID`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StartWorktreeCreationRequest"
+      responses:
+        "200":
+          description: Final or current creation record.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorktreeCreation"
+        default:
+          $ref: "#/components/responses/Error"
+  /api/v1/worktree-creations/{id}/action:
+    parameters:
+      - $ref: "#/components/parameters/WorktreeCreationID"
+    post:
+      operationId: actOnWorktreeCreation
+      summary: Retry, fall back, dismiss, or submit a worktree creation
+      description: |
+        Actions: `retry` (resume or rebuild after failure; `initializeBranch`
+        may explicitly confirm an unborn initial empty commit), `without-worktree`
+        (remove leftover worktree and run the first prompt in Workspace.Root),
+        `dismiss` (clean leftover worktree and return `phase: "dismissed"` with
+        `promptText` so the client can restore its draft; refuses with 409 if
+        a session was already started), `submit-prompt` (submit the deferred
+        first prompt with client-uploaded `attachments` to the already created
+        `sessionID`). Idempotent on the deterministic first-message ID.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WorktreeCreationActionRequest"
+      responses:
+        "200":
+          description: Updated creation record.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorktreeCreation"
         default:
           $ref: "#/components/responses/Error"
   /api/v1/sessions/{id}/move:
@@ -969,48 +1073,6 @@ paths:
       responses:
         "200":
           description: The session with its unread marker.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Session"
-        default:
-          $ref: "#/components/responses/Error"
-  /api/v1/sessions/{id}/fork:
-    parameters:
-      - $ref: "#/components/parameters/SessionID"
-    post:
-      operationId: forkSession
-      summary: Fork a session
-      description: |
-        Copies the session's durable history into a new, independent root
-        session. The fork's first event is `session.forked`, which names the
-        source session and is stamped at the copy; later events keep their
-        source timestamps but get new IDs and a fresh sequence space, and
-        message, todo, inbox, compaction, snapshot, and attachment IDs are
-        remapped before the events are replayed into fresh projections. The
-        fork inherits no memory-only state: it starts idle, without pending
-        asks, jobs, background outputs, or streaming text. It can be watched,
-        renamed, and deleted on its own, and deleting the source leaves it
-        untouched. The fork is self-contained:
-        every message, attachment, snapshot, session, and other id its log,
-        tool-result metadata, or generated text names belongs to the fork. Text
-        the user wrote — a prompt or a command expansion — and text a shell
-        command printed are copied byte for byte, including a block they quote.
-        In the server-authored text a fork copies — a subagent result, a
-        background shell's start notice, an assistant reply, a compaction
-        summary, or a job or subagent completion note — a subagent or shell
-        block's `id` attribute and the job ID a shell start-up notice states
-        (after "job ID: " and in its output file name) become `detached`,
-        because the fork owns neither the child session nor the job. Provider
-        reasoning artifacts are opaque replay data and are copied verbatim. An
-        inbox item from a job or subagent keeps its source type but drops the
-        pointer; a command origin keeps its command ID. Session export itself is
-        not part of this operation. Errors: `404 session_not_found`, `409 busy`
-        while an execution is open (interrupt it first). Legacy staged revert
-        records from older builds are not copied and do not block the fork.
-      responses:
-        "201":
-          description: The forked session.
           content:
             application/json:
               schema:
@@ -3204,6 +3266,15 @@ components:
       description: The `wt_` worktree ID.
       schema:
         $ref: "#/components/schemas/ID"
+    WorktreeCreationID:
+      name: id
+      in: path
+      required: true
+      description: The server-minted `wtc_` creation record identifier.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 128
     JobID:
       name: jobID
       in: path
@@ -4015,16 +4086,16 @@ components:
           $ref: "#/components/schemas/ID"
         sessionID:
           $ref: "#/components/schemas/ID"
-          description: The session currently working in the worktree. Absent when none is bound.
+          description: The session created in this worktree. Absent before one is bound.
         name:
           type: string
-          description: The validated slug used for the path and branch.
+          description: The validated slug used for the checkout directory.
         path:
           type: string
           description: Canonical absolute checkout path outside the workspace root.
         branch:
           type: string
-          description: The private branch, `artemis/<name>` with a collision suffix when needed.
+          description: Empty for detached worktrees (Artemis worktrees do not create branches).
         baseRef:
           type: string
           description: The commit the checkout was created from.
@@ -4434,21 +4505,203 @@ components:
       properties:
         enabled:
           type: boolean
+    WorktreeHead:
+      type: object
+      additionalProperties: true
+      required:
+        - sha
+      properties:
+        sha:
+          type: string
+        branch:
+          type: string
+          description: Current branch name when HEAD is on a branch; omitted on detached HEAD.
+    WorktreeRefs:
+      type: object
+      additionalProperties: true
+      required:
+        - isGit
+        - localBranches
+        - remoteBranches
+        - includeEntries
+      properties:
+        isGit:
+          type: boolean
+        head:
+          $ref: "#/components/schemas/WorktreeHead"
+        localBranches:
+          type: array
+          items:
+            type: string
+        remoteBranches:
+          type: array
+          description: Remote-tracking branch names such as `origin/dev`; `<remote>/HEAD` excluded.
+          items:
+            type: string
+        includeEntries:
+          type: array
+          description: Raw pattern lines from the workspace root's `.worktreeinclude` for UI display.
+          items:
+            type: string
+    WorktreeMarker:
+      type: object
+      additionalProperties: true
+      required:
+        - seq
+        - worktreePath
+        - sha
+        - created
+      properties:
+        seq:
+          type: integer
+          format: int64
+        worktreePath:
+          type: string
+          description: Checkout path recorded locally; stripped on export for portability.
+        sha:
+          type: string
+        ref:
+          type: string
+        output:
+          type: string
+          description: Trailing creation output, at most 32 KiB.
+        copiedFiles:
+          type: integer
+          format: int64
+        created:
+          type: integer
+          format: int64
+    WorktreeCreation:
+      type: object
+      additionalProperties: true
+      required:
+        - id
+        - clientRequestID
+        - workspaceID
+        - phase
+        - created
+      properties:
+        id:
+          type: string
+        clientRequestID:
+          type: string
+        workspaceID:
+          $ref: "#/components/schemas/ID"
+        phase:
+          type: string
+          enum:
+            - creating
+            - starting-session
+            - awaiting-attachments
+            - failed
+            - done
+            - dismissed
+        ref:
+          type: string
+          description: Requested starting ref label (defaults to HEAD).
+        worktreeID:
+          $ref: "#/components/schemas/ID"
+        worktreePath:
+          type: string
+        sessionID:
+          $ref: "#/components/schemas/ID"
+        output:
+          type: string
+          description: Trailing git and stage log, bounded to 32 KiB.
+        copiedFiles:
+          type: integer
+          format: int64
+        errorCode:
+          type: string
+        errorDetail:
+          type: string
+        unbornBranch:
+          type: string
+          description: Full ref (refs/heads/...) when errorCode is unborn_head, for explicit initialize confirmation.
+        promptSummary:
+          type: string
+        promptText:
+          type: string
+          description: Full first prompt text, returned for dismiss recovery (omitted in list views).
+        created:
+          type: integer
+          format: int64
+    WorktreeCreationList:
+      type: object
+      additionalProperties: true
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/WorktreeCreation"
+    StartWorktreeCreationRequest:
+      type: object
+      additionalProperties: true
+      required:
+        - clientRequestID
+        - workspaceID
+      properties:
+        clientRequestID:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: Client-generated idempotency key, unique per user send gesture.
+        workspaceID:
+          $ref: "#/components/schemas/ID"
+        base:
+          type: string
+          description: Starting branch or commit-ish; empty or omitted means current HEAD.
+        name:
+          type: string
+          maxLength: 48
+          description: Optional checkout slug; omitted picks a random 4-hex slug.
+        model:
+          type: string
+          description: Optional manual provider/model#variant selection applied to the new session.
+        promptText:
+          type: string
+        deferPrompt:
+          type: boolean
+          description: |
+            When true, stop after worktree + session + marker creation at
+            `awaiting-attachments` with `sessionID` set so the client can upload
+            local attachments to that session and call `submit-prompt`.
+    WorktreeCreationActionRequest:
+      type: object
+      additionalProperties: true
+      required:
+        - action
+      properties:
+        action:
+          type: string
+          enum:
+            - retry
+            - without-worktree
+            - dismiss
+            - submit-prompt
+        initializeBranch:
+          type: string
+          description: Explicit unborn branch ref confirmation for `retry`.
+        attachments:
+          type: array
+          items:
+            $ref: "#/components/schemas/AttachmentRef"
     CreateWorktreeRequest:
       type: object
+      additionalProperties: true
       required:
         - workspaceID
-        - name
       properties:
         workspaceID:
           $ref: "#/components/schemas/ID"
         name:
           type: string
-          minLength: 1
           maxLength: 48
           description: |
-            One path component: a letter or digit followed by letters, digits,
-            dot, underscore, or dash. A taken name gets a numeric suffix.
+            Optional path slug (letter or digit then letters/digits/dot/_/-).
+            Empty or omitted picks a random 4-hex slug; taken slugs get a suffix.
         base:
           type: string
           description: A commit-ish the checkout starts from. Defaults to HEAD.
@@ -4715,6 +4968,18 @@ components:
             workspace root and changes through `session.moved` (an idle
             directory/worktree move or a durable move control applied at a
             safe Step boundary of an active execution).
+        worktreeRoot:
+          type: string
+          description: |
+            Managed worktree checkout root when this session was created in a
+            worktree. Absent or empty for ordinary workspace sessions.
+        directoryAvailable:
+          type: boolean
+          description: |
+            Omitted/true while the session's working directory exists. Set to
+            `false` when a worktree session's worktree directory has been
+            deleted: the session keeps its history and becomes read-only
+            (sending prompts is refused with `409 directory_unavailable`).
         title:
           type: string
           description: Display title. Empty until the session is named.
@@ -5453,6 +5718,14 @@ components:
           description: Every message in the session, oldest first.
           items:
             $ref: "#/components/schemas/Message"
+        worktreeMarkers:
+          type: array
+          description: |
+            Persistent worktree-creation timeline markers for this session,
+            ordered by event sequence. Never stored as messages and never
+            sent to the model; clients render them as marker cards.
+          items:
+            $ref: "#/components/schemas/WorktreeMarker"
         inbox:
           type: array
           description: Pending and delivering inbox items, oldest first.

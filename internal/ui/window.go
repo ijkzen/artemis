@@ -166,7 +166,11 @@ func (d *Desktop) view(c *ui.Context) {
 								}
 								d.failureBanner(c)
 								if !ask {
-									d.composerView(c)
+									if _, proj, ok := d.activeSession(); ok && !proj.Session.DirectoryAvailable.Or(true) {
+										clientui.WorktreeReadOnlyBanner(c)
+									} else {
+										d.composerView(c)
+									}
 								}
 							}
 							if d.terminalVisible() {
@@ -1003,6 +1007,7 @@ func (d *Desktop) sidebarSessions(summaries []clientcore.Session, counts map[str
 			Updated:   summary.Updated,
 			Pending:   counts[id],
 			Unread:    clientui.SessionUnread(summary),
+			Worktree:  summary.WorktreeRoot.Or("") != "",
 		})
 	}
 	return rows
@@ -1232,6 +1237,8 @@ type groupSession struct {
 	// Unread reports the server's unread marker: the newest completion the
 	// user has not opened.
 	Unread bool
+	// Worktree reports the session's cwd lives in a managed worktree.
+	Worktree bool
 }
 
 // newerSession reports whether a sorts after b: the newer update wins, an
@@ -1354,6 +1361,7 @@ func (d *Desktop) projectGroup(c *ui.Context, server *clientcore.ServerCore, wor
 			return
 		}
 		roots := rootSessions(members)
+		d.worktreeCreatingRows(c, id)
 		if len(roots) == 0 {
 			ui.Text(c, msg(c, "sidebar.noSessions", nil)).FontSize(12).TextColor(t.TextMuted).
 				Padding(4, 12)
@@ -1600,7 +1608,7 @@ func (d *Desktop) sessionRow(c *ui.Context, session groupSession, depth int) {
 			Key: session.ID, Title: label, Status: session.Status,
 			RelativeTime: sidebarRelativeTime(c, session.Updated), Depth: depth,
 			Selected: selected, RunningRing: true, Pending: session.Pending,
-			Unread: session.Unread,
+			Unread: session.Unread, Worktree: session.Worktree,
 			OnOpen: func() { d.selectSession(session.ID) },
 			OnRename: func() {
 				d.sessionRename = session.ID

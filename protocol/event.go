@@ -17,14 +17,16 @@ const (
 	// EventSessionDeleted is the last durable event of a session. The session
 	// and its log are removed in the same transaction that appends it.
 	EventSessionDeleted = "session.deleted"
-	// EventSessionForked is the first durable event of a forked session. Its
-	// payload carries everything the fork's session record is rebuilt from and
+	// EventSessionForked is a historical read-only origin event of a forked
+	// session recorded by older builds. Nothing emits it now. Its payload
 	// names the session it was copied from.
 	EventSessionForked = "session.forked"
 	// EventSessionMoved records that a session now works in another directory:
 	// a worktree, the workspace root, or an arbitrary canonical directory.
 	// Active sessions apply durable move controls at Step boundaries.
 	EventSessionMoved = "session.moved"
+	// EventWorktreeSessionCreated records that a session was created inside an Artemis-managed Git worktree. Its payload projects a timeline marker only and never creates a message.
+	EventWorktreeSessionCreated = "worktree.session.created"
 	// EventSessionModelChanged records the session's durable model selection,
 	// written as provider/model#variant.
 	EventSessionModelChanged = "session.model.changed"
@@ -200,6 +202,8 @@ const (
 	// transient: the client re-reads GET /workspaces/{id}/mcp rather than
 	// projecting it.
 	EventMCPStatus = "mcp.status"
+	// EventWorktreeCreationUpdated is a transient server-scoped event carrying the latest state of an in-flight or failed worktree creation.
+	EventWorktreeCreationUpdated = "worktree.creation.updated"
 	// EventMCPToolsChanged reports that one MCP server's tool set changed. It
 	// is transient and names the added, removed, and changed tools.
 	EventMCPToolsChanged = "mcp.tools_changed"
@@ -237,7 +241,9 @@ type EventData interface {
 type SessionCreatedData struct {
 	WorkspaceID string `json:"workspaceID"`
 	Directory   string `json:"directory"`
-	Title       string `json:"title"`
+	// WorktreeRoot is the managed worktree checkout root when this session starts directly inside one. Empty for ordinary sessions.
+	WorktreeRoot string `json:"worktreeRoot,omitempty"`
+	Title        string `json:"title"`
 	// ParentID names the session that spawned this child session. Empty for a
 	// root session.
 	ParentID string `json:"parentID,omitempty"`
@@ -909,6 +915,40 @@ type ConfigUpdatedData struct {
 	Diagnostics []ConfigDiagnosticData `json:"diagnostics,omitempty"`
 }
 
+// WorktreeSessionCreatedData is the payload of the durable
+// worktree.session.created marker. Output is bounded to its trailing 32 KiB.
+// It projects into session_worktree_markers only, never into messages.
+type WorktreeSessionCreatedData struct {
+	WorktreePath string `json:"worktreePath"`
+	SHA          string `json:"sha"`
+	Ref          string `json:"ref,omitempty"`
+	Output       string `json:"output,omitempty"`
+	CopiedFiles  int64  `json:"copiedFiles"`
+}
+
+// WorktreeCreationUpdatedData is the payload of the transient server-scoped
+// worktree.creation.updated event. Removed marks a record that settled and
+// was dropped from the active creation registry.
+type WorktreeCreationUpdatedData struct {
+	Creation WorktreeCreation `json:"creation"`
+}
+
+// MarshalJSON encodes Creation through its ogen pointer MarshalJSON so unset
+// optional fields are omitted rather than emitted as null, which ogen's
+// UnmarshalJSON rejects on decode.
+func (d WorktreeCreationUpdatedData) MarshalJSON() ([]byte, error) {
+	c := d.Creation
+	inner, err := json.Marshal(&c)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]byte, 0, len(inner)+16)
+	out = append(out, `{"creation":`...)
+	out = append(out, inner...)
+	out = append(out, '}')
+	return out, nil
+}
+
 // MCPStatusData is the payload of the transient mcp.status event. It carries
 // no credential, header, or environment value.
 type MCPStatusData struct {
@@ -1030,6 +1070,8 @@ func (*ServerRestartedData) eventData()          {}
 func (*LogSyncedData) eventData()                {}
 func (*JobUpdatedData) eventData()               {}
 func (*MCPStatusData) eventData()                {}
+func (*WorktreeSessionCreatedData) eventData()   {}
+func (*WorktreeCreationUpdatedData) eventData()  {}
 func (*MCPToolsChangedData) eventData()          {}
 func (*MCPResourcesChangedData) eventData()      {}
 func (*ConfigUpdatedData) eventData()            {}
@@ -1055,6 +1097,7 @@ var latestVersions = map[string]int64{
 	EventSessionCreated:           EventVersion1,
 	EventSessionForked:            EventVersion1,
 	EventSessionMoved:             EventVersion1,
+	EventWorktreeSessionCreated:   EventVersion1,
 	EventSessionModelChanged:      EventVersion1,
 	EventSessionAgentChanged:      EventVersion1,
 	EventSessionRenamed:           EventVersion1,
@@ -1107,6 +1150,7 @@ var latestVersions = map[string]int64{
 	EventSessionUnreadChanged:     EventVersion1,
 	EventConfigUpdated:            EventVersion1,
 	EventMCPStatus:                EventVersion1,
+	EventWorktreeCreationUpdated:  EventVersion1,
 	EventMCPToolsChanged:          EventVersion1,
 	EventMCPResourcesChanged:      EventVersion1,
 	EventWorkspaceCreated:         EventVersion1,
@@ -1141,6 +1185,8 @@ func DecodeEventData(eventType string, version int64, data []byte) (EventData, e
 		target = &SessionForkedData{}
 	case EventSessionMoved:
 		target = &SessionMovedData{}
+	case EventWorktreeSessionCreated:
+		target = &WorktreeSessionCreatedData{}
 	case EventSessionModelChanged:
 		target = &SessionModelChangedData{}
 	case EventSessionAgentChanged:
@@ -1245,6 +1291,8 @@ func DecodeEventData(eventType string, version int64, data []byte) (EventData, e
 		target = &ConfigUpdatedData{}
 	case EventMCPStatus:
 		target = &MCPStatusData{}
+	case EventWorktreeCreationUpdated:
+		target = &WorktreeCreationUpdatedData{}
 	case EventMCPToolsChanged:
 		target = &MCPToolsChangedData{}
 	case EventMCPResourcesChanged:

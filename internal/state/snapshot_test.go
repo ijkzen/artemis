@@ -241,7 +241,7 @@ func TestHistoricalRevertCommitEventProjectsBoundaryTruncation(t *testing.T) {
 
 // Legacy revert_json and revert_original rows survive untouched as data, and
 // never block immediate move, move controls, or fork.
-func TestLegacyStagedRevertDoesNotBlockMoveOrFork(t *testing.T) {
+func TestLegacyStagedRevertDoesNotBlockMove(t *testing.T) {
 	t.Parallel()
 
 	ctx := context.Background()
@@ -297,16 +297,16 @@ func TestLegacyStagedRevertDoesNotBlockMoveOrFork(t *testing.T) {
 	if _, err := store.MoveSessionDirectory(ctx, session.ID, otherTarget); err != nil {
 		t.Fatalf("MoveSessionDirectory with legacy staged revert: %v", err)
 	}
-	fork, err := store.ForkSession(ctx, session.ID)
+	fresh, err := store.CreateSession(ctx, workspace.ID, "fresh")
 	if err != nil {
-		t.Fatalf("ForkSession with legacy staged revert: %v", err)
+		t.Fatalf("CreateSession fresh: %v", err)
 	}
-	if _, err := store.StagedRevert(ctx, fork.ID); !errors.Is(err, state.ErrNotFound) {
-		t.Errorf("fork inherited legacy revert_json = %v, want ErrNotFound", err)
+	if _, err := store.StagedRevert(ctx, fresh.ID); !errors.Is(err, state.ErrNotFound) {
+		t.Errorf("fresh session inherited legacy revert_json = %v, want ErrNotFound", err)
 	}
 	stillThere, err := store.StagedRevert(ctx, session.ID)
 	if err != nil || !reflect.DeepEqual(stillThere, &legacy) {
-		t.Errorf("source legacy revert_json after move/fork = %+v, %v; want unchanged %+v", stillThere, err, &legacy)
+		t.Errorf("source legacy revert_json after move = %+v, %v; want unchanged %+v", stillThere, err, &legacy)
 	}
 	if _, err := store.GetSnapshot(ctx, legacy.OriginalSnapshotID); err != nil {
 		t.Errorf("legacy revert_original snapshot row was removed: %v", err)

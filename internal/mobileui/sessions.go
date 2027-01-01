@@ -263,6 +263,7 @@ func (m *Mobile) sessionsBody(c *ui.Context, server *clientcore.ServerCore, ok b
 		shown = shown[:limit]
 	}
 	counts := clientui.PendingBySession(server, m.core)
+	m.worktreeCreatingRows(c, server, workspaceKey)
 	m.sessionTree(c, counts, visible, shown, 0)
 	if len(visible) > limit {
 		if clientui.QuietRow(c, "sessions-show-more", false, func() {
@@ -428,7 +429,8 @@ type groupSession struct {
 	workspace string
 	// Unread reports the server's unread marker: the newest completion the
 	// user has not opened.
-	Unread bool
+	Unread   bool
+	worktree bool
 }
 
 // workspaceSessionRows collects one workspace's root sessions with the first
@@ -456,6 +458,7 @@ func (m *Mobile) workspaceSessionRows(server *clientcore.ServerCore, workspace s
 			workspace: string(summary.WorkspaceID),
 			depth:     depth,
 			Unread:    clientui.SessionUnread(summary),
+			worktree:  summary.WorktreeRoot.Or("") != "",
 		}
 		if v, ok := summary.ParentID.Get(); ok {
 			row.parent = string(v)
@@ -524,9 +527,9 @@ func (m *Mobile) sessionRow(c *ui.Context, counts map[string]int, session groupS
 		RelativeTime: relativeTime(c, session.Updated), Depth: depth,
 		Pending: clientui.PendingOf(counts, session.ID), Density: clientui.DensityComfortable,
 		Unread:         session.Unread,
-		TrailingStatus: true,
-		OnOpen:         func() { m.selectSession(session.workspace, session.ID) },
-		OnLongPress:    func() { m.openRowMenu(session.ID) },
+		TrailingStatus: true, Worktree: session.worktree,
+		OnOpen:      func() { m.selectSession(session.workspace, session.ID) },
+		OnLongPress: func() { m.openRowMenu(session.ID) },
 	})
 	// Hardware-keyboard parity with long-press (LIST-04): Shift+F10 or the
 	// context-menu key opens the same bottom action sheet.

@@ -27,6 +27,8 @@ type draftConversation struct {
 	attachments []AttachedFile
 	model       string
 	agent       string
+	worktree    bool
+	worktreeRef string
 }
 
 // currentDraft returns the open draft, nil when none is open.
@@ -255,7 +257,18 @@ func (d *Desktop) draftBody(c *ui.Context) {
 					ui.Column(c).MaxWidth(draftColumnWidth).FillWidth().Gap(40).Children(func() {
 						ui.Text(c, msg(c, greetingKeyForTime(now), nil)).
 							FillWidth().TextAlign(ui.Center).FontSize(28).FontWeight(500).LineHeight(1.3)
-						d.composerView(c)
+						server, _, serverOK := d.activeServer()
+						if serverOK && d.worktreeCreationCardView(c, server, d.draftWorkspace) {
+							return
+						}
+						if serverOK && d.worktreeDraftAvailable(server, d.draftWorkspace) {
+							ui.Column(c).Gap(clientui.Space8).FillWidth().Children(func() {
+								d.worktreeDraftBarView(c, server, d.draftWorkspace)
+								d.composerView(c)
+							})
+						} else {
+							d.composerView(c)
+						}
 					})
 				})
 			})
@@ -294,6 +307,10 @@ func (d *Desktop) sendDraft(server *clientcore.ServerCore, serverID, workspace, 
 	rawModel := ""
 	if draft != nil {
 		rawModel = draft.model
+	}
+	if draft != nil && draft.worktree {
+		d.sendWorktreeDraft(server, workspace, text, files)
+		return
 	}
 	excerpt := clientui.SessionExcerpt(text)
 	if excerpt == "" && len(files) > 0 {

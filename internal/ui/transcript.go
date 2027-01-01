@@ -21,7 +21,8 @@ const maxTranscriptRows = 500
 // the turn in view and an append never moves the viewport the user scrolled
 // to.
 type transcript struct {
-	list ui.ListState
+	worktreeExpanded clientui.WorktreeMarkerExpansion
+	list             ui.ListState
 	// entries is the composed view: the pages loaded earlier, then the
 	// projection's live window.
 	entries []clientui.TranscriptEntry
@@ -259,6 +260,13 @@ func (tr *transcript) view(c *ui.Context, width float32, copy func(*ui.Context, 
 							clientui.TranscriptTurnView(c, entry.Turn, opts)
 						} else if entry.Notice != nil {
 							clientui.TranscriptNoticeView(c, entry.Notice, opts)
+						} else if entry.Worktree != nil {
+							wm := entry.Worktree
+							clientui.WorktreeMarkerView(c, clientui.WorktreeMarkerViewOptions{
+								ID: wm.ID, Path: wm.Path, SHA: wm.SHA, Ref: wm.Ref, Output: wm.Output,
+								Expanded: tr.worktreeExpanded.IsExpanded(entry.Worktree.ID),
+								OnToggle: func() { tr.worktreeExpanded.Toggle(entry.Worktree.ID) },
+							})
 						}
 					})
 					// MOT-01 keeps motion on opacity and transform: an

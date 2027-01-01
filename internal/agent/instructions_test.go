@@ -458,39 +458,3 @@ func TestLazyInstructionsExternalAndMovedSessionBoundaries(t *testing.T) {
 		t.Errorf("moved baseline included parent of session root:\n%s", lastReq.System)
 	}
 }
-
-// Fork copies instruction synthetic events under fresh message IDs with
-// their metadata intact, so the fork inherits the same dedup behavior.
-func TestForkKeepsInstructionMetadataLedger(t *testing.T) {
-	t.Parallel()
-
-	ctx := context.Background()
-	store, ws, session, _ := openInstructionStore(t)
-	agents := writeInstructionFile(t, filepath.Join(ws.Root, "pkg", "AGENTS.md"), "FORKED RULES")
-	runtime := agent.New(store, agent.Options{})
-	if err := runtime.LoadInstructions(ctx, session.ID, []string{agents}); err != nil {
-		t.Fatalf("LoadInstructions: %v", err)
-	}
-	source := instructionMessages(t, store, session.ID)
-	if len(source) != 1 {
-		t.Fatalf("source synthetics = %d, want 1", len(source))
-	}
-	fork, err := store.ForkSession(ctx, session.ID)
-	if err != nil {
-		t.Fatalf("ForkSession: %v", err)
-	}
-	if err := runtime.LoadInstructions(ctx, fork.ID, []string{agents}); err != nil {
-		t.Fatalf("LoadInstructions in fork: %v", err)
-	}
-	forked := instructionMessages(t, store, fork.ID)
-	if len(forked) != 1 {
-		t.Fatalf("fork synthetics = %d, want copied message only", len(forked))
-	}
-	if forked[0].MessageID == source[0].MessageID {
-		t.Errorf("fork kept source message ID %s, want remapped ID", forked[0].MessageID)
-	}
-	if forked[0].Description != source[0].Description || string(forked[0].Metadata) != string(source[0].Metadata) {
-		t.Errorf("fork metadata = %s / %q, want copied %s / %q",
-			forked[0].Metadata, forked[0].Description, source[0].Metadata, source[0].Description)
-	}
-}

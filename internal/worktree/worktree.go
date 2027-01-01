@@ -1,7 +1,16 @@
+// Package worktree manages the Git worktrees Artemis creates for sessions.
+//
+// A worktree is Git-only, lives outside its workspace root, and starts in
+// detached HEAD at the requested base commit — it never creates a branch.
+// The database row records administrative metadata; Git and the filesystem
+// remain the source of truth for the checkout. Every internal Git invocation
+// runs in the hardened environment so repository hooks, filters, and
+// fsmonitor programs never execute.
 package worktree
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -10,62 +19,89 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
+	"time"
 
 	"github.com/ijkzen/artemis/internal/state"
 )
 
 // Errors, matched with errors.Is.
 var (
-	// ErrNotGit reports a workspace that is not a Git work tree. Worktrees are
-	// Git-only: a non-Git workspace cannot create one.
+	// ErrNotGit reports a workspace that is not a Git work tree.
 	ErrNotGit = errors.New("worktree: the workspace is not a Git repository")
-	// ErrRootInsideWorkspace reports a worktrees root configured inside the
-	// workspace root. A checkout there would nest in the user's repository.
+	// ErrRootInsideWorkspace reports a worktrees root inside the workspace.
 	ErrRootInsideWorkspace = errors.New("worktree: the worktrees root is inside the workspace")
-	// ErrInvalidName reports a name that cannot become a safe path component
-	// and branch suffix.
+	// ErrInvalidName reports a name that cannot become a safe path component.
 	ErrInvalidName = errors.New("worktree: invalid worktree name")
 	// ErrInvalidBase reports a base that is not a commit in the repository.
 	ErrInvalidBase = errors.New("worktree: invalid base")
-	// ErrDirty reports a worktree with modified or untracked files when the
-	// caller did not pass force.
+	// ErrUnbornHead reports HEAD pointing at an unborn branch with no commit.
+	ErrUnbornHead = errors.New("worktree: repository HEAD has no commits")
+	// ErrStartRefMissingSubdir reports a workspace subdirectory missing at base.
+	ErrStartRefMissingSubdir = errors.New("worktree: start commit does not contain the project subdirectory")
+	// ErrGitUnavailable reports git not found on PATH.
+	// ErrDirty reports modified or untracked files without force.
 	ErrDirty = errors.New("worktree: the worktree has uncommitted changes")
 	// ErrInUse reports a worktree a session is still bound to.
 	ErrInUse = errors.New("worktree: a session is using the worktree")
-	// ErrUnsafeInclude reports a .worktreeinclude entry or symlink that is
-	// outside the workspace or names Git metadata.
+	// ErrUnsafeInclude reports an unsafe .worktreeinclude entry.
 	ErrUnsafeInclude = errors.New("worktree: unsafe .worktreeinclude entry")
+	// ErrCopyFailed reports an .worktreeinclude copy failure.
+	ErrCopyFailed = errors.New("worktree: .worktreeinclude copy failed")
 	// ErrNameExhausted reports that every collision suffix for a name is taken.
 	ErrNameExhausted = errors.New("worktree: no free name suffix")
 )
 
-// Limits for a worktree name. A name is one path component and the branch
-// suffix after artemis/; 48 bytes leaves room for a "-999" collision suffix.
+// UnbornHeadError carries the unborn branch name and ref for unborn-head UI.
+type UnbornHeadError struct {
+	Branch string
+	Ref    string
+}
+
+func (e *UnbornHeadError) Error() string { return ErrUnbornHead.Error() + ": " + e.Ref }
+func (e *UnbornHeadError) Is(target error) bool {
+	return target == ErrUnbornHead
+}
+
+// Timeouts and naming bounds.
 const (
-	maxNameLength = 48
-	maxAttempts   = 100
+	worktreeAddTimeout    = 10 * time.Minute
+	worktreeRemoveTimeout = 5 * time.Minute
+	worktreeListTimeout   = 2 * time.Minute
+	maxNameLength         = 48
+	maxAttempts           = 100
+	bucketAttempts        = 64
 )
 
-// Name pattern: a letter or digit first, then letters, digits, dot, underscore,
-// and dash. This cannot produce ".", "..", a leading dash, or a separator.
-var namePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+// CreateOptions configures one detached worktree creation.
+type CreateOptions struct {
+	// Name is an optional path slug. Empty generates a random 4-hex slug.
+	Name string
+	// Base is a commit-ish ref; empty means HEAD.
+	Base string
+	// InitializeBranch is the full ref (refs/heads/...) explicitly approved
+	// by the user for a CAS-protected empty initial commit on an unborn HEAD.
+	InitializeBranch string
+	// OnOutput receives human-readable stage lines and git stdout/stderr as
+	// they arrive. Optional; called synchronously from Create's goroutine.
+	OnOutput func(string)
+}
 
-// windowsReserved are device names a path component cannot use on Windows.
-var windowsReserved = map[string]bool{
-	"CON": true, "PRN": true, "AUX": true, "NUL": true, "CLOCK$": true,
-	"COM1": true, "COM2": true, "COM3": true, "COM4": true, "COM5": true,
-	"COM6": true, "COM7": true, "COM8": true, "COM9": true,
-	"LPT1": true, "LPT2": true, "LPT3": true, "LPT4": true, "LPT5": true,
-	"LPT6": true, "LPT7": true, "LPT8": true, "LPT9": true,
+// CreatedWorktree bundles the ready worktree row with orchestration facts.
+type CreatedWorktree struct {
+	*state.Worktree
+	CommitSHA   string
+	SessionCwd  string
+	CopiedFiles int
+	RefLabel    string
 }
 
 // Options configures the worktree manager.
 type Options struct {
 	// Store is the state store that owns the worktree rows.
 	Store *state.Store
-	// Dir is the worktrees root, normally <state>/worktrees. It must be
-	// outside every workspace root.
+	// Dir is the worktrees root, normally <state>/worktrees.
 	Dir string
 	// GitPath overrides the git executable. Empty resolves git from PATH once.
 	GitPath string
@@ -81,7 +117,7 @@ type Manager struct {
 	log   *slog.Logger
 }
 
-// New returns a worktree manager and creates its private root.
+// New returns a worktree manager and initializes its private paths.
 func New(opts Options) (*Manager, error) {
 	if opts.Store == nil {
 		return nil, errors.New("worktree: Options.Store is required")
@@ -93,8 +129,6 @@ func New(opts Options) (*Manager, error) {
 	if err != nil {
 		return nil, fmt.Errorf("worktree: resolve worktrees root: %w", err)
 	}
-	// Resolve symlinks without creating anything: the root may turn out to be
-	// inside a workspace, in which case Create refuses before touching it.
 	root, err := canonicalPath(raw)
 	if err != nil {
 		return nil, fmt.Errorf("worktree: resolve worktrees root: %w", err)
@@ -111,9 +145,6 @@ func New(opts Options) (*Manager, error) {
 	return &Manager{store: opts.Store, root: root, git: git, log: logger}, nil
 }
 
-// canonicalPath resolves every symlink in path, including in the longest
-// existing ancestor when the target itself does not exist. It never creates a
-// directory.
 func canonicalPath(path string) (string, error) {
 	ancestor := path
 	var remainder []string
@@ -139,15 +170,20 @@ func canonicalPath(path string) (string, error) {
 	}
 }
 
-// ensureRoots creates the private worktrees root and the empty hooks directory
-// the hardened environment points core.hooksPath at. Create calls it only
-// after confirming the root is outside the workspace.
 func (m *Manager) ensureRoots() error {
 	if err := os.MkdirAll(m.root, state.DirMode); err != nil {
 		return fmt.Errorf("worktree: create worktrees root: %w", err)
 	}
 	if err := state.SecureDir(m.root); err != nil {
 		return err
+	}
+	if runtime.GOOS == "darwin" {
+		// Keep macOS Spotlight from indexing every worktree checkout (the
+		// reference shell writes the same marker file in its worktrees root).
+		marker := filepath.Join(m.root, ".metadata_never_index")
+		if f, err := os.OpenFile(marker, os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
+			_ = f.Close()
+		}
 	}
 	noHooks := filepath.Join(m.root, ".no-hooks")
 	if err := os.MkdirAll(noHooks, state.DirMode); err != nil {
@@ -156,13 +192,10 @@ func (m *Manager) ensureRoots() error {
 	return state.SecureDir(noHooks)
 }
 
-// Create makes one ready worktree for the workspace and returns its row. The
-// name is a slug: an invalid name is refused, and a name or branch that already
-// exists gets a numeric suffix. The checkout is created with --no-checkout and
-// populated through checkout-index, so no smudge or clean filter runs; the
-// worktree is locked once it is complete, and .worktreeinclude matches are
-// copied from the workspace.
-func (m *Manager) Create(ctx context.Context, workspaceID, name, base string) (*state.Worktree, error) {
+// Create makes one detached worktree for the workspace and returns it with
+// its resolved commit and session working directory. Any failure after the
+// checkout directory is allocated rolls back only that new directory and row.
+func (m *Manager) Create(ctx context.Context, workspaceID string, opts CreateOptions) (*CreatedWorktree, error) {
 	workspace, err := m.store.GetWorkspace(ctx, workspaceID)
 	if err != nil {
 		return nil, err
@@ -170,8 +203,8 @@ func (m *Manager) Create(ctx context.Context, workspaceID, name, base string) (*
 	if err := m.requireGit(ctx, workspace.Root); err != nil {
 		return nil, err
 	}
-	if !validName(name) {
-		return nil, fmt.Errorf("%w: %q", ErrInvalidName, name)
+	if opts.Name != "" && !validName(opts.Name) {
+		return nil, fmt.Errorf("%w: %q", ErrInvalidName, opts.Name)
 	}
 	if within(workspace.Root, m.root) {
 		return nil, fmt.Errorf("%w: %s is inside %s", ErrRootInsideWorkspace, m.root, workspace.Root)
@@ -179,10 +212,46 @@ func (m *Manager) Create(ctx context.Context, workspaceID, name, base string) (*
 	if err := m.ensureRoots(); err != nil {
 		return nil, err
 	}
-	commit, err := m.resolveBase(ctx, workspace.Root, base)
+	emit := func(text string) {
+		if opts.OnOutput != nil {
+			opts.OnOutput(text)
+		}
+	}
+	emit("[info] Starting worktree creation (detached)\n")
+
+	relCwd, err := m.relativeCwd(ctx, workspace.Root)
 	if err != nil {
 		return nil, err
 	}
+	baseLabel := strings.TrimSpace(opts.Base)
+	if baseLabel == "" {
+		baseLabel = "HEAD"
+	}
+	commit, unbornBranch, err := m.resolveBase(ctx, workspace.Root, opts.Base, relCwd == "")
+	if err != nil {
+		return nil, err
+	}
+	if unbornBranch != nil {
+		if opts.InitializeBranch == "" || (opts.InitializeBranch != unbornBranch.Ref && opts.InitializeBranch != unbornBranch.Branch) {
+			return nil, unbornBranch
+		}
+		commit, err = m.createEmptyInitialCommit(ctx, workspace.Root, unbornBranch.Ref)
+		if err != nil {
+			return nil, err
+		}
+		emit("[info] Created empty initial commit\n")
+	}
+
+	if relCwd != "" {
+		exists, err := m.isTreeAtCommit(ctx, workspace.Root, commit, relCwd)
+		if err != nil {
+			return nil, err
+		}
+		if !exists {
+			return nil, fmt.Errorf("%w: %s", ErrStartRefMissingSubdir, relCwd)
+		}
+	}
+
 	component, err := workspaceComponent(workspace.ID)
 	if err != nil {
 		return nil, err
@@ -194,97 +263,256 @@ func (m *Manager) Create(ctx context.Context, workspaceID, name, base string) (*
 	if err := state.SecureDir(parent); err != nil {
 		return nil, err
 	}
+
 	existing, err := m.store.ListWorktrees(ctx, workspace.ID)
 	if err != nil {
 		return nil, err
 	}
-	takenBranches := make(map[string]bool, len(existing))
 	takenPaths := make(map[string]bool, len(existing))
 	for _, row := range existing {
-		takenBranches[row.Branch] = true
 		takenPaths[filepath.Clean(row.Path)] = true
 	}
 
-	for attempt := 0; attempt < maxAttempts; attempt++ {
-		slug := candidateName(name, attempt)
-		branch := "artemis/" + slug
-		if takenBranches[branch] {
-			continue
-		}
-		if err := m.checkBranchFormat(ctx, workspace.Root, branch); err != nil {
-			if attempt == 0 {
-				return nil, fmt.Errorf("%w: %q", ErrInvalidName, name)
+	slug, path, err := m.allocatePath(parent, opts.Name, takenPaths)
+	if err != nil {
+		return nil, err
+	}
+	if within(workspace.Root, path) {
+		return nil, fmt.Errorf("%w: %s is inside %s", ErrRootInsideWorkspace, path, workspace.Root)
+	}
+
+	row, err := m.store.InsertWorktree(ctx, state.Worktree{
+		WorkspaceID: workspace.ID,
+		Name:        slug,
+		Path:        path,
+		Branch:      "",
+		BaseRef:     commit,
+		RelCwd:      relCwd,
+		State:       state.WorktreeStateCreating,
+	})
+	if err != nil {
+		return nil, err
+	}
+	rollback := func() {
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), worktreeRemoveTimeout)
+		defer cancel()
+		_ = m.removeWorktree(rctx, workspace.Root, path, true)
+		_ = m.prune(rctx, workspace.Root)
+		_ = m.store.DeleteWorktreeRow(rctx, row.ID)
+	}
+
+	if err := m.addDetached(ctx, workspace.Root, path, commit, emit); err != nil {
+		rollback()
+		return nil, err
+	}
+	emit("Worktree created at " + path + "\n")
+	copied, err := m.copyIncludes(ctx, workspace.Root, path)
+	if err != nil {
+		rollback()
+		return nil, err
+	}
+	if copied > 0 {
+		emit(fmt.Sprintf("Copied %d file(s) from .worktreeinclude\n", copied))
+	}
+	if err := m.store.UpdateWorktreeState(ctx, row.ID, state.WorktreeStateReady); err != nil {
+		rollback()
+		return nil, err
+	}
+	ready, err := m.store.GetWorktree(ctx, row.ID)
+	if err != nil {
+		return nil, err
+	}
+	sessionCwd := path
+	if relCwd != "" {
+		sessionCwd = filepath.Join(path, filepath.FromSlash(relCwd))
+	}
+	m.log.Info("worktree: created detached checkout", "workspace", workspace.ID,
+		"worktree", row.ID, "commit", commit, "path", path)
+	return &CreatedWorktree{
+		Worktree:    ready,
+		CommitSHA:   commit,
+		SessionCwd:  sessionCwd,
+		CopiedFiles: copied,
+		RefLabel:    baseLabel,
+	}, nil
+}
+
+func (m *Manager) allocatePath(parent, requested string, takenPaths map[string]bool) (string, string, error) {
+	if requested != "" {
+		for attempt := 0; attempt < maxAttempts; attempt++ {
+			slug := candidateName(requested, attempt)
+			path := filepath.Join(parent, slug)
+			if takenPaths[filepath.Clean(path)] {
+				continue
 			}
-			continue
+			if _, err := os.Lstat(path); err == nil {
+				continue
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return "", "", err
+			}
+			return slug, path, nil
 		}
+		return "", "", fmt.Errorf("%w: %q", ErrNameExhausted, requested)
+	}
+	for attempt := 0; attempt < bucketAttempts; attempt++ {
+		var raw [2]byte
+		if _, err := rand.Read(raw[:]); err != nil {
+			return "", "", fmt.Errorf("worktree: random slug: %w", err)
+		}
+		slug := hex.EncodeToString(raw[:])
 		path := filepath.Join(parent, slug)
-		if within(workspace.Root, path) {
-			return nil, fmt.Errorf("%w: %s is inside %s", ErrRootInsideWorkspace, path, workspace.Root)
-		}
 		if takenPaths[filepath.Clean(path)] {
 			continue
 		}
 		if _, err := os.Lstat(path); err == nil {
 			continue
 		} else if !errors.Is(err, os.ErrNotExist) {
-			return nil, fmt.Errorf("worktree: inspect target path: %w", err)
+			return "", "", err
 		}
-		if exists, err := m.branchExists(ctx, workspace.Root, branch); err != nil {
-			return nil, err
-		} else if exists {
-			continue
-		}
-
-		row, err := m.store.InsertWorktree(ctx, state.Worktree{
-			WorkspaceID: workspace.ID,
-			Name:        slug,
-			Path:        path,
-			Branch:      branch,
-			BaseRef:     commit,
-			State:       state.WorktreeStateCreating,
-		})
-		if err != nil {
-			if strings.Contains(err.Error(), "UNIQUE constraint failed") {
-				continue
-			}
-			return nil, err
-		}
-		if err := m.add(ctx, workspace.Root, path, branch, commit); err != nil {
-			_ = m.store.DeleteWorktreeRow(context.WithoutCancel(ctx), row.ID)
-			_ = m.removeWorktree(context.WithoutCancel(ctx), workspace.Root, path, true)
-			return nil, err
-		}
-		if err := m.lock(ctx, workspace.Root, path, "artemis:"+row.ID); err != nil {
-			_ = m.removeWorktree(context.WithoutCancel(ctx), workspace.Root, path, true)
-			_ = m.store.DeleteWorktreeRow(context.WithoutCancel(ctx), row.ID)
-			return nil, err
-		}
-		if err := m.copyIncludes(ctx, workspace.Root, path); err != nil {
-			_ = m.removeWorktree(context.WithoutCancel(ctx), workspace.Root, path, true)
-			_ = m.store.DeleteWorktreeRow(context.WithoutCancel(ctx), row.ID)
-			return nil, err
-		}
-		if err := m.store.UpdateWorktreeState(ctx, row.ID, state.WorktreeStateReady); err != nil {
-			_ = m.removeWorktree(context.WithoutCancel(ctx), workspace.Root, path, true)
-			_ = m.store.DeleteWorktreeRow(context.WithoutCancel(ctx), row.ID)
-			return nil, err
-		}
-		m.log.Info("worktree: created", "workspace", workspace.ID, "worktree", row.ID,
-			"branch", branch, "path", path)
-		return m.store.GetWorktree(ctx, row.ID)
+		return slug, path, nil
 	}
-	return nil, fmt.Errorf("%w: %q", ErrNameExhausted, name)
+	return "", "", ErrNameExhausted
 }
 
-// Delete removes one ready worktree. A dirty worktree — modified or untracked
-// files — is refused unless force is set. A session still bound to the
-// worktree is always refused; the caller moves it out first. The user's
-// repository files, index, and refs are never touched.
+// relativeCwd returns workspaceRoot's slash-separated path inside the Git
+// repository toplevel, empty when workspaceRoot is the repository root.
+func (m *Manager) relativeCwd(ctx context.Context, workspaceRoot string) (string, error) {
+	out, err := m.git.run(ctx, workspaceRoot, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return "", fmt.Errorf("%w: resolve repository toplevel: %v", ErrNotGit, err)
+	}
+	top := strings.TrimSpace(string(out))
+	if resolved, rerr := filepath.EvalSymlinks(top); rerr == nil {
+		top = resolved
+	}
+	rel, err := filepath.Rel(top, workspaceRoot)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("worktree: workspace %s is outside repository %s", workspaceRoot, top)
+	}
+	if rel == "." {
+		return "", nil
+	}
+	return filepath.ToSlash(rel), nil
+}
+
+func (m *Manager) isTreeAtCommit(ctx context.Context, repo, commit, relCwd string) (bool, error) {
+	spec := commit + ":" + filepath.ToSlash(relCwd)
+	out, err := m.git.run(ctx, repo, "cat-file", "-t", spec)
+	if err != nil {
+		return false, nil
+	}
+	return strings.TrimSpace(string(out)) == "tree", nil
+}
+
+// resolveBase resolves base (default HEAD) to a commit SHA. When base is HEAD
+// and HEAD is unborn in a root repository (relIsRoot true), it returns an
+// *UnbornHeadError rather than ErrInvalidBase.
+func (m *Manager) resolveBase(ctx context.Context, dir, base string, relIsRoot bool) (string, *UnbornHeadError, error) {
+	ref := strings.TrimSpace(base)
+	if ref == "" {
+		ref = "HEAD"
+	}
+	if strings.HasPrefix(ref, "-") || strings.ContainsAny(ref, "\x00\n\r") {
+		return "", nil, fmt.Errorf("%w: %q", ErrInvalidBase, ref)
+	}
+	out, err := m.git.run(ctx, dir, "rev-parse", "--verify", "--quiet", "--end-of-options", ref+"^{commit}")
+	if err == nil {
+		sha := strings.TrimSpace(string(out))
+		if sha != "" {
+			return sha, nil, nil
+		}
+	}
+	if ref != "HEAD" || !relIsRoot {
+		return "", nil, fmt.Errorf("%w: %q", ErrInvalidBase, ref)
+	}
+	branchOut, berr := m.git.run(ctx, dir, "symbolic-ref", "--quiet", "HEAD")
+	if berr != nil {
+		return "", nil, fmt.Errorf("%w: %q", ErrInvalidBase, ref)
+	}
+	fullRef := strings.TrimSpace(string(branchOut))
+	if !strings.HasPrefix(fullRef, "refs/heads/") {
+		return "", nil, fmt.Errorf("%w: %q", ErrInvalidBase, ref)
+	}
+	countOut, cerr := m.git.run(ctx, dir, "for-each-ref", "--count=1", "--format=%(refname)")
+	if cerr == nil && strings.TrimSpace(string(countOut)) != "" {
+		return "", nil, fmt.Errorf("%w: %q", ErrInvalidBase, ref)
+	}
+	return "", &UnbornHeadError{Branch: strings.TrimPrefix(fullRef, "refs/heads/"), Ref: fullRef}, nil
+}
+
+// createEmptyInitialCommit builds an empty root commit on branchRef using a
+// compare-and-swap ref update (empty old value), so a concurrent real initial
+// commit is never overwritten and staged files are never committed. Only the
+// author/committer roles missing from Git configuration fall back to the
+// Artemis identity, for this child process alone.
+func (m *Manager) createEmptyInitialCommit(ctx context.Context, repo, branchRef string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, worktreeListTimeout)
+	defer cancel()
+	treeOut, err := m.git.run(ctx, repo, "mktree")
+	if err != nil {
+		return "", fmt.Errorf("worktree: mktree: %w", err)
+	}
+	env := map[string]string{}
+	for _, role := range []string{"AUTHOR", "COMMITTER"} {
+		name, email, ok := m.gitIdentity(ctx, repo, role)
+		if !ok {
+			name, email = "Artemis", "artemis@users.invalid"
+		}
+		env["GIT_"+role+"_NAME"] = name
+		env["GIT_"+role+"_EMAIL"] = email
+	}
+	commitOut, err := m.git.runStream(ctx, repo, worktreeListTimeout, env, nil, "commit-tree", strings.TrimSpace(string(treeOut)), "-m", "Initial commit")
+	if err != nil {
+		return "", fmt.Errorf("worktree: commit-tree: %w", err)
+	}
+	commit := strings.TrimSpace(string(commitOut))
+	if commit == "" {
+		return "", errors.New("worktree: commit-tree returned no commit")
+	}
+	if _, err := m.git.run(ctx, repo, "update-ref", "-m", "Initial commit", branchRef, commit, ""); err != nil {
+		return "", fmt.Errorf("worktree: update-ref initial commit: %w", err)
+	}
+	return commit, nil
+}
+
+// gitIdentity reads one role's identity with the user's normal global config
+// (git var executes no hooks or filters), returning ok=false when missing.
+func (m *Manager) gitIdentity(ctx context.Context, repo, role string) (string, string, bool) {
+	cmdCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	out, err := m.git.runWithUserConfig(cmdCtx, repo, "var", "GIT_"+role+"_IDENT")
+	if err != nil {
+		return "", "", false
+	}
+	text := strings.TrimSpace(string(out))
+	left := strings.IndexByte(text, '<')
+	right := strings.IndexByte(text, '>')
+	if left < 0 || right <= left+1 {
+		return "", "", false
+	}
+	name := strings.TrimSpace(text[:left])
+	email := strings.TrimSpace(text[left+1 : right])
+	if name == "" || email == "" {
+		return "", "", false
+	}
+	return name, email, true
+}
+
+// Delete removes one worktree directory and its database row. A dirty
+// worktree — modified or untracked files — is refused unless force is set.
+// A worktree any session still works in is refused. The private branch is
+// never created by Artemis, and this never deletes any branch.
 func (m *Manager) Delete(ctx context.Context, worktreeID string, force bool) error {
 	worktree, err := m.store.GetWorktree(ctx, worktreeID)
 	if err != nil {
 		return err
 	}
+	return m.DeleteCheckout(ctx, worktree, force)
+}
+
+// DeleteCheckout removes one specific worktree row's checkout. Used by both
+// Delete and the creation orchestrator to clean its own unstarted worktree.
+func (m *Manager) DeleteCheckout(ctx context.Context, worktree *state.Worktree, force bool) error {
 	if !within(m.root, filepath.Clean(worktree.Path)) {
 		return fmt.Errorf("worktree: refusing to remove %q outside the worktrees root", worktree.Path)
 	}
@@ -295,12 +523,7 @@ func (m *Manager) Delete(ctx context.Context, worktreeID string, force bool) err
 	if err := m.requireGit(ctx, workspace.Root); err != nil {
 		return err
 	}
-	// BeginWorktreeRemoval is the authoritative in-use check. It examines the
-	// session directory as well as the administrative binding, in the same
-	// transaction that records the removing state, so a session that a fork
-	// inherited the directory for (or that just moved) cannot lose its working
-	// tree underneath it.
-	if worktree, err = m.store.BeginWorktreeRemoval(ctx, worktree.ID); err != nil {
+	if _, err = m.store.BeginWorktreeRemoval(ctx, worktree.ID); err != nil {
 		if errors.Is(err, state.ErrWorktreeInUse) {
 			return fmt.Errorf("%w: %v", ErrInUse, err)
 		}
@@ -340,8 +563,6 @@ func (m *Manager) List(ctx context.Context, workspaceID string) ([]state.Worktre
 	return m.store.ListWorktrees(ctx, workspaceID)
 }
 
-// requireGit reports ErrNotGit for a directory Git does not treat as a work
-// tree.
 func (m *Manager) requireGit(ctx context.Context, dir string) error {
 	out, err := m.git.run(ctx, dir, "rev-parse", "--is-inside-work-tree")
 	if err != nil || strings.TrimSpace(string(out)) != "true" {
@@ -350,82 +571,41 @@ func (m *Manager) requireGit(ctx context.Context, dir string) error {
 	return nil
 }
 
-// resolveBase verifies base and returns the commit ID the new worktree starts
-// from. An empty base means HEAD.
-func (m *Manager) resolveBase(ctx context.Context, dir, base string) (string, error) {
-	if base == "" {
-		base = "HEAD"
+func (m *Manager) addDetached(ctx context.Context, repo, path, commit string, emit func(string)) error {
+	ctx, cancel := context.WithTimeout(ctx, worktreeAddTimeout)
+	defer cancel()
+	var onBytes func([]byte)
+	if emit != nil {
+		onBytes = func(b []byte) { emit(string(b)) }
 	}
-	if strings.HasPrefix(base, "-") || strings.ContainsAny(base, "\x00\n\r") {
-		return "", fmt.Errorf("%w: %q", ErrInvalidBase, base)
-	}
-	out, err := m.git.run(ctx, dir, "rev-parse", "--verify", base+"^{commit}")
-	if err != nil {
-		return "", fmt.Errorf("%w: %q", ErrInvalidBase, base)
-	}
-	return strings.TrimSpace(string(out)), nil
-}
-
-// checkBranchFormat asks Git whether the final branch name is valid.
-func (m *Manager) checkBranchFormat(ctx context.Context, dir, branch string) error {
-	if _, err := m.git.run(ctx, dir, "check-ref-format", "--branch", branch); err != nil {
-		return err
-	}
-	return nil
-}
-
-// branchExists reports whether the repository already has the branch. A
-// missing branch is an empty for-each-ref result, not an error.
-func (m *Manager) branchExists(ctx context.Context, dir, branch string) (bool, error) {
-	out, err := m.git.run(ctx, dir, "for-each-ref", "--format=%(refname)", "refs/heads/"+branch)
-	if err != nil {
-		return false, fmt.Errorf("worktree: inspect branch: %w", err)
-	}
-	return strings.TrimSpace(string(out)) != "", nil
-}
-
-// add creates the worktree without a checkout, fills its index from the commit,
-// and writes the files with checkout-index. No hook or filter runs: checkout is
-// skipped and the hardened environment neutralizes the filter drivers.
-func (m *Manager) add(ctx context.Context, repo, path, branch, commit string) error {
-	if _, err := m.git.run(ctx, repo, "worktree", "add", "--no-checkout", "--no-track",
-		"-b", branch, "--", path, commit); err != nil {
-		return fmt.Errorf("worktree: create checkout: %w", err)
+	if _, err := m.git.runStream(ctx, repo, worktreeAddTimeout, nil, onBytes,
+		"worktree", "add", "--no-checkout", "--detach", "--", path, commit); err != nil {
+		return fmt.Errorf("worktree add failed: %w", err)
 	}
 	if _, err := m.git.run(ctx, path, "read-tree", commit); err != nil {
-		return fmt.Errorf("worktree: fill index: %w", err)
+		return fmt.Errorf("fill index: %w", err)
 	}
 	if _, err := m.git.run(ctx, path, "checkout-index", "-a"); err != nil {
-		return fmt.Errorf("worktree: check out files: %w", err)
+		return fmt.Errorf("checkout files: %w", err)
 	}
 	return nil
 }
 
-// lock locks the worktree with an Artemis reason so Git will not prune it.
-func (m *Manager) lock(ctx context.Context, repo, path, reason string) error {
-	if _, err := m.git.run(ctx, repo, "worktree", "lock", "--reason", reason, path); err != nil {
-		return fmt.Errorf("worktree: lock checkout: %w", err)
-	}
-	return nil
-}
-
-// removeWorktree unlocks and removes one checkout. force removes modified and
-// untracked files inside the worktree; it never touches the main repository.
 func (m *Manager) removeWorktree(ctx context.Context, repo, path string, force bool) error {
-	_, _ = m.git.run(ctx, repo, "worktree", "unlock", "--", path)
+	rctx, cancel := context.WithTimeout(ctx, worktreeRemoveTimeout)
+	defer cancel()
+	_, _ = m.git.run(rctx, repo, "worktree", "unlock", "--", path)
 	args := []string{"worktree", "remove"}
 	if force {
 		args = append(args, "--force")
 	}
 	args = append(args, "--", path)
-	if _, err := m.git.run(ctx, repo, args...); err != nil {
+	if _, err := m.git.run(rctx, repo, args...); err != nil {
 		return fmt.Errorf("worktree: remove checkout: %w", err)
 	}
 	return nil
 }
 
-// prune drops administrative entries for worktrees that have been gone for at
-// least a week. It never expires an entry immediately.
 func (m *Manager) prune(ctx context.Context, repo string) error {
 	if _, err := m.git.run(ctx, repo, "worktree", "prune", "--expire", "1.week.ago"); err != nil {
 		return fmt.Errorf("worktree: prune metadata: %w", err)
@@ -433,7 +613,6 @@ func (m *Manager) prune(ctx context.Context, repo string) error {
 	return nil
 }
 
-// isDirty reports modified, staged, or untracked files in the worktree.
 func (m *Manager) isDirty(ctx context.Context, path string) (bool, error) {
 	out, err := m.git.run(ctx, path, "status", "--porcelain", "--untracked-files=normal")
 	if err != nil {
@@ -442,9 +621,6 @@ func (m *Manager) isDirty(ctx context.Context, path string) (bool, error) {
 	return len(strings.TrimSpace(string(out))) > 0, nil
 }
 
-// candidateName appends the collision suffix: the first attempt is the name
-// itself, then -2, -3, and so on. A name at the length limit is trimmed so the
-// suffix still fits.
 func candidateName(name string, attempt int) string {
 	if attempt == 0 {
 		return name
@@ -460,7 +636,16 @@ func candidateName(name string, attempt int) string {
 	return base + suffix
 }
 
-// validName enforces the path-and-branch name contract.
+var namePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+
+var windowsReserved = map[string]bool{
+	"CON": true, "PRN": true, "AUX": true, "NUL": true, "CLOCK$": true,
+	"COM1": true, "COM2": true, "COM3": true, "COM4": true, "COM5": true,
+	"COM6": true, "COM7": true, "COM8": true, "COM9": true,
+	"LPT1": true, "LPT2": true, "LPT3": true, "LPT4": true, "LPT5": true,
+	"LPT6": true, "LPT7": true, "LPT8": true, "LPT9": true,
+}
+
 func validName(name string) bool {
 	if name == "" || len(name) > maxNameLength || strings.HasSuffix(name, ".") {
 		return false
@@ -475,12 +660,8 @@ func validName(name string) bool {
 	return !windowsReserved[strings.ToUpper(base)]
 }
 
-// safeComponentPattern guards one path component derived from an ID.
 var safeComponentPattern = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
-// workspaceComponent turns a workspace ID into one bounded path component.
-// The short form keeps Windows paths small; anything unexpected is hashed
-// rather than trusted.
 func workspaceComponent(workspaceID string) (string, error) {
 	trimmed := strings.TrimPrefix(workspaceID, "ws_")
 	if len(trimmed) >= 8 && safeComponentPattern.MatchString(trimmed) {
@@ -493,8 +674,6 @@ func workspaceComponent(workspaceID string) (string, error) {
 	return hex.EncodeToString(digest[:4]), nil
 }
 
-// within reports whether path is root itself or below it. Both are canonical
-// absolute paths.
 func within(root, path string) bool {
 	if path == root {
 		return true
@@ -504,4 +683,32 @@ func within(root, path string) bool {
 		prefix += string(filepath.Separator)
 	}
 	return strings.HasPrefix(path, prefix)
+}
+
+// CleanupStaleRows removes only database metadata rows whose checkout
+// directory no longer exists and that no session uses. It never deletes any
+// directory or branch, and never touches a surviving directory.
+func (m *Manager) CleanupStaleRows(ctx context.Context) (int, error) {
+	rows, err := m.store.ListWorktrees(ctx, "")
+	if err != nil {
+		return 0, err
+	}
+	removed := 0
+	for _, row := range rows {
+		if _, err := os.Lstat(row.Path); !errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		used, err := m.store.WorktreePathInUse(ctx, row.Path)
+		if err != nil {
+			return removed, err
+		}
+		if used {
+			continue
+		}
+		if err := m.store.DeleteWorktreeRow(ctx, row.ID); err != nil {
+			continue
+		}
+		removed++
+	}
+	return removed, nil
 }

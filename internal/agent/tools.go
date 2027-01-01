@@ -827,8 +827,9 @@ func (r *Runtime) toolEnv(ctx context.Context, sessionID, workspaceID string, sk
 	}
 	memoryRoots = memory.CanonicalRoots(memoryRoots)
 	jail, err := pathjail.New(pathjail.Options{
-		SessionDir:    session.Directory,
-		WorkspaceRoot: workspace.Root,
+		SessionDir:           session.Directory,
+		WorkspaceRoot:        workspace.Root,
+		ExcludeWorkspaceRoot: session.WorktreeRoot != "",
 		ReadOnlyRoots: []string{
 			filepath.Join(r.store.Dir, "tool-output"),
 			filepath.Join(r.store.Dir, "attachments"),

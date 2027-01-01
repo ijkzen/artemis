@@ -38,6 +38,8 @@ type SessionProjection struct {
 	// projection state seeded from sync reads and reduced from events.
 	Activity    SessionActivity
 	Compactions []protocol.Compaction
+	// WorktreeMarkers are persistent worktree-creation timeline markers from durable events, never messages.
+	WorktreeMarkers []protocol.WorktreeMarker
 	// Compacting is the compaction currently running for this session, from
 	// the transient session.compacting event; nil when none is running.
 	Compacting *ActiveCompaction
@@ -193,6 +195,7 @@ func copyProjection(in *SessionProjection) SessionProjection {
 	out.Activity.Jobs = append([]ActivityJob(nil), in.Activity.Jobs...)
 	out.Activity.Subagents = append([]ActivitySubagent(nil), in.Activity.Subagents...)
 	out.Compactions = append([]protocol.Compaction(nil), in.Compactions...)
+	out.WorktreeMarkers = append([]protocol.WorktreeMarker(nil), in.WorktreeMarkers...)
 	if in.TurnTimings != nil {
 		out.TurnTimings = make(map[string]protocol.TurnTiming, len(in.TurnTimings))
 		for id, timing := range in.TurnTimings {

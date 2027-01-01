@@ -273,7 +273,8 @@ func (s *ServerCore) applyDeliveredEvent(envelope protocol.EventEnvelope) {
 		return
 	case protocol.EventConfigUpdated, protocol.EventMCPStatus, protocol.EventMCPToolsChanged,
 		protocol.EventMCPResourcesChanged, protocol.EventServerRestarted,
-		protocol.EventDevicesChanged, protocol.EventCredentialsChanged, protocol.EventAutomationsChanged:
+		protocol.EventDevicesChanged, protocol.EventCredentialsChanged, protocol.EventAutomationsChanged,
+		protocol.EventWorktreeCreationUpdated:
 		// Server-scoped events carry no session: they feed the stamps and
 		// marks the settings pages and the shells read.
 		s.mu.Lock()
@@ -370,6 +371,7 @@ func (s *ServerCore) applyServerEventLocked(envelope protocol.EventEnvelope) {
 		s.mcpStamp++
 	case *protocol.ServerRestartedData:
 		s.restartedAt = envelope.Created
+		s.worktreeCreations = nil
 		s.bumpAllSettingsStampsLocked()
 	case *protocol.DevicesChangedData:
 		s.devicesStamp++
@@ -377,6 +379,17 @@ func (s *ServerCore) applyServerEventLocked(envelope protocol.EventEnvelope) {
 		s.credentialsStamp++
 	case *protocol.AutomationsChangedData:
 		s.automationsStamp++
+	case *protocol.WorktreeCreationUpdatedData:
+		if s.worktreeCreations == nil {
+			s.worktreeCreations = make(map[string]protocol.WorktreeCreation)
+		}
+		c := payload.Creation
+		if c.Phase == protocol.WorktreeCreationPhaseDone || c.Phase == protocol.WorktreeCreationPhaseDismissed {
+			delete(s.worktreeCreations, c.ID)
+		} else {
+			s.worktreeCreations[c.ID] = c
+		}
+		s.worktreesStamp++
 	}
 }
 
@@ -388,6 +401,7 @@ func (s *ServerCore) bumpAllSettingsStampsLocked() {
 	s.credentialsStamp++
 	s.automationsStamp++
 	s.workspaceStamp++
+	s.worktreesStamp++
 }
 
 func (s *ServerCore) applyWorkspaceEventLocked(envelope protocol.EventEnvelope) {
@@ -748,6 +762,7 @@ func projectionFromSync(sync *protocol.SessionSync, limits Limits) SessionProjec
 		Questions:         append([]protocol.Question(nil), sync.Questions...),
 		Todos:             append([]protocol.TodoItem(nil), sync.Todos...),
 		Compactions:       append([]protocol.Compaction(nil), sync.Compactions...),
+		WorktreeMarkers:   append([]protocol.WorktreeMarker(nil), sync.WorktreeMarkers...),
 		AlwaysUnavailable: map[protocol.ID]struct{}{},
 	}
 	for _, message := range out.Messages {

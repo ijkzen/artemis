@@ -188,6 +188,17 @@ func trimTrailingSlashes(u *url.URL) {
 
 // Invoker invokes operations described by OpenAPI v3 specification.
 type Invoker interface {
+	// ActOnWorktreeCreation invokes actOnWorktreeCreation operation.
+	//
+	// Actions: `retry` (resume or rebuild after failure; `initializeBranch` may explicitly confirm an
+	// unborn initial empty commit), `without-worktree` (remove leftover worktree and run the first prompt
+	// in Workspace.Root), `dismiss` (clean leftover worktree and return `phase: "dismissed"` with
+	// `promptText` so the client can restore its draft; refuses with 409 if a session was already
+	// started), `submit-prompt` (submit the deferred first prompt with client-uploaded `attachments` to
+	// the already created `sessionID`). Idempotent on the deterministic first-message ID.
+	//
+	// POST /api/v1/worktree-creations/{id}/action
+	ActOnWorktreeCreation(ctx context.Context, request *WorktreeCreationActionRequest, params ActOnWorktreeCreationParams) (*WorktreeCreation, error)
 	// AttachPTY invokes attachPTY operation.
 	//
 	// Returns a single-use token valid for 60 seconds. The client opens
@@ -412,14 +423,14 @@ type Invoker interface {
 	CreateWorkspace(ctx context.Context, request *CreateWorkspaceRequest) (*Workspace, error)
 	// CreateWorktree invokes createWorktree operation.
 	//
-	// Creates a Git worktree outside the workspace root on a private `artemis/<name>` branch. Names are
-	// validated; a name or branch that already exists gets a `-2`, `-3`, … suffix. The checkout is
-	// created with `--no-checkout` and populated through `checkout-index`, so no repository hook, filter,
-	// fsmonitor, or diff program runs, and the worktree is locked when complete. Only `.worktreeinclude`
-	// matches are copied from the workspace; an entry or symlink that leaves the workspace is refused.
-	// Errors: `404 workspace_not_found`, `409 unsupported` when the workspace is not a Git repository,
-	// `409 worktree_root_inside_workspace` when the configured worktrees root is inside the workspace,
-	// `400 invalid_name` or `invalid_base`.
+	// Creates a detached Git worktree outside the workspace root at the resolved `base` commit (default
+	// HEAD). It never creates a branch: `branch` is empty and `branch` listing is empty for detached
+	// checkouts. Population uses `--no-checkout` + `read-tree` + `checkout-index` under the hardened Git
+	// environment so no repository hook, filter, or fsmonitor runs. Only git-ignored files matched by
+	// `.worktreeinclude` are copied from the workspace root. Errors: `404 workspace_not_found`,
+	// `409 unsupported` (not Git), `409 worktree_root_inside_workspace`, `400 invalid_name`,
+	// `400 invalid_base`, `409 unborn_head` when HEAD has no commits (create via session orchestration
+	// with initializeBranch).
 	//
 	// POST /api/v1/worktrees
 	CreateWorktree(ctx context.Context, request *CreateWorktreeRequest) (*Worktree, error)
@@ -574,29 +585,6 @@ type Invoker interface {
 	//
 	// GET /api/v1/sessions/{id}/export
 	ExportSession(ctx context.Context, params ExportSessionParams) (*ExportSessionOKHeaders, error)
-	// ForkSession invokes forkSession operation.
-	//
-	// Copies the session's durable history into a new, independent root session. The fork's first event is
-	// `session.forked`, which names the source session and is stamped at the copy; later events keep their
-	// source timestamps but get new IDs and a fresh sequence space, and message, todo, inbox, compaction,
-	// snapshot, and attachment IDs are remapped before the events are replayed into fresh projections. The
-	// fork inherits no memory-only state: it starts idle, without pending asks, jobs, background outputs,
-	// or streaming text. It can be watched, renamed, and deleted on its own, and deleting the source
-	// leaves it untouched. The fork is self-contained: every message, attachment, snapshot, session, and
-	// other id its log, tool-result metadata, or generated text names belongs to the fork. Text the user
-	// wrote — a prompt or a command expansion — and text a shell command printed are copied byte for
-	// byte, including a block they quote. In the server-authored text a fork copies — a subagent result,
-	// a background shell's start notice, an assistant reply, a compaction summary, or a job or subagent
-	// completion note — a subagent or shell block's `id` attribute and the job ID a shell start-up
-	// notice states (after "job ID: " and in its output file name) become `detached`, because the fork
-	// owns neither the child session nor the job. Provider reasoning artifacts are opaque replay data and
-	// are copied verbatim. An inbox item from a job or subagent keeps its source type but drops the
-	// pointer; a command origin keeps its command ID. Session export itself is not part of this operation.
-	// Errors: `404 session_not_found`, `409 busy` while an execution is open (interrupt it first). Legacy
-	// staged revert records from older builds are not copied and do not block the fork.
-	//
-	// POST /api/v1/sessions/{id}/fork
-	ForkSession(ctx context.Context, params ForkSessionParams) (*Session, error)
 	// GenerateSession invokes generateSession operation.
 	//
 	// Generates text from the session's current context without mutating durable messages, the inbox, or
@@ -1004,6 +992,23 @@ type Invoker interface {
 	//
 	// GET /api/v1/workspaces
 	ListWorkspaces(ctx context.Context, params ListWorkspacesParams) (*WorkspaceList, error)
+	// ListWorktreeCreations invokes listWorktreeCreations operation.
+	//
+	// Returns the server's in-memory creation records currently in progress, awaiting client attachment
+	// upload, or failed (awaiting retry, fallback, or dismissal). Terminal and dismissed records are
+	// omitted. Clients reconcile this list on load and reconnect and apply `worktree.creation.updated`
+	// transient events between reads.
+	//
+	// GET /api/v1/worktree-creations
+	ListWorktreeCreations(ctx context.Context, params ListWorktreeCreationsParams) (*WorktreeCreationList, error)
+	// ListWorktreeRefs invokes listWorktreeRefs operation.
+	//
+	// Read-only listing of HEAD, local branches, remote-tracking branches (excluding `<remote>/HEAD`), and
+	// `.worktreeinclude` pattern lines for the worktree creation UI. Never fetches and never switches
+	// branches. Uses hardened Git (no hooks or filters). Errors: `404 workspace_not_found`.
+	//
+	// GET /api/v1/workspaces/{id}/worktree-refs
+	ListWorktreeRefs(ctx context.Context, params ListWorktreeRefsParams) (*WorktreeRefs, error)
 	// ListWorktrees invokes listWorktrees operation.
 	//
 	// Returns Artemis-created Git worktrees, oldest first. A malformed repository row is reported by
@@ -1294,6 +1299,19 @@ type Invoker interface {
 	//
 	// PUT /api/v1/workspaces/{id}/model
 	SetWorkspaceModel(ctx context.Context, request *SetWorkspaceModelRequest, params SetWorkspaceModelParams) (*Workspace, error)
+	// StartWorktreeCreation invokes startWorktreeCreation operation.
+	//
+	// Orchestrates creating a detached Git worktree, copying `.worktreeinclude` ignored files, creating
+	// the session directly with `directory` inside that worktree, recording the persistent worktree marker
+	// event, and submitting the first prompt. Execution runs on a server-owned context so closing the
+	// client does not lose the first prompt. Business failures return `200` with `phase: "failed"`, a
+	// structured `errorCode`, detail, and git output, and keep the record for retry, without-worktree, or
+	// dismiss. When `deferPrompt` is true the server stops after session and marker creation at
+	// `phase: "awaiting-attachments"` with `sessionID` set so the client can upload local attachments to
+	// that session and call the `submit-prompt` action. Idempotent by `clientRequestID`.
+	//
+	// POST /api/v1/worktree-creations
+	StartWorktreeCreation(ctx context.Context, request *StartWorktreeCreationRequest) (*WorktreeCreation, error)
 	// UpdateAgentDefinition invokes updateAgentDefinition operation.
 	//
 	// Rewrites the agent's global definition file. Fields the request does not edit — permission rules,
@@ -1408,6 +1426,113 @@ func (c *Client) requestURL(ctx context.Context) *url.URL {
 		return c.serverURL
 	}
 	return u
+}
+
+// ActOnWorktreeCreation invokes actOnWorktreeCreation operation.
+//
+// Actions: `retry` (resume or rebuild after failure; `initializeBranch` may explicitly confirm an
+// unborn initial empty commit), `without-worktree` (remove leftover worktree and run the first prompt
+// in Workspace.Root), `dismiss` (clean leftover worktree and return `phase: "dismissed"` with
+// `promptText` so the client can restore its draft; refuses with 409 if a session was already
+// started), `submit-prompt` (submit the deferred first prompt with client-uploaded `attachments` to
+// the already created `sessionID`). Idempotent on the deterministic first-message ID.
+//
+// POST /api/v1/worktree-creations/{id}/action
+func (c *Client) ActOnWorktreeCreation(ctx context.Context, request *WorktreeCreationActionRequest, params ActOnWorktreeCreationParams) (*WorktreeCreation, error) {
+	res, err := c.sendActOnWorktreeCreation(ctx, request, params)
+	return res, err
+}
+
+func (c *Client) sendActOnWorktreeCreation(ctx context.Context, request *WorktreeCreationActionRequest, params ActOnWorktreeCreationParams) (res *WorktreeCreation, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("actOnWorktreeCreation"),
+		semconv.HTTPRequestMethodKey.String("POST"),
+		semconv.URLTemplateKey.String("/api/v1/worktree-creations/{id}/action"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, ActOnWorktreeCreationOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/api/v1/worktree-creations/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			return e.EncodeValue(conv.StringToString(params.ID))
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/action"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeActOnWorktreeCreationRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeActOnWorktreeCreationResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
 }
 
 // AttachPTY invokes attachPTY operation.
@@ -3411,14 +3536,14 @@ func (c *Client) sendCreateWorkspace(ctx context.Context, request *CreateWorkspa
 
 // CreateWorktree invokes createWorktree operation.
 //
-// Creates a Git worktree outside the workspace root on a private `artemis/<name>` branch. Names are
-// validated; a name or branch that already exists gets a `-2`, `-3`, … suffix. The checkout is
-// created with `--no-checkout` and populated through `checkout-index`, so no repository hook, filter,
-// fsmonitor, or diff program runs, and the worktree is locked when complete. Only `.worktreeinclude`
-// matches are copied from the workspace; an entry or symlink that leaves the workspace is refused.
-// Errors: `404 workspace_not_found`, `409 unsupported` when the workspace is not a Git repository,
-// `409 worktree_root_inside_workspace` when the configured worktrees root is inside the workspace,
-// `400 invalid_name` or `invalid_base`.
+// Creates a detached Git worktree outside the workspace root at the resolved `base` commit (default
+// HEAD). It never creates a branch: `branch` is empty and `branch` listing is empty for detached
+// checkouts. Population uses `--no-checkout` + `read-tree` + `checkout-index` under the hardened Git
+// environment so no repository hook, filter, or fsmonitor runs. Only git-ignored files matched by
+// `.worktreeinclude` are copied from the workspace root. Errors: `404 workspace_not_found`,
+// `409 unsupported` (not Git), `409 worktree_root_inside_workspace`, `400 invalid_name`,
+// `400 invalid_base`, `409 unborn_head` when HEAD has no commits (create via session orchestration
+// with initializeBranch).
 //
 // POST /api/v1/worktrees
 func (c *Client) CreateWorktree(ctx context.Context, request *CreateWorktreeRequest) (*Worktree, error) {
@@ -5619,125 +5744,6 @@ func (c *Client) sendExportSession(ctx context.Context, params ExportSessionPara
 
 	stage = "DecodeResponse"
 	result, err := decodeExportSessionResponse(resp)
-	if err != nil {
-		return res, errors.Wrap(err, "decode response")
-	}
-
-	return result, nil
-}
-
-// ForkSession invokes forkSession operation.
-//
-// Copies the session's durable history into a new, independent root session. The fork's first event is
-// `session.forked`, which names the source session and is stamped at the copy; later events keep their
-// source timestamps but get new IDs and a fresh sequence space, and message, todo, inbox, compaction,
-// snapshot, and attachment IDs are remapped before the events are replayed into fresh projections. The
-// fork inherits no memory-only state: it starts idle, without pending asks, jobs, background outputs,
-// or streaming text. It can be watched, renamed, and deleted on its own, and deleting the source
-// leaves it untouched. The fork is self-contained: every message, attachment, snapshot, session, and
-// other id its log, tool-result metadata, or generated text names belongs to the fork. Text the user
-// wrote — a prompt or a command expansion — and text a shell command printed are copied byte for
-// byte, including a block they quote. In the server-authored text a fork copies — a subagent result,
-// a background shell's start notice, an assistant reply, a compaction summary, or a job or subagent
-// completion note — a subagent or shell block's `id` attribute and the job ID a shell start-up
-// notice states (after "job ID: " and in its output file name) become `detached`, because the fork
-// owns neither the child session nor the job. Provider reasoning artifacts are opaque replay data and
-// are copied verbatim. An inbox item from a job or subagent keeps its source type but drops the
-// pointer; a command origin keeps its command ID. Session export itself is not part of this operation.
-// Errors: `404 session_not_found`, `409 busy` while an execution is open (interrupt it first). Legacy
-// staged revert records from older builds are not copied and do not block the fork.
-//
-// POST /api/v1/sessions/{id}/fork
-func (c *Client) ForkSession(ctx context.Context, params ForkSessionParams) (*Session, error) {
-	res, err := c.sendForkSession(ctx, params)
-	return res, err
-}
-
-func (c *Client) sendForkSession(ctx context.Context, params ForkSessionParams) (res *Session, err error) {
-	otelAttrs := []attribute.KeyValue{
-		otelogen.OperationID("forkSession"),
-		semconv.HTTPRequestMethodKey.String("POST"),
-		semconv.URLTemplateKey.String("/api/v1/sessions/{id}/fork"),
-	}
-	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
-
-	// Run stopwatch.
-	startTime := time.Now()
-	defer func() {
-		// Use floating point division here for higher precision (instead of Millisecond method).
-		elapsedDuration := time.Since(startTime)
-		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
-	}()
-
-	// Increment request counter.
-	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
-
-	// Start a span for this request.
-	ctx, span := c.cfg.Tracer.Start(ctx, ForkSessionOperation,
-		trace.WithAttributes(otelAttrs...),
-		clientSpanKind,
-	)
-	// Track stage for error reporting.
-	var stage string
-	defer func() {
-		if err != nil {
-			span.RecordError(err)
-			span.SetStatus(codes.Error, stage)
-			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
-		}
-		span.End()
-	}()
-
-	stage = "BuildURL"
-	u := uri.Clone(c.requestURL(ctx))
-	var pathParts [3]string
-	pathParts[0] = "/api/v1/sessions/"
-	{
-		// Encode "id" parameter.
-		e := uri.NewPathEncoder(uri.PathEncoderConfig{
-			Param:   "id",
-			Style:   uri.PathStyleSimple,
-			Explode: false,
-		})
-		if err := func() error {
-			if unwrapped := string(params.ID); true {
-				return e.EncodeValue(conv.StringToString(unwrapped))
-			}
-			return nil
-		}(); err != nil {
-			return res, errors.Wrap(err, "encode path")
-		}
-		encoded, err := e.Result()
-		if err != nil {
-			return res, errors.Wrap(err, "encode path")
-		}
-		pathParts[1] = encoded
-	}
-	pathParts[2] = "/fork"
-	uri.AddPathParts(u, pathParts[:]...)
-
-	stage = "EncodeRequest"
-	r, err := ht.NewRequest(ctx, "POST", u)
-	if err != nil {
-		return res, errors.Wrap(err, "create request")
-	}
-
-	stage = "SendRequest"
-	resp, err := c.cfg.Client.Do(r)
-	if err != nil {
-		return res, errors.Wrap(err, "do request")
-	}
-	body := resp.Body
-	defer func() {
-		// Drain the body to EOF before closing, so the underlying
-		// connection can be reused by the Transport regardless of the
-		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
-		_, _ = io.Copy(io.Discard, body)
-		_ = body.Close()
-	}()
-
-	stage = "DecodeResponse"
-	result, err := decodeForkSessionResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}
@@ -10748,6 +10754,217 @@ func (c *Client) sendListWorkspaces(ctx context.Context, params ListWorkspacesPa
 	return result, nil
 }
 
+// ListWorktreeCreations invokes listWorktreeCreations operation.
+//
+// Returns the server's in-memory creation records currently in progress, awaiting client attachment
+// upload, or failed (awaiting retry, fallback, or dismissal). Terminal and dismissed records are
+// omitted. Clients reconcile this list on load and reconnect and apply `worktree.creation.updated`
+// transient events between reads.
+//
+// GET /api/v1/worktree-creations
+func (c *Client) ListWorktreeCreations(ctx context.Context, params ListWorktreeCreationsParams) (*WorktreeCreationList, error) {
+	res, err := c.sendListWorktreeCreations(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendListWorktreeCreations(ctx context.Context, params ListWorktreeCreationsParams) (res *WorktreeCreationList, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("listWorktreeCreations"),
+		semconv.HTTPRequestMethodKey.String("GET"),
+		semconv.URLTemplateKey.String("/api/v1/worktree-creations"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, ListWorktreeCreationsOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [1]string
+	pathParts[0] = "/api/v1/worktree-creations"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeQueryParams"
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "workspaceID" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "workspaceID",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.WorkspaceID.Get(); ok {
+				if unwrapped := string(val); true {
+					return e.EncodeValue(conv.StringToString(unwrapped))
+				}
+				return nil
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeListWorktreeCreationsResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// ListWorktreeRefs invokes listWorktreeRefs operation.
+//
+// Read-only listing of HEAD, local branches, remote-tracking branches (excluding `<remote>/HEAD`), and
+// `.worktreeinclude` pattern lines for the worktree creation UI. Never fetches and never switches
+// branches. Uses hardened Git (no hooks or filters). Errors: `404 workspace_not_found`.
+//
+// GET /api/v1/workspaces/{id}/worktree-refs
+func (c *Client) ListWorktreeRefs(ctx context.Context, params ListWorktreeRefsParams) (*WorktreeRefs, error) {
+	res, err := c.sendListWorktreeRefs(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendListWorktreeRefs(ctx context.Context, params ListWorktreeRefsParams) (res *WorktreeRefs, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("listWorktreeRefs"),
+		semconv.HTTPRequestMethodKey.String("GET"),
+		semconv.URLTemplateKey.String("/api/v1/workspaces/{id}/worktree-refs"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, ListWorktreeRefsOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/api/v1/workspaces/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/worktree-refs"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeListWorktreeRefsResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
 // ListWorktrees invokes listWorktrees operation.
 //
 // Returns Artemis-created Git worktrees, oldest first. A malformed repository row is reported by
@@ -14095,6 +14312,96 @@ func (c *Client) sendSetWorkspaceModel(ctx context.Context, request *SetWorkspac
 
 	stage = "DecodeResponse"
 	result, err := decodeSetWorkspaceModelResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// StartWorktreeCreation invokes startWorktreeCreation operation.
+//
+// Orchestrates creating a detached Git worktree, copying `.worktreeinclude` ignored files, creating
+// the session directly with `directory` inside that worktree, recording the persistent worktree marker
+// event, and submitting the first prompt. Execution runs on a server-owned context so closing the
+// client does not lose the first prompt. Business failures return `200` with `phase: "failed"`, a
+// structured `errorCode`, detail, and git output, and keep the record for retry, without-worktree, or
+// dismiss. When `deferPrompt` is true the server stops after session and marker creation at
+// `phase: "awaiting-attachments"` with `sessionID` set so the client can upload local attachments to
+// that session and call the `submit-prompt` action. Idempotent by `clientRequestID`.
+//
+// POST /api/v1/worktree-creations
+func (c *Client) StartWorktreeCreation(ctx context.Context, request *StartWorktreeCreationRequest) (*WorktreeCreation, error) {
+	res, err := c.sendStartWorktreeCreation(ctx, request)
+	return res, err
+}
+
+func (c *Client) sendStartWorktreeCreation(ctx context.Context, request *StartWorktreeCreationRequest) (res *WorktreeCreation, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("startWorktreeCreation"),
+		semconv.HTTPRequestMethodKey.String("POST"),
+		semconv.URLTemplateKey.String("/api/v1/worktree-creations"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, StartWorktreeCreationOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [1]string
+	pathParts[0] = "/api/v1/worktree-creations"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "POST", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+	if err := encodeStartWorktreeCreationRequest(request, r); err != nil {
+		return res, errors.Wrap(err, "encode request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeStartWorktreeCreationResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}

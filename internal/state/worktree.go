@@ -30,7 +30,7 @@ var (
 	// being removed.
 	ErrWorktreeNotReady = errors.New("state: the worktree is not ready")
 	// ErrWorkspaceMismatch reports a worktree outside the session's workspace.
-	// Cross-workspace transitions use export/import or fork instead.
+	// Cross-workspace transitions use export/import instead.
 	ErrWorkspaceMismatch = errors.New("state: the worktree belongs to another workspace")
 	// ErrWorktreeUnavailable reports a ready row whose directory no longer
 	// exists on disk.
@@ -49,6 +49,7 @@ type Worktree struct {
 	Path        string
 	Branch      string
 	BaseRef     string
+	RelCwd      string
 	State       string
 	CreatedMs   int64
 	RemovedMs   int64
@@ -76,7 +77,7 @@ func projectSessionMoved(ctx context.Context, tx *sql.Tx, e *Event) error {
 		return fmt.Errorf("state: %s has no absolute directory", e.Type)
 	}
 	result, err := tx.ExecContext(ctx,
-		`UPDATE sessions SET directory = ?, updated_ms = ? WHERE id = ?`,
+		`UPDATE sessions SET directory = ?, worktree_root = NULL, updated_ms = ? WHERE id = ?`,
 		moved.Directory, e.CreatedMs, e.SessionID)
 	if err != nil {
 		return err
@@ -94,8 +95,8 @@ func (s *Store) InsertWorktree(ctx context.Context, worktree Worktree) (*Worktre
 	if worktree.Path == "" || !filepath.IsAbs(worktree.Path) {
 		return nil, fmt.Errorf("state: insert worktree: path must be absolute")
 	}
-	if worktree.Branch == "" || worktree.Name == "" {
-		return nil, fmt.Errorf("state: insert worktree: name and branch are required")
+	if worktree.Name == "" {
+		return nil, fmt.Errorf("state: insert worktree: name is required")
 	}
 	switch worktree.State {
 	case WorktreeStateCreating, WorktreeStateReady, WorktreeStateRemoving:
@@ -117,11 +118,11 @@ func (s *Store) InsertWorktree(ctx context.Context, worktree Worktree) (*Worktre
 			removed = worktree.RemovedMs
 		}
 		_, err := w.tx.ExecContext(ctx, `
-			INSERT INTO worktrees (id, workspace_id, session_id, name, path, branch, base_ref,
+			INSERT INTO worktrees (id, workspace_id, session_id, name, path, branch, base_ref, rel_cwd,
 			                       state, created_ms, removed_ms)
-			VALUES (?, ?, NULLIF(?, ''), ?, ?, ?, ?, ?, ?, ?)`,
+			VALUES (?, ?, NULLIF(?, ''), ?, ?, ?, ?, ?, ?, ?, ?)`,
 			worktree.ID, worktree.WorkspaceID, worktree.SessionID, worktree.Name, worktree.Path,
-			worktree.Branch, worktree.BaseRef, worktree.State, worktree.CreatedMs, removed)
+			worktree.Branch, worktree.BaseRef, worktree.RelCwd, worktree.State, worktree.CreatedMs, removed)
 		if err != nil {
 			return fmt.Errorf("state: insert worktree: %w", err)
 		}
@@ -135,7 +136,7 @@ func (s *Store) InsertWorktree(ctx context.Context, worktree Worktree) (*Worktre
 
 const worktreeSelect = `
 	SELECT id, workspace_id, COALESCE(session_id, ''), name, path, branch, base_ref,
-	       state, created_ms, COALESCE(removed_ms, 0)
+	       COALESCE(rel_cwd, ''), state, created_ms, COALESCE(removed_ms, 0)
 	FROM worktrees`
 
 // GetWorktree returns one worktree row, or an error wrapping ErrNotFound.
@@ -176,7 +177,7 @@ func (s *Store) ListWorktrees(ctx context.Context, workspaceID string) ([]Worktr
 func scanWorktree(row scanner) (*Worktree, error) {
 	var worktree Worktree
 	err := row.Scan(&worktree.ID, &worktree.WorkspaceID, &worktree.SessionID, &worktree.Name,
-		&worktree.Path, &worktree.Branch, &worktree.BaseRef, &worktree.State,
+		&worktree.Path, &worktree.Branch, &worktree.BaseRef, &worktree.RelCwd, &worktree.State,
 		&worktree.CreatedMs, &worktree.RemovedMs)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("%w: worktree", ErrNotFound)
@@ -217,10 +218,9 @@ func (s *Store) UpdateWorktreeState(ctx context.Context, id, status string) erro
 }
 
 // BeginWorktreeRemoval atomically checks that no session works in the
-// worktree and records the removing state. A session whose directory is the
-// worktree path counts even when worktrees.session_id is empty: a fork copies
-// its source's directory without claiming the administrative binding, and a
-// binding cleared by another move must not hide a session still working there.
+// worktree and records the removing state. Any session whose cwd equals or
+// lies under the checkout, carries its worktree_root, or has a pending move
+// control into it blocks removal even when session_id is empty.
 // The check and the state write share one transaction, so a concurrent move
 // either commits first (and is refused) or sees the removing state.
 func (s *Store) BeginWorktreeRemoval(ctx context.Context, id string) (*Worktree, error) {
@@ -234,14 +234,26 @@ func (s *Store) BeginWorktreeRemoval(ctx context.Context, id string) (*Worktree,
 			return fmt.Errorf("%w: session %s", ErrWorktreeInUse, worktree.SessionID)
 		}
 		var user string
+		prefix := worktree.Path + string(filepath.Separator)
 		err = w.tx.QueryRowContext(ctx,
-			`SELECT id FROM sessions WHERE directory = ? ORDER BY id LIMIT 1`, worktree.Path,
+			`SELECT id FROM sessions WHERE directory = ? OR COALESCE(worktree_root, '') = ? OR substr(directory, 1, ?) = ?
+			 ORDER BY id LIMIT 1`, worktree.Path, worktree.Path, len(prefix), prefix,
 		).Scan(&user)
 		switch {
 		case err == nil:
 			return fmt.Errorf("%w: session %s works in %s", ErrWorktreeInUse, user, worktree.Path)
 		case !errors.Is(err, sql.ErrNoRows):
 			return fmt.Errorf("state: find worktree user: %w", err)
+		}
+		var moveSession string
+		err = w.tx.QueryRowContext(ctx,
+			`SELECT session_id FROM session_move_controls WHERE worktree_id = ? LIMIT 1`, worktree.ID,
+		).Scan(&moveSession)
+		switch {
+		case err == nil:
+			return fmt.Errorf("%w: session %s has a pending move to %s", ErrWorktreeInUse, moveSession, worktree.Path)
+		case !errors.Is(err, sql.ErrNoRows):
+			return fmt.Errorf("state: find worktree move control: %w", err)
 		}
 		removedMs := nowMs()
 		if _, err := w.tx.ExecContext(ctx,
@@ -360,41 +372,21 @@ func checkSettledForMove(session *Session) error {
 
 func (s *Store) moveSessionTargetInTx(ctx context.Context, w *writeTx, session *Session,
 	target string, worktree *Worktree) (*Session, error) {
-	if sameDirectory(session.Directory, target) {
-		// The directory already matches, but the administrative binding
-		// may not: a fork inherits its source's directory without claiming
-		// the worktree, and an earlier move may have cleared the binding.
-		if worktree != nil {
-			if worktree.SessionID != session.ID {
-				if _, err := w.tx.ExecContext(ctx,
-					`UPDATE worktrees SET session_id = NULL WHERE session_id = ?`, session.ID); err != nil {
-					return nil, fmt.Errorf("state: detach worktree: %w", err)
-				}
-				if _, err := w.tx.ExecContext(ctx,
-					`UPDATE worktrees SET session_id = ? WHERE id = ?`, session.ID, worktree.ID); err != nil {
-					return nil, fmt.Errorf("state: bind worktree: %w", err)
-				}
+	if !sameDirectory(session.Directory, target) {
+		if info, err := os.Stat(target); err != nil || !info.IsDir() {
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				return nil, fmt.Errorf("state: stat session directory: %w", err)
 			}
-		} else if _, err := w.tx.ExecContext(ctx,
-			`UPDATE worktrees SET session_id = NULL WHERE session_id = ?`, session.ID); err != nil {
-			return nil, fmt.Errorf("state: detach worktree: %w", err)
+			return nil, fmt.Errorf("%w: %s", ErrWorktreeUnavailable, target)
 		}
-		return s.readSession(ctx, w.tx, session.ID)
-	}
-	if info, err := os.Stat(target); err != nil || !info.IsDir() {
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return nil, fmt.Errorf("state: stat session directory: %w", err)
+		raw, err := json.Marshal(protocol.SessionMovedData{Directory: target})
+		if err != nil {
+			return nil, fmt.Errorf("state: encode session.moved: %w", err)
 		}
-		return nil, fmt.Errorf("%w: %s", ErrWorktreeUnavailable, target)
-	}
-
-	raw, err := json.Marshal(protocol.SessionMovedData{Directory: target})
-	if err != nil {
-		return nil, fmt.Errorf("state: encode session.moved: %w", err)
-	}
-	if _, err := w.append(ctx, session.ID, protocol.EventSessionMoved, protocol.EventVersion1, raw,
-		projections[eventKey{protocol.EventSessionMoved, protocol.EventVersion1}]); err != nil {
-		return nil, err
+		if _, err := w.append(ctx, session.ID, protocol.EventSessionMoved, protocol.EventVersion1, raw,
+			projections[eventKey{protocol.EventSessionMoved, protocol.EventVersion1}]); err != nil {
+			return nil, err
+		}
 	}
 	if _, err := w.tx.ExecContext(ctx,
 		`UPDATE worktrees SET session_id = NULL WHERE session_id = ?`, session.ID); err != nil {
@@ -405,6 +397,13 @@ func (s *Store) moveSessionTargetInTx(ctx context.Context, w *writeTx, session *
 			`UPDATE worktrees SET session_id = ? WHERE id = ?`, session.ID, worktree.ID); err != nil {
 			return nil, fmt.Errorf("state: bind worktree: %w", err)
 		}
+		if _, err := w.tx.ExecContext(ctx,
+			`UPDATE sessions SET worktree_root = ? WHERE id = ?`, worktree.Path, session.ID); err != nil {
+			return nil, fmt.Errorf("state: record worktree root: %w", err)
+		}
+	} else if _, err := w.tx.ExecContext(ctx,
+		`UPDATE sessions SET worktree_root = NULL WHERE id = ?`, session.ID); err != nil {
+		return nil, fmt.Errorf("state: clear worktree root: %w", err)
 	}
 	return s.readSession(ctx, w.tx, session.ID)
 }
@@ -421,4 +420,37 @@ func sameDirectory(a, b string) bool {
 		return true
 	}
 	return filepath.Clean(a) == filepath.Clean(b)
+}
+
+// BindWorktreeSession records the owning session of an Artemis-created
+// worktree once createSessionAt has emitted session.created. It keeps the
+// legacy session_id pointer coherent while sessions.worktree_root remains
+// the directory-level fact.
+func (s *Store) BindWorktreeSession(ctx context.Context, worktreeID, sessionID string) error {
+	return s.write(ctx, func(ctx context.Context, w *writeTx) error {
+		result, err := w.tx.ExecContext(ctx,
+			`UPDATE worktrees SET session_id = ? WHERE id = ?`, sessionID, worktreeID)
+		if err != nil {
+			return err
+		}
+		return requireRow(result, worktreeID)
+	})
+}
+
+// WorktreePathInUse reports whether any session's directory or worktree_root
+// equals or lies inside root. Used by metadata cleanup so stale worktree rows
+// never disappear while a session record still points into them.
+func (s *Store) WorktreePathInUse(ctx context.Context, root string) (bool, error) {
+	prefix := root + string(filepath.Separator)
+	var one int
+	err := s.Read.QueryRowContext(ctx,
+		`SELECT 1 FROM sessions WHERE directory = ? OR COALESCE(worktree_root, '') = ? OR substr(directory, 1, ?) = ? LIMIT 1`,
+		root, root, len(prefix), prefix).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
 }

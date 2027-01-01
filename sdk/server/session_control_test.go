@@ -301,7 +301,7 @@ func TestSDKMoveSessionDirectoryAtStepBoundaryAndLegacyWorktree(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Legacy SDK worktree move signature still works for an idle session.
-	movedWt, err := client.MoveSession(ctx, session.ID, wt.ID)
+	movedWt, err := client.MoveSessionTo(ctx, session.ID, sdk.MoveSessionRequest{WorktreeID: wt.ID})
 	if err != nil || movedWt.Directory != wt.Path {
 		t.Fatalf("legacy MoveSession worktree = %+v, %v; want %q", movedWt, err, wt.Path)
 	}
@@ -402,7 +402,7 @@ func TestSDKMoveSessionDirectoryAtStepBoundaryAndLegacyWorktree(t *testing.T) {
 		t.Fatalf("DeleteWorktree after directory move: %v", err)
 	}
 
-	// Idle directory move is immediate, and legacy MoveSession back to root works.
+	// Idle directory move is immediate, and MoveSessionTo back to root works.
 	thirdDir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -411,9 +411,9 @@ func TestSDKMoveSessionDirectoryAtStepBoundaryAndLegacyWorktree(t *testing.T) {
 	if err != nil || idleMoved.Directory != thirdDir {
 		t.Fatalf("idle MoveSessionTo = %+v, %v; want %q", idleMoved, err, thirdDir)
 	}
-	backRoot, err := client.MoveSession(ctx, session.ID, "")
+	backRoot, err := client.MoveSessionTo(ctx, session.ID, sdk.MoveSessionRequest{})
 	if err != nil || backRoot.Directory != workspace.Root {
-		t.Fatalf("legacy MoveSession back to root = %+v, %v", backRoot, err)
+		t.Fatalf("MoveSessionTo back to root = %+v, %v", backRoot, err)
 	}
 
 	movedEvents := 0

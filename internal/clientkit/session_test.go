@@ -24,32 +24,6 @@ func (f *cmdServer) queryHits(suffix string) []string {
 	return append([]string(nil), f.queries[suffix]...)
 }
 
-// TestConnectionForkSessionPostsAndDecodesTheFork proves the fork command
-// posts to the fork endpoint with no body and decodes the new session.
-func TestConnectionForkSessionPostsAndDecodesTheFork(t *testing.T) {
-	t.Parallel()
-
-	fake := newCmdServer()
-	fake.answer("/fork", http.StatusCreated,
-		`{"id":"ses_0192f3a1-7b1c-7d2e-8f3a-123456789abc","workspaceID":"`+watchWorkspace+`",`+
-			`"directory":"/repo","title":"Forked","status":"idle","depth":0,"created":9,"updated":9}`)
-	conn := newCmdConn(t, fake)
-
-	forked, err := conn.ForkSession(context.Background(), protocol.ID(watchSession))
-	if err != nil {
-		t.Fatalf("ForkSession: %v", err)
-	}
-	if forked.ID != protocol.ID("ses_0192f3a1-7b1c-7d2e-8f3a-123456789abc") || forked.Title != "Forked" {
-		t.Fatalf("fork = %+v, want the decoded forked session", forked)
-	}
-	if got := fake.hits("/fork"); got != 1 {
-		t.Fatalf("fork posted %d times, want 1", got)
-	}
-	if body := fake.lastPost("/fork"); body != "" {
-		t.Errorf("fork body = %q, want empty", body)
-	}
-}
-
 // TestConnectionDeleteSessionSendsTheDelete proves the delete command issues
 // DELETE on the session endpoint and accepts the empty 204.
 func TestConnectionDeleteSessionSendsTheDelete(t *testing.T) {
@@ -280,10 +254,10 @@ func TestConnectionSessionCommandErrorIsTyped(t *testing.T) {
 	t.Parallel()
 
 	fake := newCmdServer()
-	fake.answer("/fork", http.StatusConflict, errorBody(409, "api", "busy", "an execution is open"))
+	fake.answer("/move", http.StatusConflict, errorBody(409, "api", "busy", "an execution is open"))
 	conn := newCmdConn(t, fake)
 
-	_, err := conn.ForkSession(context.Background(), protocol.ID(watchSession))
+	_, err := conn.MoveSession(context.Background(), protocol.ID(watchSession), &protocol.MoveSessionRequest{})
 	apiErr, ok := err.(*clientkit.APIError)
 	if !ok {
 		t.Fatalf("fork error = %v, want the typed APIError", err)

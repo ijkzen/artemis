@@ -39,7 +39,7 @@ const (
 		SELECT sessions.id, sessions.workspace_id, COALESCE(sessions.parent_id, ''), sessions.directory,
 		       sessions.title, sessions.agent_id, sessions.depth, sessions.status,
 		       sessions.created_ms, sessions.updated_ms, sessions.model, sessions.model_override,
-		       COALESCE(session_unread.unread_at, 0)
+		       COALESCE(session_unread.unread_at, 0), COALESCE(sessions.worktree_root, '')
 		FROM sessions
 		LEFT JOIN session_unread ON session_unread.session_id = sessions.id`
 
@@ -107,7 +107,7 @@ func (s *Store) ListSessions(ctx context.Context, workspaceID, cursor string, li
 		if err := rows.Scan(&session.ID, &session.WorkspaceID, &session.ParentID, &session.Directory,
 			&session.Title, &session.AgentID, &session.Depth, &session.Status,
 			&session.CreatedMs, &session.UpdatedMs, &session.Model, &session.ModelOverride,
-			&session.UnreadAt); err != nil {
+			&session.UnreadAt, &session.WorktreeRoot); err != nil {
 			return nil, "", fmt.Errorf("state: read session: %w", err)
 		}
 		sessions = append(sessions, session)

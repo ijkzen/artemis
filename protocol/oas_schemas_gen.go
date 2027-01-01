@@ -3959,11 +3959,12 @@ func (s *CreateWorkspaceRequest) SetRoot(val string) {
 // Ref: #/components/schemas/CreateWorktreeRequest
 type CreateWorktreeRequest struct {
 	WorkspaceID ID `json:"workspaceID"`
-	// One path component: a letter or digit followed by letters, digits, dot, underscore, or dash. A taken
-	// name gets a numeric suffix.
-	Name string `json:"name"`
+	// Optional path slug (letter or digit then letters/digits/dot/_/-). Empty or omitted picks a random
+	// 4-hex slug; taken slugs get a suffix.
+	Name OptString `json:"name"`
 	// A commit-ish the checkout starts from. Defaults to HEAD.
-	Base OptString `json:"base"`
+	Base            OptString `json:"base"`
+	AdditionalProps CreateWorktreeRequestAdditional
 }
 
 // GetWorkspaceID returns the value of WorkspaceID.
@@ -3972,7 +3973,7 @@ func (s *CreateWorktreeRequest) GetWorkspaceID() ID {
 }
 
 // GetName returns the value of Name.
-func (s *CreateWorktreeRequest) GetName() string {
+func (s *CreateWorktreeRequest) GetName() OptString {
 	return s.Name
 }
 
@@ -3981,19 +3982,40 @@ func (s *CreateWorktreeRequest) GetBase() OptString {
 	return s.Base
 }
 
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *CreateWorktreeRequest) GetAdditionalProps() CreateWorktreeRequestAdditional {
+	return s.AdditionalProps
+}
+
 // SetWorkspaceID sets the value of WorkspaceID.
 func (s *CreateWorktreeRequest) SetWorkspaceID(val ID) {
 	s.WorkspaceID = val
 }
 
 // SetName sets the value of Name.
-func (s *CreateWorktreeRequest) SetName(val string) {
+func (s *CreateWorktreeRequest) SetName(val OptString) {
 	s.Name = val
 }
 
 // SetBase sets the value of Base.
 func (s *CreateWorktreeRequest) SetBase(val OptString) {
 	s.Base = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *CreateWorktreeRequest) SetAdditionalProps(val CreateWorktreeRequestAdditional) {
+	s.AdditionalProps = val
+}
+
+type CreateWorktreeRequestAdditional map[string]jx.Raw
+
+func (s *CreateWorktreeRequestAdditional) init() CreateWorktreeRequestAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
 }
 
 // Ref: #/components/schemas/CredentialRef
@@ -11984,6 +12006,52 @@ func (o OptUsageSource) Or(d UsageSource) UsageSource {
 	return d
 }
 
+// NewOptWorktreeHead returns new OptWorktreeHead with value set to v.
+func NewOptWorktreeHead(v WorktreeHead) OptWorktreeHead {
+	return OptWorktreeHead{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptWorktreeHead is optional WorktreeHead.
+type OptWorktreeHead struct {
+	Value WorktreeHead
+	Set   bool
+}
+
+// IsSet returns true if OptWorktreeHead was set.
+func (o OptWorktreeHead) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptWorktreeHead) Reset() {
+	var v WorktreeHead
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptWorktreeHead) SetTo(v WorktreeHead) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptWorktreeHead) Get() (v WorktreeHead, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptWorktreeHead) Or(d WorktreeHead) WorktreeHead {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
 // Ref: #/components/schemas/PTY
 type PTY struct {
 	ID          ID    `json:"id"`
@@ -15896,6 +15964,13 @@ type Session struct {
 	// `session.moved` (an idle directory/worktree move or a durable move control applied at a safe Step
 	// boundary of an active execution).
 	Directory string `json:"directory"`
+	// Managed worktree checkout root when this session was created in a worktree. Absent or empty for
+	// ordinary workspace sessions.
+	WorktreeRoot OptString `json:"worktreeRoot"`
+	// Omitted/true while the session's working directory exists. Set to `false` when a worktree session's
+	// worktree directory has been deleted: the session keeps its history and becomes read-only (sending
+	// prompts is refused with `409 directory_unavailable`).
+	DirectoryAvailable OptBool `json:"directoryAvailable"`
 	// Display title. Empty until the session is named.
 	Title string `json:"title"`
 	// `busy` while an execution is open, otherwise `idle` — `failed` after an execution failed, kept
@@ -15942,6 +16017,16 @@ func (s *Session) GetParentID() OptID {
 // GetDirectory returns the value of Directory.
 func (s *Session) GetDirectory() string {
 	return s.Directory
+}
+
+// GetWorktreeRoot returns the value of WorktreeRoot.
+func (s *Session) GetWorktreeRoot() OptString {
+	return s.WorktreeRoot
+}
+
+// GetDirectoryAvailable returns the value of DirectoryAvailable.
+func (s *Session) GetDirectoryAvailable() OptBool {
+	return s.DirectoryAvailable
 }
 
 // GetTitle returns the value of Title.
@@ -16017,6 +16102,16 @@ func (s *Session) SetParentID(val OptID) {
 // SetDirectory sets the value of Directory.
 func (s *Session) SetDirectory(val string) {
 	s.Directory = val
+}
+
+// SetWorktreeRoot sets the value of WorktreeRoot.
+func (s *Session) SetWorktreeRoot(val OptString) {
+	s.WorktreeRoot = val
+}
+
+// SetDirectoryAvailable sets the value of DirectoryAvailable.
+func (s *Session) SetDirectoryAvailable(val OptBool) {
+	s.DirectoryAvailable = val
 }
 
 // SetTitle sets the value of Title.
@@ -16474,6 +16569,9 @@ type SessionSync struct {
 	Watermark int64 `json:"watermark"`
 	// Every message in the session, oldest first.
 	Messages []Message `json:"messages"`
+	// Persistent worktree-creation timeline markers for this session, ordered by event sequence. Never
+	// stored as messages and never sent to the model; clients render them as marker cards.
+	WorktreeMarkers []WorktreeMarker `json:"worktreeMarkers"`
 	// Pending and delivering inbox items, oldest first.
 	Inbox     []InboxItem       `json:"inbox"`
 	Execution OptExecutionState `json:"execution"`
@@ -16513,6 +16611,11 @@ func (s *SessionSync) GetWatermark() int64 {
 // GetMessages returns the value of Messages.
 func (s *SessionSync) GetMessages() []Message {
 	return s.Messages
+}
+
+// GetWorktreeMarkers returns the value of WorktreeMarkers.
+func (s *SessionSync) GetWorktreeMarkers() []WorktreeMarker {
+	return s.WorktreeMarkers
 }
 
 // GetInbox returns the value of Inbox.
@@ -16578,6 +16681,11 @@ func (s *SessionSync) SetWatermark(val int64) {
 // SetMessages sets the value of Messages.
 func (s *SessionSync) SetMessages(val []Message) {
 	s.Messages = val
+}
+
+// SetWorktreeMarkers sets the value of WorktreeMarkers.
+func (s *SessionSync) SetWorktreeMarkers(val []WorktreeMarker) {
+	s.WorktreeMarkers = val
 }
 
 // SetInbox sets the value of Inbox.
@@ -17131,6 +17239,115 @@ func (s *SkillSummary) SetAdditionalProps(val SkillSummaryAdditional) {
 type SkillSummaryAdditional map[string]jx.Raw
 
 func (s *SkillSummaryAdditional) init() SkillSummaryAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/StartWorktreeCreationRequest
+type StartWorktreeCreationRequest struct {
+	// Client-generated idempotency key, unique per user send gesture.
+	ClientRequestID string `json:"clientRequestID"`
+	WorkspaceID     ID     `json:"workspaceID"`
+	// Starting branch or commit-ish; empty or omitted means current HEAD.
+	Base OptString `json:"base"`
+	// Optional checkout slug; omitted picks a random 4-hex slug.
+	Name OptString `json:"name"`
+	// Optional manual provider/model#variant selection applied to the new session.
+	Model      OptString `json:"model"`
+	PromptText OptString `json:"promptText"`
+	// When true, stop after worktree + session + marker creation at `awaiting-attachments` with
+	// `sessionID` set so the client can upload local attachments to that session and call `submit-prompt`.
+	DeferPrompt     OptBool `json:"deferPrompt"`
+	AdditionalProps StartWorktreeCreationRequestAdditional
+}
+
+// GetClientRequestID returns the value of ClientRequestID.
+func (s *StartWorktreeCreationRequest) GetClientRequestID() string {
+	return s.ClientRequestID
+}
+
+// GetWorkspaceID returns the value of WorkspaceID.
+func (s *StartWorktreeCreationRequest) GetWorkspaceID() ID {
+	return s.WorkspaceID
+}
+
+// GetBase returns the value of Base.
+func (s *StartWorktreeCreationRequest) GetBase() OptString {
+	return s.Base
+}
+
+// GetName returns the value of Name.
+func (s *StartWorktreeCreationRequest) GetName() OptString {
+	return s.Name
+}
+
+// GetModel returns the value of Model.
+func (s *StartWorktreeCreationRequest) GetModel() OptString {
+	return s.Model
+}
+
+// GetPromptText returns the value of PromptText.
+func (s *StartWorktreeCreationRequest) GetPromptText() OptString {
+	return s.PromptText
+}
+
+// GetDeferPrompt returns the value of DeferPrompt.
+func (s *StartWorktreeCreationRequest) GetDeferPrompt() OptBool {
+	return s.DeferPrompt
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *StartWorktreeCreationRequest) GetAdditionalProps() StartWorktreeCreationRequestAdditional {
+	return s.AdditionalProps
+}
+
+// SetClientRequestID sets the value of ClientRequestID.
+func (s *StartWorktreeCreationRequest) SetClientRequestID(val string) {
+	s.ClientRequestID = val
+}
+
+// SetWorkspaceID sets the value of WorkspaceID.
+func (s *StartWorktreeCreationRequest) SetWorkspaceID(val ID) {
+	s.WorkspaceID = val
+}
+
+// SetBase sets the value of Base.
+func (s *StartWorktreeCreationRequest) SetBase(val OptString) {
+	s.Base = val
+}
+
+// SetName sets the value of Name.
+func (s *StartWorktreeCreationRequest) SetName(val OptString) {
+	s.Name = val
+}
+
+// SetModel sets the value of Model.
+func (s *StartWorktreeCreationRequest) SetModel(val OptString) {
+	s.Model = val
+}
+
+// SetPromptText sets the value of PromptText.
+func (s *StartWorktreeCreationRequest) SetPromptText(val OptString) {
+	s.PromptText = val
+}
+
+// SetDeferPrompt sets the value of DeferPrompt.
+func (s *StartWorktreeCreationRequest) SetDeferPrompt(val OptBool) {
+	s.DeferPrompt = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *StartWorktreeCreationRequest) SetAdditionalProps(val StartWorktreeCreationRequestAdditional) {
+	s.AdditionalProps = val
+}
+
+type StartWorktreeCreationRequestAdditional map[string]jx.Raw
+
+func (s *StartWorktreeCreationRequestAdditional) init() StartWorktreeCreationRequestAdditional {
 	m := *s
 	if m == nil {
 		m = map[string]jx.Raw{}
@@ -18737,13 +18954,13 @@ func (s *WorkspaceOverviewAdditional) init() WorkspaceOverviewAdditional {
 type Worktree struct {
 	ID          ID `json:"id"`
 	WorkspaceID ID `json:"workspaceID"`
-	// The session currently working in the worktree. Absent when none is bound.
+	// The session created in this worktree. Absent before one is bound.
 	SessionID OptID `json:"sessionID"`
-	// The validated slug used for the path and branch.
+	// The validated slug used for the checkout directory.
 	Name string `json:"name"`
 	// Canonical absolute checkout path outside the workspace root.
 	Path string `json:"path"`
-	// The private branch, `artemis/<name>` with a collision suffix when needed.
+	// Empty for detached worktrees (Artemis worktrees do not create branches).
 	Branch string `json:"branch"`
 	// The commit the checkout was created from.
 	BaseRef OptString `json:"baseRef"`
@@ -18877,6 +19094,482 @@ func (s *WorktreeAdditional) init() WorktreeAdditional {
 	return m
 }
 
+// Ref: #/components/schemas/WorktreeCreation
+type WorktreeCreation struct {
+	ID              string                `json:"id"`
+	ClientRequestID string                `json:"clientRequestID"`
+	WorkspaceID     ID                    `json:"workspaceID"`
+	Phase           WorktreeCreationPhase `json:"phase"`
+	// Requested starting ref label (defaults to HEAD).
+	Ref          OptString `json:"ref"`
+	WorktreeID   OptID     `json:"worktreeID"`
+	WorktreePath OptString `json:"worktreePath"`
+	SessionID    OptID     `json:"sessionID"`
+	// Trailing git and stage log, bounded to 32 KiB.
+	Output      OptString `json:"output"`
+	CopiedFiles OptInt64  `json:"copiedFiles"`
+	ErrorCode   OptString `json:"errorCode"`
+	ErrorDetail OptString `json:"errorDetail"`
+	// Full ref (refs/heads/...) when errorCode is unborn_head, for explicit initialize confirmation.
+	UnbornBranch  OptString `json:"unbornBranch"`
+	PromptSummary OptString `json:"promptSummary"`
+	// Full first prompt text, returned for dismiss recovery (omitted in list views).
+	PromptText      OptString `json:"promptText"`
+	Created         int64     `json:"created"`
+	AdditionalProps WorktreeCreationAdditional
+}
+
+// GetID returns the value of ID.
+func (s *WorktreeCreation) GetID() string {
+	return s.ID
+}
+
+// GetClientRequestID returns the value of ClientRequestID.
+func (s *WorktreeCreation) GetClientRequestID() string {
+	return s.ClientRequestID
+}
+
+// GetWorkspaceID returns the value of WorkspaceID.
+func (s *WorktreeCreation) GetWorkspaceID() ID {
+	return s.WorkspaceID
+}
+
+// GetPhase returns the value of Phase.
+func (s *WorktreeCreation) GetPhase() WorktreeCreationPhase {
+	return s.Phase
+}
+
+// GetRef returns the value of Ref.
+func (s *WorktreeCreation) GetRef() OptString {
+	return s.Ref
+}
+
+// GetWorktreeID returns the value of WorktreeID.
+func (s *WorktreeCreation) GetWorktreeID() OptID {
+	return s.WorktreeID
+}
+
+// GetWorktreePath returns the value of WorktreePath.
+func (s *WorktreeCreation) GetWorktreePath() OptString {
+	return s.WorktreePath
+}
+
+// GetSessionID returns the value of SessionID.
+func (s *WorktreeCreation) GetSessionID() OptID {
+	return s.SessionID
+}
+
+// GetOutput returns the value of Output.
+func (s *WorktreeCreation) GetOutput() OptString {
+	return s.Output
+}
+
+// GetCopiedFiles returns the value of CopiedFiles.
+func (s *WorktreeCreation) GetCopiedFiles() OptInt64 {
+	return s.CopiedFiles
+}
+
+// GetErrorCode returns the value of ErrorCode.
+func (s *WorktreeCreation) GetErrorCode() OptString {
+	return s.ErrorCode
+}
+
+// GetErrorDetail returns the value of ErrorDetail.
+func (s *WorktreeCreation) GetErrorDetail() OptString {
+	return s.ErrorDetail
+}
+
+// GetUnbornBranch returns the value of UnbornBranch.
+func (s *WorktreeCreation) GetUnbornBranch() OptString {
+	return s.UnbornBranch
+}
+
+// GetPromptSummary returns the value of PromptSummary.
+func (s *WorktreeCreation) GetPromptSummary() OptString {
+	return s.PromptSummary
+}
+
+// GetPromptText returns the value of PromptText.
+func (s *WorktreeCreation) GetPromptText() OptString {
+	return s.PromptText
+}
+
+// GetCreated returns the value of Created.
+func (s *WorktreeCreation) GetCreated() int64 {
+	return s.Created
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *WorktreeCreation) GetAdditionalProps() WorktreeCreationAdditional {
+	return s.AdditionalProps
+}
+
+// SetID sets the value of ID.
+func (s *WorktreeCreation) SetID(val string) {
+	s.ID = val
+}
+
+// SetClientRequestID sets the value of ClientRequestID.
+func (s *WorktreeCreation) SetClientRequestID(val string) {
+	s.ClientRequestID = val
+}
+
+// SetWorkspaceID sets the value of WorkspaceID.
+func (s *WorktreeCreation) SetWorkspaceID(val ID) {
+	s.WorkspaceID = val
+}
+
+// SetPhase sets the value of Phase.
+func (s *WorktreeCreation) SetPhase(val WorktreeCreationPhase) {
+	s.Phase = val
+}
+
+// SetRef sets the value of Ref.
+func (s *WorktreeCreation) SetRef(val OptString) {
+	s.Ref = val
+}
+
+// SetWorktreeID sets the value of WorktreeID.
+func (s *WorktreeCreation) SetWorktreeID(val OptID) {
+	s.WorktreeID = val
+}
+
+// SetWorktreePath sets the value of WorktreePath.
+func (s *WorktreeCreation) SetWorktreePath(val OptString) {
+	s.WorktreePath = val
+}
+
+// SetSessionID sets the value of SessionID.
+func (s *WorktreeCreation) SetSessionID(val OptID) {
+	s.SessionID = val
+}
+
+// SetOutput sets the value of Output.
+func (s *WorktreeCreation) SetOutput(val OptString) {
+	s.Output = val
+}
+
+// SetCopiedFiles sets the value of CopiedFiles.
+func (s *WorktreeCreation) SetCopiedFiles(val OptInt64) {
+	s.CopiedFiles = val
+}
+
+// SetErrorCode sets the value of ErrorCode.
+func (s *WorktreeCreation) SetErrorCode(val OptString) {
+	s.ErrorCode = val
+}
+
+// SetErrorDetail sets the value of ErrorDetail.
+func (s *WorktreeCreation) SetErrorDetail(val OptString) {
+	s.ErrorDetail = val
+}
+
+// SetUnbornBranch sets the value of UnbornBranch.
+func (s *WorktreeCreation) SetUnbornBranch(val OptString) {
+	s.UnbornBranch = val
+}
+
+// SetPromptSummary sets the value of PromptSummary.
+func (s *WorktreeCreation) SetPromptSummary(val OptString) {
+	s.PromptSummary = val
+}
+
+// SetPromptText sets the value of PromptText.
+func (s *WorktreeCreation) SetPromptText(val OptString) {
+	s.PromptText = val
+}
+
+// SetCreated sets the value of Created.
+func (s *WorktreeCreation) SetCreated(val int64) {
+	s.Created = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *WorktreeCreation) SetAdditionalProps(val WorktreeCreationAdditional) {
+	s.AdditionalProps = val
+}
+
+// Ref: #/components/schemas/WorktreeCreationActionRequest
+type WorktreeCreationActionRequest struct {
+	Action WorktreeCreationActionRequestAction `json:"action"`
+	// Explicit unborn branch ref confirmation for `retry`.
+	InitializeBranch OptString       `json:"initializeBranch"`
+	Attachments      []AttachmentRef `json:"attachments"`
+	AdditionalProps  WorktreeCreationActionRequestAdditional
+}
+
+// GetAction returns the value of Action.
+func (s *WorktreeCreationActionRequest) GetAction() WorktreeCreationActionRequestAction {
+	return s.Action
+}
+
+// GetInitializeBranch returns the value of InitializeBranch.
+func (s *WorktreeCreationActionRequest) GetInitializeBranch() OptString {
+	return s.InitializeBranch
+}
+
+// GetAttachments returns the value of Attachments.
+func (s *WorktreeCreationActionRequest) GetAttachments() []AttachmentRef {
+	return s.Attachments
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *WorktreeCreationActionRequest) GetAdditionalProps() WorktreeCreationActionRequestAdditional {
+	return s.AdditionalProps
+}
+
+// SetAction sets the value of Action.
+func (s *WorktreeCreationActionRequest) SetAction(val WorktreeCreationActionRequestAction) {
+	s.Action = val
+}
+
+// SetInitializeBranch sets the value of InitializeBranch.
+func (s *WorktreeCreationActionRequest) SetInitializeBranch(val OptString) {
+	s.InitializeBranch = val
+}
+
+// SetAttachments sets the value of Attachments.
+func (s *WorktreeCreationActionRequest) SetAttachments(val []AttachmentRef) {
+	s.Attachments = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *WorktreeCreationActionRequest) SetAdditionalProps(val WorktreeCreationActionRequestAdditional) {
+	s.AdditionalProps = val
+}
+
+type WorktreeCreationActionRequestAction string
+
+const (
+	WorktreeCreationActionRequestActionRetry           WorktreeCreationActionRequestAction = "retry"
+	WorktreeCreationActionRequestActionWithoutWorktree WorktreeCreationActionRequestAction = "without-worktree"
+	WorktreeCreationActionRequestActionDismiss         WorktreeCreationActionRequestAction = "dismiss"
+	WorktreeCreationActionRequestActionSubmitPrompt    WorktreeCreationActionRequestAction = "submit-prompt"
+)
+
+// AllValues returns all WorktreeCreationActionRequestAction values.
+func (WorktreeCreationActionRequestAction) AllValues() []WorktreeCreationActionRequestAction {
+	return []WorktreeCreationActionRequestAction{
+		WorktreeCreationActionRequestActionRetry,
+		WorktreeCreationActionRequestActionWithoutWorktree,
+		WorktreeCreationActionRequestActionDismiss,
+		WorktreeCreationActionRequestActionSubmitPrompt,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s WorktreeCreationActionRequestAction) MarshalText() ([]byte, error) {
+	switch s {
+	case WorktreeCreationActionRequestActionRetry:
+		return []byte(s), nil
+	case WorktreeCreationActionRequestActionWithoutWorktree:
+		return []byte(s), nil
+	case WorktreeCreationActionRequestActionDismiss:
+		return []byte(s), nil
+	case WorktreeCreationActionRequestActionSubmitPrompt:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *WorktreeCreationActionRequestAction) UnmarshalText(data []byte) error {
+	switch WorktreeCreationActionRequestAction(data) {
+	case WorktreeCreationActionRequestActionRetry:
+		*s = WorktreeCreationActionRequestActionRetry
+		return nil
+	case WorktreeCreationActionRequestActionWithoutWorktree:
+		*s = WorktreeCreationActionRequestActionWithoutWorktree
+		return nil
+	case WorktreeCreationActionRequestActionDismiss:
+		*s = WorktreeCreationActionRequestActionDismiss
+		return nil
+	case WorktreeCreationActionRequestActionSubmitPrompt:
+		*s = WorktreeCreationActionRequestActionSubmitPrompt
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+type WorktreeCreationActionRequestAdditional map[string]jx.Raw
+
+func (s *WorktreeCreationActionRequestAdditional) init() WorktreeCreationActionRequestAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+type WorktreeCreationAdditional map[string]jx.Raw
+
+func (s *WorktreeCreationAdditional) init() WorktreeCreationAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/WorktreeCreationList
+type WorktreeCreationList struct {
+	Items           []WorktreeCreation `json:"items"`
+	AdditionalProps WorktreeCreationListAdditional
+}
+
+// GetItems returns the value of Items.
+func (s *WorktreeCreationList) GetItems() []WorktreeCreation {
+	return s.Items
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *WorktreeCreationList) GetAdditionalProps() WorktreeCreationListAdditional {
+	return s.AdditionalProps
+}
+
+// SetItems sets the value of Items.
+func (s *WorktreeCreationList) SetItems(val []WorktreeCreation) {
+	s.Items = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *WorktreeCreationList) SetAdditionalProps(val WorktreeCreationListAdditional) {
+	s.AdditionalProps = val
+}
+
+type WorktreeCreationListAdditional map[string]jx.Raw
+
+func (s *WorktreeCreationListAdditional) init() WorktreeCreationListAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+type WorktreeCreationPhase string
+
+const (
+	WorktreeCreationPhaseCreating            WorktreeCreationPhase = "creating"
+	WorktreeCreationPhaseStartingSession     WorktreeCreationPhase = "starting-session"
+	WorktreeCreationPhaseAwaitingAttachments WorktreeCreationPhase = "awaiting-attachments"
+	WorktreeCreationPhaseFailed              WorktreeCreationPhase = "failed"
+	WorktreeCreationPhaseDone                WorktreeCreationPhase = "done"
+	WorktreeCreationPhaseDismissed           WorktreeCreationPhase = "dismissed"
+)
+
+// AllValues returns all WorktreeCreationPhase values.
+func (WorktreeCreationPhase) AllValues() []WorktreeCreationPhase {
+	return []WorktreeCreationPhase{
+		WorktreeCreationPhaseCreating,
+		WorktreeCreationPhaseStartingSession,
+		WorktreeCreationPhaseAwaitingAttachments,
+		WorktreeCreationPhaseFailed,
+		WorktreeCreationPhaseDone,
+		WorktreeCreationPhaseDismissed,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s WorktreeCreationPhase) MarshalText() ([]byte, error) {
+	switch s {
+	case WorktreeCreationPhaseCreating:
+		return []byte(s), nil
+	case WorktreeCreationPhaseStartingSession:
+		return []byte(s), nil
+	case WorktreeCreationPhaseAwaitingAttachments:
+		return []byte(s), nil
+	case WorktreeCreationPhaseFailed:
+		return []byte(s), nil
+	case WorktreeCreationPhaseDone:
+		return []byte(s), nil
+	case WorktreeCreationPhaseDismissed:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *WorktreeCreationPhase) UnmarshalText(data []byte) error {
+	switch WorktreeCreationPhase(data) {
+	case WorktreeCreationPhaseCreating:
+		*s = WorktreeCreationPhaseCreating
+		return nil
+	case WorktreeCreationPhaseStartingSession:
+		*s = WorktreeCreationPhaseStartingSession
+		return nil
+	case WorktreeCreationPhaseAwaitingAttachments:
+		*s = WorktreeCreationPhaseAwaitingAttachments
+		return nil
+	case WorktreeCreationPhaseFailed:
+		*s = WorktreeCreationPhaseFailed
+		return nil
+	case WorktreeCreationPhaseDone:
+		*s = WorktreeCreationPhaseDone
+		return nil
+	case WorktreeCreationPhaseDismissed:
+		*s = WorktreeCreationPhaseDismissed
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Ref: #/components/schemas/WorktreeHead
+type WorktreeHead struct {
+	Sha string `json:"sha"`
+	// Current branch name when HEAD is on a branch; omitted on detached HEAD.
+	Branch          OptString `json:"branch"`
+	AdditionalProps WorktreeHeadAdditional
+}
+
+// GetSha returns the value of Sha.
+func (s *WorktreeHead) GetSha() string {
+	return s.Sha
+}
+
+// GetBranch returns the value of Branch.
+func (s *WorktreeHead) GetBranch() OptString {
+	return s.Branch
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *WorktreeHead) GetAdditionalProps() WorktreeHeadAdditional {
+	return s.AdditionalProps
+}
+
+// SetSha sets the value of Sha.
+func (s *WorktreeHead) SetSha(val string) {
+	s.Sha = val
+}
+
+// SetBranch sets the value of Branch.
+func (s *WorktreeHead) SetBranch(val OptString) {
+	s.Branch = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *WorktreeHead) SetAdditionalProps(val WorktreeHeadAdditional) {
+	s.AdditionalProps = val
+}
+
+type WorktreeHeadAdditional map[string]jx.Raw
+
+func (s *WorktreeHeadAdditional) init() WorktreeHeadAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
 // Ref: #/components/schemas/WorktreeList
 type WorktreeList struct {
 	Items           []Worktree `json:"items"`
@@ -18906,6 +19599,194 @@ func (s *WorktreeList) SetAdditionalProps(val WorktreeListAdditional) {
 type WorktreeListAdditional map[string]jx.Raw
 
 func (s *WorktreeListAdditional) init() WorktreeListAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/WorktreeMarker
+type WorktreeMarker struct {
+	Seq int64 `json:"seq"`
+	// Checkout path recorded locally; stripped on export for portability.
+	WorktreePath string    `json:"worktreePath"`
+	Sha          string    `json:"sha"`
+	Ref          OptString `json:"ref"`
+	// Trailing creation output, at most 32 KiB.
+	Output          OptString `json:"output"`
+	CopiedFiles     OptInt64  `json:"copiedFiles"`
+	Created         int64     `json:"created"`
+	AdditionalProps WorktreeMarkerAdditional
+}
+
+// GetSeq returns the value of Seq.
+func (s *WorktreeMarker) GetSeq() int64 {
+	return s.Seq
+}
+
+// GetWorktreePath returns the value of WorktreePath.
+func (s *WorktreeMarker) GetWorktreePath() string {
+	return s.WorktreePath
+}
+
+// GetSha returns the value of Sha.
+func (s *WorktreeMarker) GetSha() string {
+	return s.Sha
+}
+
+// GetRef returns the value of Ref.
+func (s *WorktreeMarker) GetRef() OptString {
+	return s.Ref
+}
+
+// GetOutput returns the value of Output.
+func (s *WorktreeMarker) GetOutput() OptString {
+	return s.Output
+}
+
+// GetCopiedFiles returns the value of CopiedFiles.
+func (s *WorktreeMarker) GetCopiedFiles() OptInt64 {
+	return s.CopiedFiles
+}
+
+// GetCreated returns the value of Created.
+func (s *WorktreeMarker) GetCreated() int64 {
+	return s.Created
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *WorktreeMarker) GetAdditionalProps() WorktreeMarkerAdditional {
+	return s.AdditionalProps
+}
+
+// SetSeq sets the value of Seq.
+func (s *WorktreeMarker) SetSeq(val int64) {
+	s.Seq = val
+}
+
+// SetWorktreePath sets the value of WorktreePath.
+func (s *WorktreeMarker) SetWorktreePath(val string) {
+	s.WorktreePath = val
+}
+
+// SetSha sets the value of Sha.
+func (s *WorktreeMarker) SetSha(val string) {
+	s.Sha = val
+}
+
+// SetRef sets the value of Ref.
+func (s *WorktreeMarker) SetRef(val OptString) {
+	s.Ref = val
+}
+
+// SetOutput sets the value of Output.
+func (s *WorktreeMarker) SetOutput(val OptString) {
+	s.Output = val
+}
+
+// SetCopiedFiles sets the value of CopiedFiles.
+func (s *WorktreeMarker) SetCopiedFiles(val OptInt64) {
+	s.CopiedFiles = val
+}
+
+// SetCreated sets the value of Created.
+func (s *WorktreeMarker) SetCreated(val int64) {
+	s.Created = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *WorktreeMarker) SetAdditionalProps(val WorktreeMarkerAdditional) {
+	s.AdditionalProps = val
+}
+
+type WorktreeMarkerAdditional map[string]jx.Raw
+
+func (s *WorktreeMarkerAdditional) init() WorktreeMarkerAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/WorktreeRefs
+type WorktreeRefs struct {
+	IsGit         bool            `json:"isGit"`
+	Head          OptWorktreeHead `json:"head"`
+	LocalBranches []string        `json:"localBranches"`
+	// Remote-tracking branch names such as `origin/dev`; `<remote>/HEAD` excluded.
+	RemoteBranches []string `json:"remoteBranches"`
+	// Raw pattern lines from the workspace root's `.worktreeinclude` for UI display.
+	IncludeEntries  []string `json:"includeEntries"`
+	AdditionalProps WorktreeRefsAdditional
+}
+
+// GetIsGit returns the value of IsGit.
+func (s *WorktreeRefs) GetIsGit() bool {
+	return s.IsGit
+}
+
+// GetHead returns the value of Head.
+func (s *WorktreeRefs) GetHead() OptWorktreeHead {
+	return s.Head
+}
+
+// GetLocalBranches returns the value of LocalBranches.
+func (s *WorktreeRefs) GetLocalBranches() []string {
+	return s.LocalBranches
+}
+
+// GetRemoteBranches returns the value of RemoteBranches.
+func (s *WorktreeRefs) GetRemoteBranches() []string {
+	return s.RemoteBranches
+}
+
+// GetIncludeEntries returns the value of IncludeEntries.
+func (s *WorktreeRefs) GetIncludeEntries() []string {
+	return s.IncludeEntries
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *WorktreeRefs) GetAdditionalProps() WorktreeRefsAdditional {
+	return s.AdditionalProps
+}
+
+// SetIsGit sets the value of IsGit.
+func (s *WorktreeRefs) SetIsGit(val bool) {
+	s.IsGit = val
+}
+
+// SetHead sets the value of Head.
+func (s *WorktreeRefs) SetHead(val OptWorktreeHead) {
+	s.Head = val
+}
+
+// SetLocalBranches sets the value of LocalBranches.
+func (s *WorktreeRefs) SetLocalBranches(val []string) {
+	s.LocalBranches = val
+}
+
+// SetRemoteBranches sets the value of RemoteBranches.
+func (s *WorktreeRefs) SetRemoteBranches(val []string) {
+	s.RemoteBranches = val
+}
+
+// SetIncludeEntries sets the value of IncludeEntries.
+func (s *WorktreeRefs) SetIncludeEntries(val []string) {
+	s.IncludeEntries = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *WorktreeRefs) SetAdditionalProps(val WorktreeRefsAdditional) {
+	s.AdditionalProps = val
+}
+
+type WorktreeRefsAdditional map[string]jx.Raw
+
+func (s *WorktreeRefsAdditional) init() WorktreeRefsAdditional {
 	m := *s
 	if m == nil {
 		m = map[string]jx.Raw{}

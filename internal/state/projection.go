@@ -137,6 +137,12 @@ var projectionTables = []projectionTable{
 		key: []string{"id"},
 	},
 	{
+		name: "session_worktree_markers",
+		query: `SELECT session_id, seq, worktree_path, sha, ref, output, copied_files, created_ms
+		        FROM session_worktree_markers WHERE session_id = ?`,
+		key: []string{"session_id", "seq"},
+	},
+	{
 		name: "inbox_items",
 		query: `SELECT id, session_id, message_id, delivery, state, execution_id,
 		               ord, created_ms

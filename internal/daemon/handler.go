@@ -64,6 +64,12 @@ type Handler struct {
 	// worktrees owns Artemis-created Git checkouts. Nil reports worktrees as
 	// unavailable in this build.
 	worktrees *worktree.Manager
+	// worktreeCreations holds server-memory in-flight and failed worktree
+	// creation records (guarded by worktreeCreationsMu; per-record mu serializes runs).
+	worktreeCreationsMu     sync.Mutex
+	worktreeCreations       map[string]*worktreeCreationRecord
+	worktreeCreationsRecent map[string]*worktreeCreationRecord
+	worktreeRecentOrder     []string
 	// searchBinDir and shellPath configure the environment of a new PTY.
 	searchBinDir string
 	shellPath    string

@@ -506,7 +506,7 @@ func (m *Mobile) sidebarRow(c *ui.Context, server *clientcore.ServerCore, sessio
 		Key: session.ID, Title: label, Status: session.Status,
 		RelativeTime: relativeTime(c, session.Updated), Depth: depth,
 		Selected: session.ID == m.activeSessionID, Pending: clientui.PendingOf(counts, session.ID),
-		Unread: session.Unread, Density: clientui.DensityComfortable,
+		Unread: session.Unread, Density: clientui.DensityComfortable, Worktree: session.worktree,
 		OnOpen: func() { m.selectSession(session.workspace, session.ID) },
 		OnLongPress: func() {
 			m.openRowMenu(session.ID)

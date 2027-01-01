@@ -312,6 +312,7 @@ type Desktop struct {
 	projectsCollapsed  bool
 	tasksCollapsed     bool
 	sessionCreating    bool
+	worktreeState      desktopWorktreeUI
 	serverMenuOpen     bool
 	sidebarError       string
 	sidebarNotice      string

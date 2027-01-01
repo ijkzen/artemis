@@ -93,6 +93,8 @@ type SessionRowOptions struct {
 	// the reference shell's error > unread > running order, and it never
 	// trades away the row's relative time.
 	Unread bool
+	// Worktree shows a small branch icon for sessions running in a managed worktree.
+	Worktree bool
 	// TrailingStatus places a touch row's status indicator at the trailing
 	// edge so the title and metadata start at the row's leading edge without
 	// a leading status indent; idle rows omit the trailing slot.
@@ -166,6 +168,9 @@ func sessionRowComfortable(c *ui.Context, o SessionRowOptions, title string) ui.
 					ui.Text(c, metadata).FontSize(13 * scale).TextColor(t.TextMuted).SingleLine()
 				}
 			})
+			if o.Worktree {
+				ui.Icon(c, icons.GitBranch).FontSize(16).TextColor(t.TextMuted)
+			}
 			if o.TrailingStatus {
 				sessionRowStatusSlot(c, o, iconSize, false)
 			}
@@ -311,6 +316,9 @@ func sessionRowCompact(c *ui.Context, o SessionRowOptions, title string) ui.Elem
 				}
 			})
 			ui.Text(c, title).Grow(1).SingleLine()
+			if o.Worktree {
+				ui.Icon(c, icons.GitBranch).FontSize(12).TextColor(t.TextMuted)
+			}
 		})
 		if o.OnRename != nil && button.DoubleClicked() {
 			o.OnRename()

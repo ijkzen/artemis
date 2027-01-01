@@ -55,6 +55,7 @@ type Orphan struct {
 // Every Git call uses the hardened environment, so a hostile repository's
 // hooks, filters, fsmonitor, or diff programs never run.
 func (m *Manager) Reconcile(ctx context.Context) ([]Orphan, error) {
+	_, _ = m.CleanupStaleRows(ctx)
 	rows, err := m.store.ListWorktrees(ctx, "")
 	if err != nil {
 		return nil, err

@@ -67,12 +67,13 @@ type MobileConfig struct {
 // child, no interactive terminal. It never resumes work, and treats the
 // server as the only source of truth for conversations.
 type Mobile struct {
-	cfg         MobileConfig
-	core        *clientcore.Core
-	registry    *clientcore.Registry
-	saveState   *clientcore.SaveStateFile
-	composer    *mobileComposer
-	automations *clientui.AutomationsController
+	worktreeState mobileWorktreeUI
+	cfg           MobileConfig
+	core          *clientcore.Core
+	registry      *clientcore.Registry
+	saveState     *clientcore.SaveStateFile
+	composer      *mobileComposer
+	automations   *clientui.AutomationsController
 
 	// prefsPath is the preference file's path; prefs is the loaded file,
 	// mu-guarded because a change writes the file off the UI thread.

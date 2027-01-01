@@ -229,6 +229,15 @@ type TranscriptNotice struct {
 }
 
 // TranscriptEntry is one row of the transcript: a turn or a notice.
+// TranscriptWorktreeMarker is a persistent worktree creation timeline card.
+type TranscriptWorktreeMarker struct {
+	ID     string
+	Path   string
+	SHA    string
+	Ref    string
+	Output string
+}
+
 type TranscriptEntry struct {
 	// ID is the entry's stable key.
 	ID string
@@ -236,6 +245,8 @@ type TranscriptEntry struct {
 	Turn *TranscriptTurn
 	// Notice is set for a system marker.
 	Notice *TranscriptNotice
+	// Worktree is set for a persistent worktree-creation marker card.
+	Worktree *TranscriptWorktreeMarker
 }
 
 // BuildTranscript turns one projection into transcript entries, oldest
@@ -566,6 +577,19 @@ func BuildTranscript(proj *clientcore.SessionProjection) []TranscriptEntry {
 			}
 		}
 		entries = laid
+	}
+	if len(proj.WorktreeMarkers) > 0 {
+		markers := make([]TranscriptEntry, 0, len(proj.WorktreeMarkers))
+		for i := range proj.WorktreeMarkers {
+			m := proj.WorktreeMarkers[i]
+			markers = append(markers, TranscriptEntry{
+				ID: "wtm:" + itoa(int(m.Seq)) + ":" + m.WorktreePath,
+				Worktree: &TranscriptWorktreeMarker{
+					ID: "wtm-" + itoa(int(m.Seq)), Path: m.WorktreePath, SHA: m.Sha, Ref: m.Ref.Or(""), Output: m.Output.Or(""),
+				},
+			})
+		}
+		entries = append(markers, entries...)
 	}
 	if proj.Compacting != nil {
 		entries = append(entries, TranscriptEntry{

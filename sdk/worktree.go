@@ -6,20 +6,20 @@ import (
 	"github.com/ijkzen/artemis/protocol"
 )
 
-// CreateWorktreeRequest describes one Artemis worktree.
+// CreateWorktreeRequest describes one detached Artemis worktree.
 type CreateWorktreeRequest struct {
 	// WorkspaceID is the Git workspace the worktree belongs to. Required.
 	WorkspaceID protocol.ID
-	// Name is one path component; a taken name gets a numeric suffix.
+	// Name is an optional path slug. Empty lets the server pick a 4-hex slug.
 	Name string
 	// Base is a commit-ish the checkout starts from. Empty means HEAD.
 	Base string
 }
 
-// CreateWorktree creates a Git checkout outside the workspace root on a
-// private artemis/<name> branch. Only .worktreeinclude matches are copied. A
-// non-Git workspace is a 409 APIError with code unsupported; an invalid name
-// or base is 400.
+// CreateWorktree creates a detached Git worktree outside the workspace root.
+// It never creates a branch (branch is empty). Only git-ignored files matching
+// `.worktreeinclude` are copied. A non-Git workspace is a 409 APIError with
+// code `unsupported`; an invalid name or base is 400.
 func (c *Client) CreateWorktree(ctx context.Context, req CreateWorktreeRequest) (*protocol.Worktree, error) {
 	api, err := c.generated()
 	if err != nil {
@@ -27,17 +27,20 @@ func (c *Client) CreateWorktree(ctx context.Context, req CreateWorktreeRequest) 
 	}
 	body := &protocol.CreateWorktreeRequest{
 		WorkspaceID: req.WorkspaceID,
-		Name:        req.Name,
+	}
+	if req.Name != "" {
+		body.Name = protocol.NewOptString(req.Name)
 	}
 	if req.Base != "" {
 		body.Base = protocol.NewOptString(req.Base)
 	}
-	worktree, err := api.CreateWorktree(ctx, body)
-	return worktree, publicError(err)
+	created, err := api.CreateWorktree(ctx, body)
+	return created, publicError(err)
 }
 
 // ListWorktrees returns the worktrees of one workspace, or of every workspace
-// when workspaceID is empty, oldest first.
+// when workspaceID is empty, oldest first. Clients do not render a worktree
+// management list from this; it is a low-level inspection helper.
 func (c *Client) ListWorktrees(ctx context.Context, workspaceID protocol.ID) (*protocol.WorktreeList, error) {
 	api, err := c.generated()
 	if err != nil {
@@ -65,35 +68,115 @@ func (c *Client) DeleteWorktree(ctx context.Context, id protocol.ID, force bool)
 	return publicError(api.DeleteWorktree(ctx, params))
 }
 
-// MoveSession moves an idle session into one of its workspace's worktrees, or
-// back to the workspace root when worktreeID is empty. A busy session keeps
-// the legacy 409 busy refusal unless its live actor is active at registration.
-// For a plain directory target use MoveSessionTo.
-func (c *Client) MoveSession(ctx context.Context, sessionID, worktreeID protocol.ID) (*protocol.Session, error) {
-	return c.MoveSessionTo(ctx, sessionID, MoveSessionRequest{WorktreeID: worktreeID})
+// WorktreeRefs lists HEAD, local branches, remote-tracking branches (without
+// `<remote>/HEAD`), and `.worktreeinclude` pattern lines for a workspace.
+func (c *Client) WorktreeRefs(ctx context.Context, workspaceID protocol.ID) (*protocol.WorktreeRefs, error) {
+	api, err := c.generated()
+	if err != nil {
+		return nil, err
+	}
+	refs, err := api.ListWorktreeRefs(ctx, protocol.ListWorktreeRefsParams{ID: workspaceID})
+	return refs, publicError(err)
 }
 
-// MoveSessionRequest targets either a workspace worktree or an arbitrary
-// directory. At most one of WorktreeID or Directory may be set: passing both
-// is a 400 APIError with code invalid_move_target. Directory is canonicalized
-// on the server and must exist and be a directory. An empty request (both
-// fields empty) moves back to the workspace root.
+// WorktreeSessionStartRequest describes one "session in a new worktree" start.
+type WorktreeSessionStartRequest struct {
+	// ClientRequestID is the idempotency key for this user send gesture.
+	ClientRequestID string
+	WorkspaceID     protocol.ID
+	// Base is the starting branch or commit-ish; empty means current HEAD.
+	Base string
+	// Name is an optional checkout slug; empty generates a random 4-hex slug.
+	Name string
+	// Model is an optional manual provider/model#variant pick for the session.
+	Model string
+	// PromptText is the first message text. Slash commands are supported.
+	PromptText string
+	// DeferPrompt stops at awaiting-attachments once session and marker exist
+	// so the caller can upload local attachments before submit-prompt.
+	DeferPrompt bool
+}
+
+// StartWorktreeSession creates a detached worktree and starts a session in it,
+// returning the final creation record (phase done on success, or failed with
+// errorCode/errorDetail/output to drive retry / without-worktree / dismiss).
+func (c *Client) StartWorktreeSession(ctx context.Context, req WorktreeSessionStartRequest) (*protocol.WorktreeCreation, error) {
+	api, err := c.generated()
+	if err != nil {
+		return nil, err
+	}
+	body := &protocol.StartWorktreeCreationRequest{
+		ClientRequestID: req.ClientRequestID,
+		WorkspaceID:     req.WorkspaceID,
+	}
+	if req.Base != "" {
+		body.Base = protocol.NewOptString(req.Base)
+	}
+	if req.Name != "" {
+		body.Name = protocol.NewOptString(req.Name)
+	}
+	if req.Model != "" {
+		body.Model = protocol.NewOptString(req.Model)
+	}
+	if req.PromptText != "" {
+		body.PromptText = protocol.NewOptString(req.PromptText)
+	}
+	if req.DeferPrompt {
+		body.DeferPrompt = protocol.NewOptBool(true)
+	}
+	created, err := api.StartWorktreeCreation(ctx, body)
+	return created, publicError(err)
+}
+
+// ListWorktreeCreations returns the server's active or failed worktree creation records.
+func (c *Client) ListWorktreeCreations(ctx context.Context, workspaceID protocol.ID) (*protocol.WorktreeCreationList, error) {
+	api, err := c.generated()
+	if err != nil {
+		return nil, err
+	}
+	params := protocol.ListWorktreeCreationsParams{}
+	if workspaceID != "" {
+		params.WorkspaceID = protocol.NewOptID(workspaceID)
+	}
+	list, err := api.ListWorktreeCreations(ctx, params)
+	return list, publicError(err)
+}
+
+// WorktreeCreationAction describes a retry / without-worktree / dismiss / submit-prompt call.
+type WorktreeCreationAction struct {
+	Action           string
+	InitializeBranch string
+	Attachments      []protocol.AttachmentRef
+}
+
+// ActOnWorktreeCreation runs one lifecycle action on a worktree creation record.
+func (c *Client) ActOnWorktreeCreation(ctx context.Context, id string, action WorktreeCreationAction) (*protocol.WorktreeCreation, error) {
+	api, err := c.generated()
+	if err != nil {
+		return nil, err
+	}
+	body := &protocol.WorktreeCreationActionRequest{
+		Action:      protocol.WorktreeCreationActionRequestAction(action.Action),
+		Attachments: action.Attachments,
+	}
+	if action.InitializeBranch != "" {
+		body.InitializeBranch = protocol.NewOptString(action.InitializeBranch)
+	}
+	updated, err := api.ActOnWorktreeCreation(ctx, body, protocol.ActOnWorktreeCreationParams{ID: id})
+	return updated, publicError(err)
+}
+
+// MoveSessionTo moves a session to either a managed worktree (WorktreeID) or
+// any existing directory (`Directory`). At most one may be set; an empty
+// request moves the session back to its workspace root. Idle sessions move at
+// once; active sessions apply a durable move control at the next safe Step
+// boundary. Plain directory moves clear any administrative worktree binding.
 type MoveSessionRequest struct {
-	// WorktreeID is a ready Artemis worktree of the session's workspace.
 	WorktreeID protocol.ID
-	// Directory is an absolute or session-relative directory path (`~` allowed).
-	Directory string
+	Directory  string
 }
 
-// MoveSessionTo moves a session into a worktree or directory. Idle sessions
-// move immediately and return with the new Directory. A session with a running
-// execution registers a durable move control (also waking the scheduler) and
-// returns immediately with the old Directory; the move commits at the next
-// safe Step boundary after the current provider stream and all started tools
-// finish, writes session.moved and a location notice, and uses the new
-// directory for subsequent system prompts, tool jails, shell cwd, and
-// snapshots. A second move while one control is pending is a 409 APIError
-// with code move_conflict. Move controls survive server restarts.
+// MoveSessionTo moves one session to a worktree or directory target.
 func (c *Client) MoveSessionTo(ctx context.Context, sessionID protocol.ID, req MoveSessionRequest) (*protocol.Session, error) {
 	api, err := c.generated()
 	if err != nil {

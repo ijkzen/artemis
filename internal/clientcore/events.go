@@ -48,8 +48,40 @@ func (s *ServerCore) applyEventLocked(state *sessionState, envelope protocol.Eve
 	case *protocol.SessionRenamedData:
 		sp.Session.Title = payload.Title
 		sp.Session.Updated = envelope.Created
+	case *protocol.WorktreeSessionCreatedData:
+		var seq int64
+		if meta, ok := envelope.Durable.Get(); ok {
+			seq = meta.Seq
+		}
+		exists := false
+		for _, m := range sp.WorktreeMarkers {
+			if seq != 0 && m.Seq == seq {
+				exists = true
+				break
+			}
+		}
+		if !exists {
+			marker := protocol.WorktreeMarker{
+				Seq:          seq,
+				WorktreePath: payload.WorktreePath,
+				Sha:          payload.SHA,
+				Created:      envelope.Created,
+			}
+			if payload.Ref != "" {
+				marker.Ref = protocol.NewOptString(payload.Ref)
+			}
+			if payload.Output != "" {
+				marker.Output = protocol.NewOptString(payload.Output)
+			}
+			if payload.CopiedFiles != 0 {
+				marker.CopiedFiles = protocol.NewOptInt64(payload.CopiedFiles)
+			}
+			sp.WorktreeMarkers = append(sp.WorktreeMarkers, marker)
+		}
 	case *protocol.SessionMovedData:
 		sp.Session.Directory = payload.Directory
+		sp.Session.WorktreeRoot = protocol.OptString{}
+		sp.Session.DirectoryAvailable = protocol.OptBool{}
 		sp.Session.Updated = envelope.Created
 	case *protocol.SessionModelChangedData:
 		if payload.Override {

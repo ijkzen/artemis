@@ -43,7 +43,8 @@ type mobileTranscriptPaging struct {
 // loaded earlier, then the projection's live window), the virtualized
 // list's state, and the query map rail's scroll place.
 type mobileTranscript struct {
-	list ui.ListState
+	worktreeExpanded clientui.WorktreeMarkerExpansion
+	list             ui.ListState
 	// entries is the composed view: the pages loaded earlier, then the
 	// projection's live window.
 	entries []clientui.TranscriptEntry
@@ -274,6 +275,13 @@ func (m *Mobile) transcriptViewWith(c *ui.Context, tr *mobileTranscript) {
 						clientui.TranscriptTurnView(c, entry.Turn, opts)
 					} else if entry.Notice != nil {
 						clientui.TranscriptNoticeView(c, entry.Notice, opts)
+					} else if entry.Worktree != nil {
+						wm := entry.Worktree
+						clientui.WorktreeMarkerView(c, clientui.WorktreeMarkerViewOptions{
+							ID: wm.ID, Path: wm.Path, SHA: wm.SHA, Ref: wm.Ref, Output: wm.Output,
+							Expanded: tr.worktreeExpanded.IsExpanded(entry.Worktree.ID),
+							OnToggle: func() { tr.worktreeExpanded.Toggle(entry.Worktree.ID) },
+						})
 					}
 				})
 				// Both callers (sessionPageView, sessionSnapshotView) already
