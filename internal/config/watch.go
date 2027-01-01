@@ -355,6 +355,27 @@ func (m *Manager) watchLoop() {
 	defer reconcile.Stop()
 
 	dirty := map[string]bool{}
+	candidates := map[string]string{}
+	// sourceReady reports whether a dirty key's source fingerprint has stayed
+	// unchanged across one full debounce window relative to the last committed
+	// fingerprint. Non-atomic writers truncate a file before writing it; only a
+	// file state that persists for a whole debounce interval may be published.
+	sourceReady := func(key string) (ready, wait bool) {
+		fp := fingerprintSpecs(m.watchSpecs(key))
+		m.mu.Lock()
+		prev, seen := m.fingerprints[key]
+		m.mu.Unlock()
+		if seen && prev == fp {
+			delete(candidates, key)
+			return false, false
+		}
+		if prevCand, ok := candidates[key]; ok && prevCand == fp {
+			delete(candidates, key)
+			return true, false
+		}
+		candidates[key] = fp
+		return false, true
+	}
 	var timer *time.Timer
 	var timerC <-chan time.Time
 	stopTimer := func() {
@@ -441,10 +462,17 @@ func (m *Manager) watchLoop() {
 			timerC = nil
 			pending := dirty
 			dirty = map[string]bool{}
-			globalChanged := false
+			globalRan := false
+			retry := false
 			if pending[""] {
-				if m.fingerprintChanged("") {
-					globalChanged = true
+				ready, wait := sourceReady("")
+				if wait {
+					dirty[""] = true
+					retry = true
+				}
+				if ready {
+					globalRan = true
+					m.fingerprintChanged("")
 					m.refresh("", ScopeGlobal, "", false)
 					for _, root := range m.WatchedRoots() {
 						m.refresh(root, ScopeProject, root, false)
@@ -453,7 +481,7 @@ func (m *Manager) watchLoop() {
 				}
 				delete(pending, "")
 			}
-			if !globalChanged && len(pending) > 0 {
+			if !globalRan && !retry && len(pending) > 0 {
 				keys := make([]string, 0, len(pending))
 				for key := range pending {
 					keys = append(keys, key)
@@ -464,9 +492,16 @@ func (m *Manager) watchLoop() {
 					watched := m.watched[key]
 					m.mu.Unlock()
 					if !watched {
+						delete(candidates, key)
 						continue
 					}
-					if m.fingerprintChanged(key) {
+					ready, wait := sourceReady(key)
+					if wait {
+						dirty[key] = true
+						retry = true
+					}
+					if ready {
+						m.fingerprintChanged(key)
 						m.refresh(key, ScopeProject, key, false)
 					}
 				}
@@ -474,14 +509,18 @@ func (m *Manager) watchLoop() {
 			// Newly created directories or sources may have joined the watch
 			// set during the debounce window.
 			m.syncWatches()
+			// Unchanged candidates need no fsnotify event to re-check; re-arm
+			// the debounce until the file state stays stable for a window.
+			if retry {
+				armTimer()
+			}
 		}
 	}
 }
 
-// fingerprintChanged compares the current input fingerprint for key with the
-// last recorded one and records the new value. An event that did not change
-// any source reports false, so temporary files and duplicate events never
-// publish a config.updated event on their own.
+// fingerprintChanged records the current input fingerprint for key and
+// reports whether it differed from the last recorded one. A key never seen
+// before reports false so an initial observation is a baseline only.
 func (m *Manager) fingerprintChanged(key string) bool {
 	fingerprint := fingerprintSpecs(m.watchSpecs(key))
 	m.mu.Lock()
