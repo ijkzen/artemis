@@ -175,6 +175,7 @@ type Mobile struct {
 	attItems         []clientui.LightboxItem
 	attRefs          []attachmentRef
 	attLightbox      clientui.LightboxState
+	imgStore         *clientui.ImageStore
 	attTextOpen      bool
 	attText          *textAttachment
 

@@ -90,6 +90,11 @@ type TranscriptOptions struct {
 	// attachment chips still, as the reference leaves a chip no viewer
 	// covers.
 	OnOpenAttachment func(rowID string, att TranscriptAttachment)
+	// Images caches decoded Markdown and attachment thumbnails; nil renders
+	// the thumbnail placeholders without starting background loads.
+	Images *ImageStore
+	// OnOpenImage opens one Markdown image group's lightbox at index.
+	OnOpenImage func(images []TranscriptImage, index int)
 	// OnOpenFile opens a tool summary's file path in a read-only file
 	// preview tab. Nil leaves the filename chips plain text.
 	OnOpenFile func(path string)
@@ -167,15 +172,36 @@ func transcriptPromptRow(c *ui.Context, row *TranscriptRow, o TranscriptOptions)
 			})
 		}
 		if len(row.Attachments) > 0 {
-			attachments := ui.Row(c).Gap(UserBubbleGap).Justify(ui.End).Wrap().MaxWidth(UserBubbleMaxWidth)
-			if hasText {
-				attachments.Padding(0, 0, UserBubbleGap, 0)
-			}
-			attachments.Children(func() {
-				for i, attachment := range row.Attachments {
-					transcriptAttachmentChip(c, row.ID, i, attachment, o)
+			images, others := transcriptImageAttachments(row.Attachments)
+			if len(images) > 0 {
+				thumbRow := ui.Row(c.Key("prompt-images-" + row.ID)).Gap(UserBubbleGap).
+					Justify(ui.End).Wrap().MaxWidth(UserBubbleMaxWidth)
+				if hasText || len(others) > 0 {
+					thumbRow.Padding(0, 0, UserBubbleGap, 0)
 				}
-			})
+				thumbRow.Children(func() {
+					for i, att := range row.Attachments {
+						if AttachmentViewOf(att.Name, att.Mime) != AttachmentViewImage {
+							continue
+						}
+						transcriptAttachmentThumb(c, "attachment-"+row.ID+"-"+strconv.Itoa(i), row.ID, att, o)
+					}
+				})
+			}
+			if len(others) > 0 {
+				attachments := ui.Row(c.Key("prompt-files-" + row.ID)).Gap(UserBubbleGap).Justify(ui.End).Wrap().MaxWidth(UserBubbleMaxWidth)
+				if hasText {
+					attachments.Padding(0, 0, UserBubbleGap, 0)
+				}
+				attachments.Children(func() {
+					for i, attachment := range row.Attachments {
+						if AttachmentViewOf(attachment.Name, attachment.Mime) == AttachmentViewImage {
+							continue
+						}
+						transcriptAttachmentChip(c, row.ID, i, attachment, o)
+					}
+				})
+			}
 		}
 		if hasText {
 			bubble := ui.Column(c.Key("bubble-"+row.ID)).MaxWidth(UserBubbleMaxWidth).
@@ -681,17 +707,33 @@ func transcriptWorkRow(c *ui.Context, turn *TranscriptTurn, row TranscriptRow, h
 func transcriptAssistantBody(c *ui.Context, row TranscriptRow, o TranscriptOptions) ui.Element {
 	body := ui.Column(c.Key("assistant-text-" + row.ID)).FillWidth()
 	body.Children(func() {
-		if row.Streaming {
-			markdown.Stream(c, row.Text, o.Markdown)
-		} else {
-			markdown.View(c, row.Text, o.Markdown)
-		}
+		transcriptAssistantMarkdown(c, row, o)
 		if len(row.Attachments) > 0 {
-			ui.Row(c).Gap(UserBubbleGap).Wrap().Children(func() {
-				for i, attachment := range row.Attachments {
-					transcriptAttachmentChip(c, row.ID, i, attachment, o)
+			images, others := transcriptImageAttachments(row.Attachments)
+			if len(images) > 0 {
+				thumbRow := ui.Row(c.Key("reply-images-"+row.ID)).Gap(UserBubbleGap).Wrap().Padding(Space8, 0, 0, 0)
+				if len(others) > 0 {
+					thumbRow.Padding(Space8, 0, UserBubbleGap, 0)
 				}
-			})
+				thumbRow.Children(func() {
+					for i, att := range row.Attachments {
+						if AttachmentViewOf(att.Name, att.Mime) != AttachmentViewImage {
+							continue
+						}
+						transcriptAttachmentThumb(c, "reply-attachment-"+row.ID+"-"+strconv.Itoa(i), row.ID, att, o)
+					}
+				})
+			}
+			if len(others) > 0 {
+				ui.Row(c.Key("reply-files-" + row.ID)).Gap(UserBubbleGap).Wrap().Children(func() {
+					for i, attachment := range row.Attachments {
+						if AttachmentViewOf(attachment.Name, attachment.Mime) == AttachmentViewImage {
+							continue
+						}
+						transcriptAttachmentChip(c, row.ID, i, attachment, o)
+					}
+				})
+			}
 		}
 	})
 	return body

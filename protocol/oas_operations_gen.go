@@ -62,6 +62,7 @@ const (
 	GetSessionSyncOperation           OperationName = "GetSessionSync"
 	GetWorkspaceOperation             OperationName = "GetWorkspace"
 	GetWorkspaceFileContentOperation  OperationName = "GetWorkspaceFileContent"
+	GetWorkspaceFileMediaOperation    OperationName = "GetWorkspaceFileMedia"
 	GetWorkspaceOverviewOperation     OperationName = "GetWorkspaceOverview"
 	ImportSessionsOperation           OperationName = "ImportSessions"
 	InterruptSessionOperation         OperationName = "InterruptSession"

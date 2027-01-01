@@ -2,10 +2,14 @@ package clientkit
 
 import (
 	"context"
+	"fmt"
+	"io"
+	"net/http"
 	"net/url"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/ijkzen/artemis/protocol"
 )
@@ -179,4 +183,48 @@ func WorkspaceRelativePath(root, filePath string) string {
 		}
 	}
 	return filepath.ToSlash(clean)
+}
+
+// maxWorkspaceFileMediaBytes mirrors the server's image media byte bound.
+const maxWorkspaceFileMediaBytes = 20 << 20
+
+// WorkspaceFileMediaContent is one image file's raw bytes and Content-Type.
+type WorkspaceFileMediaContent struct {
+	Mime string
+	Data []byte
+}
+
+// GetWorkspaceFileMedia downloads one image inside an approved workspace or
+// session root, riding the connection's pinned (or relayed) HTTP transport.
+func (c *Connection) GetWorkspaceFileMedia(ctx context.Context, workspace protocol.ID, path string, scope ...FileScope) (*WorkspaceFileMediaContent, error) {
+	query := url.Values{}
+	query.Set("path", path)
+	for _, sc := range scope {
+		sc.apply(query)
+	}
+	timeout := max(c.requestTimeout, 30*time.Second)
+	reqCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	endpoint := c.base + "/api/v1/workspaces/" + url.PathEscape(string(workspace)) + "/files/media?" + query.Encode()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, fmt.Errorf("clientkit: build workspace image request: %w", err)
+	}
+	req.Header.Set("Accept", "application/octet-stream, image/*")
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("clientkit: fetch workspace image: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, APIErrorFromResponse(resp)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxWorkspaceFileMediaBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("clientkit: read workspace image: %w", err)
+	}
+	if len(data) > maxWorkspaceFileMediaBytes {
+		return nil, fmt.Errorf("clientkit: workspace image exceeds %d bytes", maxWorkspaceFileMediaBytes)
+	}
+	return &WorkspaceFileMediaContent{Mime: resp.Header.Get("Content-Type"), Data: data}, nil
 }

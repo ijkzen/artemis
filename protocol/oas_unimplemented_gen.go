@@ -733,6 +733,20 @@ func (UnimplementedHandler) GetWorkspaceFileContent(ctx context.Context, params 
 	return r, ht.ErrNotImplemented
 }
 
+// GetWorkspaceFileMedia implements getWorkspaceFileMedia operation.
+//
+// Reads one image file inside an approved workspace or session root as raw bytes for transcript
+// thumbnails and lightbox previews, so a remote or relayed client never has to read the server's
+// filesystem directly. At most 20 MiB and image extensions only. Errors: `404 workspace_not_found`,
+// `400 invalid_path` when the path leaves the approved root or names a directory,
+// `400 unsupported_image` when the extension is not an image, `413 image_too_large` past the byte
+// bound.
+//
+// GET /api/v1/workspaces/{id}/files/media
+func (UnimplementedHandler) GetWorkspaceFileMedia(ctx context.Context, params GetWorkspaceFileMediaParams) (r GetWorkspaceFileMediaOK, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
 // GetWorkspaceOverview implements getWorkspaceOverview operation.
 //
 // Get a workspace and its managed-work counts.

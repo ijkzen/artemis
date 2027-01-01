@@ -346,6 +346,8 @@ func (m *Mobile) transcriptOptions(c *ui.Context) clientui.TranscriptOptions {
 		Copied:           func(id string) bool { return m.copied[id] },
 		OnCopy:           func(id, text string) { m.copyTranscript(c, id, text) },
 		OnOpenAttachment: m.openTranscriptAttachment,
+		Images:           m.imageStore(),
+		OnOpenImage:      m.openTranscriptImages,
 		OnOpenFile:       m.openWorkspaceFilePreview,
 	}
 }

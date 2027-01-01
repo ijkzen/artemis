@@ -6251,6 +6251,20 @@ func (s *GetSessionLogOKEvent) SetRetry(val OptInt) {
 	s.Retry = val
 }
 
+type GetWorkspaceFileMediaOK struct {
+	Data io.Reader
+}
+
+// Read reads data from the Data reader.
+//
+// Kept to satisfy the io.Reader interface.
+func (s GetWorkspaceFileMediaOK) Read(p []byte) (n int, err error) {
+	if s.Data == nil {
+		return 0, io.EOF
+	}
+	return s.Data.Read(p)
+}
+
 // Ref: #/components/schemas/Health
 type Health struct {
 	Status          HealthStatus `json:"status"`

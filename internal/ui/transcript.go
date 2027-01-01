@@ -64,6 +64,9 @@ type transcript struct {
 	// onOpenFile opens a tool summary's filename in a file preview tab;
 	// nil leaves filenames static. Set by the shell before view.
 	onOpenFile func(string)
+	// images and onOpenImage back Markdown and attachment image thumbnails.
+	images      *clientui.ImageStore
+	onOpenImage func([]clientui.TranscriptImage, int)
 }
 
 // viewKey names one stateful transcript element, prefixed for a secondary
@@ -341,6 +344,8 @@ func (tr *transcript) options(c *ui.Context, copy func(*ui.Context, string, stri
 			}
 		},
 		OnOpenAttachment: openAttachment,
+		Images:           tr.images,
+		OnOpenImage:      tr.onOpenImage,
 		OnOpenFile:       tr.onOpenFile,
 	}
 }

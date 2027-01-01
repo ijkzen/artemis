@@ -3,12 +3,11 @@ package ui
 import (
 	"context"
 	"fmt"
-	"io"
-	"os"
 	"runtime"
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/ijkzen/artemis/internal/clientkit"
 	"github.com/ijkzen/artemis/internal/clientui"
 	"github.com/ijkzen/artemis/internal/clientui/icons"
 )
@@ -18,18 +17,18 @@ import (
 // a text-like chip opens the side pane's attachment preview tab. A draft's
 // attachment reads its local path; a sent one fetches the server's copy.
 
-// attachmentMaxBytes is the server's decoded-upload bound; a viewer's read
-// stops there, as the upload did.
-const attachmentMaxBytes = 20 << 20
-
 // attachmentRef names one attachment a viewer can open: the server
 // reference a sent or uploaded chip carries, or the local path a draft
 // holds until its session exists.
 type attachmentRef struct {
-	name string
-	mime string
-	id   string
-	path string
+	name      string
+	mime      string
+	id        string
+	path      string
+	imagePath string
+	url       string
+	// data is already-fetched original bytes reused from the thumbnail cache.
+	data []byte
 	// thumb is the chip's decoded image when it has one, which opens the
 	// viewer without a fetch.
 	thumb *ui.Bitmap
@@ -55,7 +54,87 @@ func (r attachmentRef) key() string {
 	if r.id != "" {
 		return "att:" + r.id
 	}
-	return "att:local:" + r.path
+	if r.path != "" {
+		return "att:local:" + r.path
+	}
+	return "att:src:" + r.imagePath + "|" + r.url
+}
+
+// imageStore lazily creates the transcript thumbnail cache backed by the
+// active server connection.
+func (d *Desktop) imageStore() *clientui.ImageStore {
+	if d.imgStore == nil {
+		d.imgStore = clientui.NewImageStore(d.fetchTranscriptImage)
+	}
+	return d.imgStore
+}
+
+func transcriptImageViewerRef(img clientui.TranscriptImage) attachmentRef {
+	name := img.Name
+	if name == "" {
+		name = img.Alt
+	}
+	return attachmentRef{
+		name: name, mime: img.Mime, id: img.AttachmentID,
+		imagePath: img.Path, url: img.URL,
+	}
+}
+
+func (d *Desktop) hydrateTranscriptImageRefs(refs []attachmentRef) {
+	cache := d.imageStore()
+	for i, ref := range refs {
+		if len(ref.data) == 0 {
+			refs[i].data = cache.CachedBytes(clientui.TranscriptImage{
+				AttachmentID: ref.id, Path: ref.imagePath, URL: ref.url,
+			})
+		}
+	}
+}
+
+// openTranscriptImages opens the Markdown lightbox on a clicked image group.
+func (d *Desktop) openTranscriptImages(images []clientui.TranscriptImage, index int) {
+	if len(images) == 0 || index < 0 || index >= len(images) {
+		return
+	}
+	refs := make([]attachmentRef, len(images))
+	for i, img := range images {
+		refs[i] = transcriptImageViewerRef(img)
+	}
+	d.hydrateTranscriptImageRefs(refs)
+	d.openImageViewer(refs, index)
+}
+
+func (d *Desktop) fetchTranscriptImage(img clientui.TranscriptImage) ([]byte, error) {
+	server, proj, hasSession := d.activeSession()
+	if !hasSession {
+		return nil, fmt.Errorf("ui: no open session to fetch %s from", img.Name)
+	}
+	conn := server.Connection()
+	loader := clientui.ImageSourceLoader{
+		AllowLocalFileRead: true,
+		Attachment: func(id string) ([]byte, error) {
+			content, err := conn.GetAttachment(context.Background(), id)
+			if err != nil {
+				return nil, fmt.Errorf("ui: fetch attachment %s: %w", id, err)
+			}
+			return content.Data, nil
+		},
+		Workspace: func(p string) ([]byte, error) {
+			scope := clientkit.FileScope{Root: proj.Session.Directory, SessionID: string(proj.Session.ID)}
+			content, err := conn.GetWorkspaceFileMedia(context.Background(), proj.Session.WorkspaceID, p, scope)
+			if err != nil && scope.Root != "" {
+				// Absolute paths inside another approved project root (e.g. the
+				// main checkout while viewing a worktree session) resolve under
+				// the workspace's default root.
+				content, err = conn.GetWorkspaceFileMedia(context.Background(), proj.Session.WorkspaceID, p)
+			}
+			if err != nil {
+				return nil, err
+			}
+			return content.Data, nil
+		},
+	}
+	return loader.Load(img)
 }
 
 // openComposerAttachment opens one composer chip's viewer: a picture in
@@ -91,25 +170,32 @@ func (d *Desktop) openTranscriptAttachment(rowID string, att clientui.Transcript
 		refs := []attachmentRef{transcriptRef(att)}
 		index := 0
 		if _, session, ok := d.activeSession(); ok {
-			refs = make([]attachmentRef, 0, len(session.Messages))
+			gallery := make([]attachmentRef, 0, len(session.Messages))
 			for _, message := range session.Messages {
 				if string(message.ID) != rowID {
 					continue
 				}
 				for _, item := range message.Attachments {
+					if clientui.AttachmentViewOf(item.Filename, item.Mime) != clientui.AttachmentViewImage {
+						continue
+					}
 					ref := transcriptRef(clientui.TranscriptAttachment{
 						ID:   string(item.ID),
 						Name: item.Filename,
 						Mime: item.Mime,
 					})
 					if ref.id == att.ID {
-						index = len(refs)
+						index = len(gallery)
 					}
-					refs = append(refs, ref)
+					gallery = append(gallery, ref)
 				}
 				break
 			}
+			if len(gallery) > 0 {
+				refs = gallery
+			}
 		}
+		d.hydrateTranscriptImageRefs(refs)
 		d.openImageViewer(refs, index)
 	case clientui.AttachmentViewText:
 		d.openTextPane(transcriptRef(att))
@@ -119,6 +205,9 @@ func (d *Desktop) openTranscriptAttachment(rowID string, att clientui.Transcript
 // openImageViewer opens the lightbox on refs[index], resetting the zoom
 // the earlier open held, and starts the shown image's bytes.
 func (d *Desktop) openImageViewer(refs []attachmentRef, index int) {
+	if len(refs) == 0 || index < 0 || index >= len(refs) {
+		return
+	}
 	d.attViewerGen++
 	items := make([]clientui.LightboxItem, len(refs))
 	for i, ref := range refs {
@@ -193,20 +282,16 @@ func (d *Desktop) ensureLightboxImage(index int) {
 // loadAttachmentBytes reads one attachment's bytes: the local file a draft
 // keeps, or the server's copy of a sent one. It runs off the UI thread.
 func (d *Desktop) loadAttachmentBytes(ref attachmentRef) ([]byte, error) {
+	if len(ref.data) > 0 {
+		return ref.data, nil
+	}
 	if ref.path != "" {
-		file, err := os.Open(ref.path)
-		if err != nil {
-			return nil, fmt.Errorf("ui: open attachment %s: %w", ref.name, err)
-		}
-		defer func() { _ = file.Close() }()
-		data, err := io.ReadAll(io.LimitReader(file, attachmentMaxBytes+1))
-		if err != nil {
-			return nil, fmt.Errorf("ui: read attachment %s: %w", ref.name, err)
-		}
-		if len(data) > attachmentMaxBytes {
-			return nil, fmt.Errorf("ui: attachment %s exceeds %d bytes", ref.name, attachmentMaxBytes)
-		}
-		return data, nil
+		return clientui.ReadLocalImageFile(ref.path)
+	}
+	if ref.imagePath != "" || ref.url != "" {
+		return d.fetchTranscriptImage(clientui.TranscriptImage{
+			AttachmentID: ref.id, Path: ref.imagePath, URL: ref.url, Name: ref.name, Mime: ref.mime,
+		})
 	}
 	if ref.id == "" {
 		return nil, fmt.Errorf("ui: attachment %s carries no reference", ref.name)

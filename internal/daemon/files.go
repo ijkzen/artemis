@@ -1,12 +1,14 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
 	"io"
 	"io/fs"
 	"net/http"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -208,4 +210,70 @@ func (h *Handler) GetWorkspaceFileContent(ctx context.Context, params protocol.G
 		out.NextCursor = protocol.NewOptString(encodeFileCursor(next))
 	}
 	return out, nil
+}
+
+// maxWorkspaceImageBytes bounds one image read by the media endpoint; it
+// matches the attachment upload bound so a preview cannot exhaust memory.
+const maxWorkspaceImageBytes = 20 << 20
+
+// workspaceImageExtensions are the formats MyGo's DecodeImage and ParseSVG
+// decode without another conversion step.
+var workspaceImageExtensions = map[string]bool{
+	".png": true, ".jpg": true, ".jpeg": true, ".gif": true,
+	".webp": true, ".bmp": true, ".svg": true,
+}
+
+// GetWorkspaceFileMedia implements GET /api/v1/workspaces/{id}/files/media:
+// it serves raw image bytes through the same read-only path jail as file
+// text, so transcript previews work over remote and relayed links without
+// exposing a general binary file channel.
+func (h *Handler) GetWorkspaceFileMedia(ctx context.Context, params protocol.GetWorkspaceFileMediaParams) (protocol.GetWorkspaceFileMediaOK, error) {
+	workspace, err := h.store.GetWorkspace(ctx, string(params.ID))
+	if err != nil {
+		return protocol.GetWorkspaceFileMediaOK{}, notFound(err, "workspace_not_found", "workspace not found")
+	}
+	root, err := h.resolveWorkspaceFileRoot(ctx, workspace, params.Root.Or(""), string(params.SessionID.Or("")))
+	if err != nil {
+		return protocol.GetWorkspaceFileMediaOK{}, err
+	}
+	jail, err := filesJail(root)
+	if err != nil {
+		return protocol.GetWorkspaceFileMediaOK{}, err
+	}
+	path := strings.TrimSpace(params.Path)
+	if path == "" || strings.ContainsRune(path, '\x00') {
+		return protocol.GetWorkspaceFileMediaOK{}, filesPathError()
+	}
+	if !workspaceImageExtensions[strings.ToLower(filepath.Ext(path))] {
+		return protocol.GetWorkspaceFileMediaOK{}, apierr.New(http.StatusBadRequest,
+			apierr.TypeInvalidRequest, "unsupported_image", "file is not a supported image format")
+	}
+	target, err := jail.Resolve(path)
+	if err != nil || !target.Exists || target.IsDir || target.External {
+		return protocol.GetWorkspaceFileMediaOK{}, filesPathError()
+	}
+	file, info, err := target.Open()
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return protocol.GetWorkspaceFileMediaOK{}, notFound(err, "file_not_found", "file not found")
+		}
+		return protocol.GetWorkspaceFileMediaOK{}, err
+	}
+	defer func() { _ = file.Close() }()
+	if !info.Mode().IsRegular() {
+		return protocol.GetWorkspaceFileMediaOK{}, filesPathError()
+	}
+	if info.Size() > maxWorkspaceImageBytes {
+		return protocol.GetWorkspaceFileMediaOK{}, apierr.New(http.StatusRequestEntityTooLarge,
+			apierr.TypePayloadTooLarge, "image_too_large", "image exceeds the 20 MiB preview bound")
+	}
+	data, err := io.ReadAll(io.LimitReader(file, maxWorkspaceImageBytes+1))
+	if err != nil {
+		return protocol.GetWorkspaceFileMediaOK{}, err
+	}
+	if int64(len(data)) > maxWorkspaceImageBytes {
+		return protocol.GetWorkspaceFileMediaOK{}, apierr.New(http.StatusRequestEntityTooLarge,
+			apierr.TypePayloadTooLarge, "image_too_large", "image exceeds the 20 MiB preview bound")
+	}
+	return protocol.GetWorkspaceFileMediaOK{Data: bytes.NewReader(data)}, nil
 }

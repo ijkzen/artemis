@@ -740,6 +740,17 @@ type Invoker interface {
 	//
 	// GET /api/v1/workspaces/{id}/files/content
 	GetWorkspaceFileContent(ctx context.Context, params GetWorkspaceFileContentParams) (*WorkspaceFileContent, error)
+	// GetWorkspaceFileMedia invokes getWorkspaceFileMedia operation.
+	//
+	// Reads one image file inside an approved workspace or session root as raw bytes for transcript
+	// thumbnails and lightbox previews, so a remote or relayed client never has to read the server's
+	// filesystem directly. At most 20 MiB and image extensions only. Errors: `404 workspace_not_found`,
+	// `400 invalid_path` when the path leaves the approved root or names a directory,
+	// `400 unsupported_image` when the extension is not an image, `413 image_too_large` past the byte
+	// bound.
+	//
+	// GET /api/v1/workspaces/{id}/files/media
+	GetWorkspaceFileMedia(ctx context.Context, params GetWorkspaceFileMediaParams) (GetWorkspaceFileMediaOK, error)
 	// GetWorkspaceOverview invokes getWorkspaceOverview operation.
 	//
 	// Get a workspace and its managed-work counts.
@@ -7964,6 +7975,168 @@ func (c *Client) sendGetWorkspaceFileContent(ctx context.Context, params GetWork
 
 	stage = "DecodeResponse"
 	result, err := decodeGetWorkspaceFileContentResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// GetWorkspaceFileMedia invokes getWorkspaceFileMedia operation.
+//
+// Reads one image file inside an approved workspace or session root as raw bytes for transcript
+// thumbnails and lightbox previews, so a remote or relayed client never has to read the server's
+// filesystem directly. At most 20 MiB and image extensions only. Errors: `404 workspace_not_found`,
+// `400 invalid_path` when the path leaves the approved root or names a directory,
+// `400 unsupported_image` when the extension is not an image, `413 image_too_large` past the byte
+// bound.
+//
+// GET /api/v1/workspaces/{id}/files/media
+func (c *Client) GetWorkspaceFileMedia(ctx context.Context, params GetWorkspaceFileMediaParams) (GetWorkspaceFileMediaOK, error) {
+	res, err := c.sendGetWorkspaceFileMedia(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendGetWorkspaceFileMedia(ctx context.Context, params GetWorkspaceFileMediaParams) (res GetWorkspaceFileMediaOK, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("getWorkspaceFileMedia"),
+		semconv.HTTPRequestMethodKey.String("GET"),
+		semconv.URLTemplateKey.String("/api/v1/workspaces/{id}/files/media"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, GetWorkspaceFileMediaOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [3]string
+	pathParts[0] = "/api/v1/workspaces/"
+	{
+		// Encode "id" parameter.
+		e := uri.NewPathEncoder(uri.PathEncoderConfig{
+			Param:   "id",
+			Style:   uri.PathStyleSimple,
+			Explode: false,
+		})
+		if err := func() error {
+			if unwrapped := string(params.ID); true {
+				return e.EncodeValue(conv.StringToString(unwrapped))
+			}
+			return nil
+		}(); err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		encoded, err := e.Result()
+		if err != nil {
+			return res, errors.Wrap(err, "encode path")
+		}
+		pathParts[1] = encoded
+	}
+	pathParts[2] = "/files/media"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeQueryParams"
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "path" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "path",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			return e.EncodeValue(conv.StringToString(params.Path))
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "root" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "root",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Root.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "sessionID" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "sessionID",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.SessionID.Get(); ok {
+				if unwrapped := string(val); true {
+					return e.EncodeValue(conv.StringToString(unwrapped))
+				}
+				return nil
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
+
+	stage = "DecodeResponse"
+	result, err := decodeGetWorkspaceFileMediaResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}

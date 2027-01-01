@@ -249,6 +249,8 @@ func (d *Desktop) subagentSessionPane(c *ui.Context, childID string, width float
 	}
 	state.transcript.copied = func(id string) bool { return d.transcriptCopied[id] }
 	state.transcript.onOpenFile = d.openTranscriptFilePreview
+	state.transcript.images = d.imageStore()
+	state.transcript.onOpenImage = d.openTranscriptImages
 	state.transcript.view(c, width, d.copyTranscript, d.subagentTranscriptAttachment(proj))
 }
 
@@ -265,6 +267,9 @@ func (d *Desktop) subagentTranscriptAttachment(proj clientcore.SessionProjection
 					continue
 				}
 				for _, item := range message.Attachments {
+					if clientui.AttachmentViewOf(item.Filename, item.Mime) != clientui.AttachmentViewImage {
+						continue
+					}
 					ref := transcriptRef(clientui.TranscriptAttachment{
 						ID:   string(item.ID),
 						Name: item.Filename,
@@ -277,6 +282,10 @@ func (d *Desktop) subagentTranscriptAttachment(proj clientcore.SessionProjection
 				}
 				break
 			}
+			if len(refs) == 0 {
+				refs = []attachmentRef{transcriptRef(att)}
+			}
+			d.hydrateTranscriptImageRefs(refs)
 			d.openImageViewer(refs, index)
 		case clientui.AttachmentViewText:
 			d.openTextPane(transcriptRef(att))

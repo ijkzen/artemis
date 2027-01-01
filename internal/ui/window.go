@@ -148,6 +148,8 @@ func (d *Desktop) view(c *ui.Context) {
 									d.staleNotice(c)
 								} else {
 									d.transcript.onOpenFile = d.openTranscriptFilePreview
+									d.transcript.images = d.imageStore()
+									d.transcript.onOpenImage = d.openTranscriptImages
 									d.transcript.view(c, d.contentWidth, d.copyTranscript, d.openTranscriptAttachment)
 								}
 								d.sheetNoticeView(c)

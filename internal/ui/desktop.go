@@ -228,6 +228,9 @@ type Desktop struct {
 	attRefs          []attachmentRef
 	attLightbox      clientui.LightboxState
 	paneAtt          map[string]*paneAttachment
+	// imgStore caches transcript image thumbnails and recently fetched raw
+	// bytes so opening a thumbnail in the lightbox reuses its download.
+	imgStore *clientui.ImageStore
 	// paneFiles holds the fetch state of open workspace file preview tabs,
 	// keyed by workspace ID + NUL + relative path (mu-guarded map; fields on UI thread).
 	paneFiles map[string]*paneWorkspaceFile

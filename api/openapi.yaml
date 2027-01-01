@@ -533,6 +533,40 @@ paths:
                 $ref: "#/components/schemas/WorkspaceFileContent"
         default:
           $ref: "#/components/responses/Error"
+  /api/v1/workspaces/{id}/files/media:
+    parameters:
+      - $ref: "#/components/parameters/WorkspaceRootQuery"
+      - $ref: "#/components/parameters/SessionContextQuery"
+      - $ref: "#/components/parameters/WorkspaceID"
+    get:
+      operationId: getWorkspaceFileMedia
+      summary: Read image bytes from a workspace
+      description: |
+        Reads one image file inside an approved workspace or session root as
+        raw bytes for transcript thumbnails and lightbox previews, so a remote
+        or relayed client never has to read the server's filesystem directly.
+        At most 20 MiB and image extensions only. Errors: `404
+        workspace_not_found`, `400 invalid_path` when the path leaves the
+        approved root or names a directory, `400 unsupported_image` when the
+        extension is not an image, `413 image_too_large` past the byte bound.
+      parameters:
+        - name: path
+          in: query
+          required: true
+          description: The image file to read, inside the approved root or an absolute path inside it.
+          schema:
+            type: string
+            maxLength: 4096
+      responses:
+        "200":
+          description: The raw image bytes.
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        default:
+          $ref: "#/components/responses/Error"
   /api/v1/workspaces/{id}/files/search:
     parameters:
       - $ref: "#/components/parameters/WorkspaceID"
