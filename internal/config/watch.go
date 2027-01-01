@@ -355,7 +355,7 @@ func (m *Manager) watchLoop() {
 	defer reconcile.Stop()
 
 	dirty := map[string]bool{}
-	candidates := map[string]string{}
+	stability := watchStability{candidates: map[string]string{}}
 	// sourceReady reports whether a dirty key's source fingerprint has stayed
 	// unchanged across one full debounce window relative to the last committed
 	// fingerprint. Non-atomic writers truncate a file before writing it; only a
@@ -365,16 +365,7 @@ func (m *Manager) watchLoop() {
 		m.mu.Lock()
 		prev, seen := m.fingerprints[key]
 		m.mu.Unlock()
-		if seen && prev == fp {
-			delete(candidates, key)
-			return false, false
-		}
-		if prevCand, ok := candidates[key]; ok && prevCand == fp {
-			delete(candidates, key)
-			return true, false
-		}
-		candidates[key] = fp
-		return false, true
+		return stability.check(key, fp, prev, seen)
 	}
 	var timer *time.Timer
 	var timerC <-chan time.Time
@@ -492,7 +483,7 @@ func (m *Manager) watchLoop() {
 					watched := m.watched[key]
 					m.mu.Unlock()
 					if !watched {
-						delete(candidates, key)
+						stability.forget(key)
 						continue
 					}
 					ready, wait := sourceReady(key)
@@ -528,4 +519,30 @@ func (m *Manager) fingerprintChanged(key string) bool {
 	previous, seen := m.fingerprints[key]
 	m.fingerprints[key] = fingerprint
 	return seen && previous != fingerprint
+}
+
+// watchStability tracks candidate source fingerprints across debounce ticks.
+// A changed fingerprint is promoted to ready only when it is identical at two
+// consecutive ticks separated by a full debounce window; reverting to the
+// committed fingerprint (or to another intermediate fingerprint) never
+// promotes an intermediate state.
+type watchStability struct {
+	candidates map[string]string
+}
+
+func (s *watchStability) forget(key string) {
+	delete(s.candidates, key)
+}
+
+func (s *watchStability) check(key, current, committed string, seenCommitted bool) (ready, wait bool) {
+	if seenCommitted && committed == current {
+		delete(s.candidates, key)
+		return false, false
+	}
+	if prevCand, ok := s.candidates[key]; ok && prevCand == current {
+		delete(s.candidates, key)
+		return true, false
+	}
+	s.candidates[key] = current
+	return false, true
 }
