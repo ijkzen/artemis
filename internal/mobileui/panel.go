@@ -14,7 +14,7 @@ import (
 // The context panel: one tabbed surface, two placements. On a phone it opens
 // as a bottom sheet; on a tablet it is the resizable right pane. Both use the
 // same per-workspace open-tab set and active tab, kept in memory like the
-// desktop side pane, and the same launcher when all tabs are closed.
+// desktop side pane, and default to the single launcher ("new tab") tab.
 
 const (
 	mobilePanelTabReview   = "review"
@@ -126,7 +126,7 @@ func (m *Mobile) syncMobilePanelWorkspace() {
 	m.panelWorkspaceKey = ws
 	tabs, saved := m.panelTabsByWS[ws]
 	if !saved || tabs == nil {
-		tabs = []string{mobilePanelTabReview, mobilePanelTabFiles}
+		tabs = []string{mobilePanelTabLauncher}
 	}
 	m.panelTabs = append([]string(nil), tabs...)
 	active := m.panelTabByWS[ws]

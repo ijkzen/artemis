@@ -286,7 +286,7 @@ func PaneStrip(c *ui.Context, width float32, tabs []PaneTab, active int, opts Pa
 						// its own tab) and only shows on the active tab or
 						// pointer hover, just like desktop without touch hover.
 						outer := ui.ButtonBase(c.Key(btnKey)).Width(tabW).Height(PaneTouchTarget).
-							Shrink(0).Padding(0).Justify(ui.Center).AlignItems(ui.Center).Label(tab.Title)
+							Shrink(0).Padding(0).Justify(ui.Center).AlignItems(ui.Center).Role(ui.RoleTab).Label(tab.Title)
 						showClose := selected || outer.Hovered()
 						hot := outer.Pressed() || outer.Hovered()
 						outer.Children(func() {
@@ -341,7 +341,7 @@ func PaneStrip(c *ui.Context, width float32, tabs []PaneTab, active int, opts Pa
 						Width(tabW).Height(PaneTabHeight).Shrink(0).Radius(8).
 						BorderWidth(1).BorderColor(ui.Transparent).
 						Padding(0, PaneTabInsetRight).PaddingLeft(PaneTabInsetX).
-						Justify(ui.Start).AlignItems(ui.Center).Clip().Label(tab.Title)
+						Justify(ui.Start).AlignItems(ui.Center).Clip().Role(ui.RoleTab).Label(tab.Title)
 					switch {
 					case selected:
 						el.Background(paneSelectedFill(t))

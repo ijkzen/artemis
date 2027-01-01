@@ -23,15 +23,15 @@ func TestMobilePanelStripActiveCloseAndOverviewReopen(t *testing.T) {
 	mf.openSessionByTitle("Strip Session")
 
 	mf.press("session-panel-toggle")
-	mf.waitTree(10*time.Second, "the panel strip with review tab and overview button", func(s *treeSnapshot) bool {
-		return s.byKey("pt-select-review") != nil && s.byKey("pt-select-files") != nil &&
+	mf.waitTree(10*time.Second, "the panel strip with only the default launcher tab and overview button", func(s *treeSnapshot) bool {
+		return s.byKey("pt-select-launcher") != nil && s.byKey("panel-launch-files") != nil &&
+			s.byKey("pt-select-review") == nil && s.byKey("pt-select-files") == nil &&
 			s.byLabel("Search tabs") != nil && s.byKey("panel-close") == nil
 	})
 
-	// The header toggle opens on the launcher; select Review so its active
-	// close target is shown.
-	mf.press("pt-select-review")
-	mf.waitTree(5*time.Second, "Review tab active after selecting it", func(s *treeSnapshot) bool {
+	// Open Review from the launcher's entry so its active close target is shown.
+	mf.press("panel-launch-review")
+	mf.waitTree(5*time.Second, "Review tab active after picking it from the launcher", func(s *treeSnapshot) bool {
 		return s.byKey("panel-close") == nil && s.byKey("pt-select-review") != nil
 	})
 
@@ -51,8 +51,8 @@ func TestMobilePanelStripActiveCloseAndOverviewReopen(t *testing.T) {
 	mf.waitTree(5*time.Second, "Review tab to close from the strip's close target", func(s *treeSnapshot) bool {
 		return s.byKey("pt-select-review") == nil
 	})
-	if s := mf.client.tree(mf.winID); s.byKey("pt-select-files") == nil {
-		t.Fatalf("closing Review also removed Files tab")
+	if s := mf.client.tree(mf.winID); s.byKey("pt-select-launcher") == nil {
+		t.Fatalf("closing Review also removed launcher tab")
 	}
 
 	// Open overview inside the phone's modal sheet and find the closed tab

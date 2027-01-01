@@ -30,7 +30,13 @@ func hasPanelTab(tabs []string, kind string) bool {
 func TestMobilePanelStripTouchSpecAndOverviewHistory(t *testing.T) {
 	h := newMobileHarness(t)
 	tt := h.tt
+	// Seed a two-tab set (Review + Files, no launcher) so the two-tab width
+	// math below is independent of the workspace's default launcher tab.
 	h.m.openMobilePanelTab(mobilePanelTabFiles)
+	h.m.mu.Lock()
+	h.m.panelTabs = []string{mobilePanelTabFiles}
+	h.m.storePanelTabsLocked()
+	h.m.mu.Unlock()
 	h.m.openMobilePanelTab(mobilePanelTabReview)
 	auditSettle(tt, auditMotionPrefs)
 	for i := 0; i < 3; i++ {
@@ -44,11 +50,11 @@ func TestMobilePanelStripTouchSpecAndOverviewHistory(t *testing.T) {
 	if tog, exists := tt.Access("Close panel"); exists {
 		t.Fatalf("phone sheet still shows the close panel toggle: %+v", tog.Bounds)
 	}
-	files, ok := tt.AccessByRole(ui.RoleButton, "Files")
+	files, ok := tt.AccessByRole(ui.RoleTab, "Files")
 	if !ok {
 		t.Fatalf("Files tab button missing: %q", tt.Texts())
 	}
-	review, ok := tt.AccessByRole(ui.RoleButton, "Review")
+	review, ok := tt.AccessByRole(ui.RoleTab, "Review")
 	if !ok {
 		t.Fatalf("Review tab button missing")
 	}
@@ -202,8 +208,12 @@ func TestTabletPanelStripFloorsAndPinsPlus(t *testing.T) {
 	h.m.panelOpen = true
 	h.m.panelWidth = 240
 	h.m.mu.Unlock()
-	h.m.openMobilePanelTab(mobilePanelTabFiles)
 	h.m.openMobilePanelTab(mobilePanelTabReview)
+	h.m.mu.Lock()
+	h.m.panelTabs = []string{mobilePanelTabReview, mobilePanelTabFiles}
+	h.m.panelTab = mobilePanelTabReview
+	h.m.storePanelTabsLocked()
+	h.m.mu.Unlock()
 	auditSettle(tt, auditMotionPrefs)
 	for i := 0; i < 3; i++ {
 		tt.Frame()
@@ -233,7 +243,7 @@ func TestTabletPanelStripFloorsAndPinsPlus(t *testing.T) {
 	// The horizontal viewport auto-keeps the active tab (Review) fully
 	// visible, so Review's AccessInfo width is unclipped and must equal the
 	// 60 floor; equal tab widths follow from shared paneTabLayout.
-	review, ok := tt.AccessByRole(ui.RoleButton, "Review")
+	review, ok := tt.AccessByRole(ui.RoleTab, "Review")
 	if !ok {
 		t.Fatalf("tablet Review tab missing")
 	}
@@ -268,14 +278,24 @@ func launcherRowRect(tt *ui.Tester, label string) (ui.Rect, bool) {
 }
 
 // TestMobileSessionHeaderPanelToggleOpensLauncher protects the header's
-// right-sidebar icon contract: clicking it opens the phone sheet on the
-// launcher ("new tab") page offering Files and Review, and clicking it
-// again toggles the panel closed rather than re-opening a review tab.
+// right-sidebar icon contract: a fresh workspace defaults to the single
+// launcher ("new tab") tab (not pre-opened Review and Files tabs), clicking
+// the header icon opens the phone sheet on that launcher offering Files and
+// Review entries, and clicking it again toggles the panel closed rather than
+// re-opening a review tab.
 func TestMobileSessionHeaderPanelToggleOpensLauncher(t *testing.T) {
 	t.Parallel()
 	h := newMobileHarness(t)
 	tt := h.tt
 	tt.Frame()
+
+	h.m.mu.Lock()
+	defaultTabs := append([]string(nil), h.m.panelTabs...)
+	defaultActive := h.m.panelTab
+	h.m.mu.Unlock()
+	if len(defaultTabs) != 1 || defaultTabs[0] != mobilePanelTabLauncher || defaultActive != mobilePanelTabLauncher {
+		t.Fatalf("fresh workspace default tabs = %v active = %q, want only launcher", defaultTabs, defaultActive)
+	}
 
 	if err := tt.Click("Toggle side pane"); err != nil {
 		t.Fatalf("click header panel toggle: %v", err)
@@ -299,6 +319,11 @@ func TestMobileSessionHeaderPanelToggleOpensLauncher(t *testing.T) {
 	}, "the header toggle to open the phone sheet on the launcher with Files and Review")
 	if _, ok := tt.Access("Close panel"); ok {
 		t.Fatalf("phone sheet renders the top-right close icon")
+	}
+
+	// Only the launcher tab is open in the strip before picking an entry.
+	if _, ok := tt.AccessByRole(ui.RoleTab, "Review"); ok {
+		t.Fatalf("Review tab was pre-opened alongside the default launcher")
 	}
 
 	// Tapping the launcher's Review button opens the Review tab.
