@@ -36,6 +36,20 @@ func (s *stepStream) Next(ctx context.Context) (provider.Event, error) {
 }
 func (s *stepStream) Close() error { return nil }
 
+// closeNotifyStream notifies on Close as well as stream events: cancellation
+// between Stream() returning and the first Next() aborts before reading Next
+// and only closes the stream.
+type closeNotifyStream struct {
+	provider.Stream
+	onClose func()
+}
+
+func (s *closeNotifyStream) Close() error {
+	err := s.Stream.Close()
+	s.onClose()
+	return err
+}
+
 func stepsFromEvents(gate <-chan struct{}, respectCtx bool, events ...provider.Event) *stepStream {
 	out := &stepStream{steps: make([]func(context.Context) (provider.Event, error), len(events))}
 	for i, ev := range events {
@@ -823,13 +837,17 @@ func TestSessionAndWorkspaceCleanupCancelExtraction(t *testing.T) {
 					return textStream("主任务完成。")
 				}
 				once.Do(func() { close(started) })
-				return &stepStream{steps: []func(context.Context) (provider.Event, error){
-					func(ctx context.Context) (provider.Event, error) {
-						<-ctx.Done()
-						onceCancel.Do(func() { close(cancelled) })
-						return nil, ctx.Err()
-					},
-				}}
+				notifyDone := func() { onceCancel.Do(func() { close(cancelled) }) }
+				return &closeNotifyStream{
+					Stream: &stepStream{steps: []func(context.Context) (provider.Event, error){
+						func(ctx context.Context) (provider.Event, error) {
+							<-ctx.Done()
+							notifyDone()
+							return nil, ctx.Err()
+						},
+					}},
+					onClose: notifyDone,
+				}
 			}
 			fx := newMemFixture(t, model, nil)
 			promptAndWaitNewExec(t, fx.store, fx.runtime, fx.session, "触发后台提取以测试删除取消行为", "")
