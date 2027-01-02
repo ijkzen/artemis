@@ -65,8 +65,16 @@ func sanitizeFailure(message string) string {
 }
 
 // persistTimeout bounds a durable write made while flushing an interrupted
-// execution. The write context is detached from the canceled request context.
-const persistTimeout = 5 * time.Second
+// execution. The write context is detached from the canceled request
+// context. The budget starts when the append is called, and the store's
+// writeMu serializes writers per store — its queue wait is part of the
+// budget by design, so the number must cover a burst of concurrent
+// sessions turning over at once, not just one fsync: a slow disk still
+// fails the write itself through the DSN's busy_timeout, while a too-short
+// budget failed a successful turn's bookkeeping as internal_error once
+// queueing outlasted it (observed on a slow -race runner with eight
+// concurrent subagent turns).
+const persistTimeout = 30 * time.Second
 
 // turnFailure is a terminal failure of one turn.
 type turnFailure struct {
