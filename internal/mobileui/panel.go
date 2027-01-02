@@ -126,7 +126,7 @@ func (m *Mobile) syncMobilePanelWorkspace() {
 	m.storePanelTabsLocked()
 	m.panelWorkspaceKey = ws
 	tabs, saved := m.panelTabsByWS[ws]
-	if !saved || tabs == nil {
+	if !saved {
 		tabs = []string{mobilePanelTabLauncher}
 	}
 	m.panelTabs = append([]string(nil), tabs...)
@@ -142,8 +142,7 @@ func (m *Mobile) syncMobilePanelWorkspace() {
 		if len(m.panelTabs) > 0 {
 			active = m.panelTabs[0]
 		} else {
-			m.panelTabs = []string{mobilePanelTabLauncher}
-			active = mobilePanelTabLauncher
+			active = ""
 		}
 	}
 	m.panelTab = active
@@ -171,23 +170,12 @@ func (m *Mobile) closeMobilePanelTab(index int) {
 	kind := m.panelTabs[index]
 	wsKey := m.panelWorkspaceKey
 	m.rememberClosedPanelTabLocked(kind)
-	if kind == mobilePanelTabLauncher && len(m.panelTabs) == 1 {
-		m.panelTabs = nil
-		m.panelTab = ""
-		m.panelOpen = false
-		m.storePanelTabsLocked()
-		if m.panelTabsByWS != nil {
-			m.panelTabsByWS[m.panelWorkspaceKey] = nil
-		}
-		m.mu.Unlock()
-		m.updateSessionFocus()
-		return
-	}
 	m.panelTabs = append(append([]string(nil), m.panelTabs[:index]...), m.panelTabs[index+1:]...)
 	switch {
 	case len(m.panelTabs) == 0:
-		m.panelTabs = []string{mobilePanelTabLauncher}
-		m.panelTab = mobilePanelTabLauncher
+		m.panelTabs = nil
+		m.panelTab = ""
+		m.panelOpen = false
 	default:
 		activeFound := false
 		for _, t := range m.panelTabs {

@@ -253,8 +253,8 @@ func (d *Desktop) activatePaneTab(index int) {
 }
 
 // closePaneTab removes the tab at an index and keeps a sensible active:
-// the removed tab's successor moves into its place, and the last tab's
-// close reopens the launcher so the pane is never bare. An attachment
+// the removed tab's successor moves into its place, and closing the last
+// tab closes the pane instead of opening a replacement tab. An attachment
 // preview's fetch state goes with its tab.
 func (d *Desktop) closePaneTab(index int) {
 	d.mu.Lock()
@@ -279,15 +279,9 @@ func (d *Desktop) closePaneTab(index int) {
 	d.paneTabs = append(d.paneTabs[:index], d.paneTabs[index+1:]...)
 	switch {
 	case len(d.paneTabs) == 0:
-		if kind == paneTabLauncher {
-			// Even the launcher is gone: the pane closes.
-			d.paneOpen = false
-			d.mu.Unlock()
-			d.updateSessionFocus()
-			return
-		}
-		d.paneTabs = []string{paneTabLauncher}
+		d.paneTabs = nil
 		d.paneActive = 0
+		d.paneOpen = false
 	case index < d.paneActive:
 		d.paneActive--
 	case index == d.paneActive:

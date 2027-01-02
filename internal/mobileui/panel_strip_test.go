@@ -352,3 +352,67 @@ func TestMobileSessionHeaderPanelToggleOpensLauncher(t *testing.T) {
 		t.Fatalf("reopening did not land on the launcher tab")
 	}
 }
+
+// TestMobileCloseLastPanelTabHidesPanel verifies closing the last tab on
+// either mobile placement (phone sheet or tablet right pane) closes the
+// panel without creating a launcher tab, stays empty across workspace
+// switches, and reopens onto a fresh launcher from the header toggle.
+func TestMobileCloseLastPanelTabHidesPanel(t *testing.T) {
+	t.Parallel()
+	h := newMobileHarness(t)
+	h.m.openMobilePanelTab(mobilePanelTabReview)
+	h.m.mu.Lock()
+	launcherIdx := -1
+	for i, kind := range h.m.panelTabs {
+		if kind == mobilePanelTabLauncher {
+			launcherIdx = i
+			break
+		}
+	}
+	h.m.mu.Unlock()
+	if launcherIdx >= 0 {
+		h.m.closeMobilePanelTab(launcherIdx)
+	}
+	h.m.mu.Lock()
+	onlyReview := len(h.m.panelTabs) == 1 && h.m.panelTabs[0] == mobilePanelTabReview
+	h.m.mu.Unlock()
+	if !onlyReview {
+		t.Fatalf("setup did not isolate review tab: %v", h.m.panelTabs)
+	}
+
+	h.m.closeMobilePanelTab(0)
+	h.m.mu.Lock()
+	open := h.m.panelOpen
+	tabs := append([]string(nil), h.m.panelTabs...)
+	active := h.m.panelTab
+	h.m.mu.Unlock()
+	if open || len(tabs) != 0 || active != "" {
+		t.Fatalf("after last tab close: open=%v tabs=%v active=%q, want closed empty panel", open, tabs, active)
+	}
+
+	h.m.mu.Lock()
+	currentWS := h.m.panelWorkspaceKey
+	h.m.panelWorkspaceKey = "other-workspace"
+	h.m.panelTabs = []string{mobilePanelTabFiles}
+	h.m.panelTab = mobilePanelTabFiles
+	h.m.mu.Unlock()
+	h.m.syncMobilePanelWorkspace()
+	h.m.mu.Lock()
+	tabsAfterSwitch := append([]string(nil), h.m.panelTabs...)
+	savedOther := append([]string(nil), h.m.panelTabsByWS["other-workspace"]...)
+	h.m.mu.Unlock()
+	if len(tabsAfterSwitch) != 0 {
+		t.Fatalf("returning to %q resurrected launcher tabs: %v", currentWS, tabsAfterSwitch)
+	}
+	if len(savedOther) != 1 || savedOther[0] != mobilePanelTabFiles {
+		t.Fatalf("other workspace tab set not stored: %v", savedOther)
+	}
+
+	h.m.togglePanelLauncher()
+	h.m.mu.Lock()
+	reopened := h.m.panelOpen && h.m.panelTab == mobilePanelTabLauncher
+	h.m.mu.Unlock()
+	if !reopened {
+		t.Fatalf("header toggle after last-tab close did not reopen on launcher")
+	}
+}

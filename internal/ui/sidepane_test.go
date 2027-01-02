@@ -248,10 +248,11 @@ func TestSidePaneStripFollowsTheMeasuredSpec(t *testing.T) {
 	}
 }
 
-// TestSidePaneTabLifecycleWalksTheLauncher walks the tab model's states:
-// a launcher click opens the tool's tab, closing the last tab returns the
-// launcher, and closing the launcher closes the pane.
-func TestSidePaneTabLifecycleWalksTheLauncher(t *testing.T) {
+// TestSidePaneTabLifecycleClosesOnLastTab walks the tab model's states:
+// a launcher click opens the tool's tab, closing the last content tab
+// closes the pane without opening a launcher, and reopening from the
+// header toggle starts the launcher again.
+func TestSidePaneTabLifecycleClosesOnLastTab(t *testing.T) {
 	h := newDesktopHarness(t)
 	tt := h.tt
 	h.d.mu.Lock()
@@ -261,7 +262,8 @@ func TestSidePaneTabLifecycleWalksTheLauncher(t *testing.T) {
 	awaitPanel(t, h, func(tt *ui.Tester) bool { return tt.HasText("Open") },
 		"the launcher to show")
 
-	// A launcher tool opens its tab and activates it.
+	// A launcher tool opens its tab and activates it; close the launcher
+	// tab so only the review tab remains.
 	if err := tt.Click("Review"); err != nil {
 		t.Fatalf("open the review tool: %v", err)
 	}
@@ -270,32 +272,45 @@ func TestSidePaneTabLifecycleWalksTheLauncher(t *testing.T) {
 	if got := h.d.paneActiveKind(); got != paneTabReview {
 		t.Errorf("active tab = %q, want review", got)
 	}
+	h.d.mu.Lock()
+	launcherIdx := -1
+	for i, k := range h.d.paneTabs {
+		if k == paneTabLauncher {
+			launcherIdx = i
+			break
+		}
+	}
+	h.d.mu.Unlock()
+	if launcherIdx >= 0 {
+		h.d.closePaneTab(launcherIdx)
+	}
+	awaitPanel(t, h, func(tt *ui.Tester) bool {
+		h.d.mu.Lock()
+		defer h.d.mu.Unlock()
+		return len(h.d.paneTabs) == 1 && h.d.paneTabs[0] == paneTabReview
+	}, "only the review tab to remain")
 
-	// Closing the review tab leaves the launcher as the active tab.
+	// Closing the last tab closes the pane without creating a launcher.
 	if err := tt.Click("Close Review"); err != nil {
 		t.Fatalf("close the review tab: %v", err)
-	}
-	awaitPanel(t, h, func(tt *ui.Tester) bool { return tt.HasText("New tab") },
-		"the launcher to come back")
-	if got := h.d.paneActiveKind(); got != paneTabLauncher {
-		t.Errorf("active tab after close = %q, want launcher", got)
-	}
-
-	// Closing the launcher closes the pane.
-	if err := tt.Click("Close New tab"); err != nil {
-		t.Fatalf("close the launcher: %v", err)
 	}
 	awaitPanel(t, h, func(tt *ui.Tester) bool {
 		_, ok := tt.Access("Side pane")
 		return !ok
-	}, "the pane to close")
-	if h.d.paneOpenNow() {
-		t.Errorf("the pane is still open after its last tab closed")
+	}, "the pane to close with its last tab")
+	h.d.mu.Lock()
+	tabsAfterClose := append([]string(nil), h.d.paneTabs...)
+	h.d.mu.Unlock()
+	if h.d.paneOpenNow() || len(tabsAfterClose) != 0 {
+		t.Fatalf("after last tab close: open=%v tabs=%v, want closed and no tabs", h.d.paneOpenNow(), tabsAfterClose)
 	}
-	// The header carries the toggle again once the pane is closed.
+
+	// The header toggle reopens the pane on a fresh launcher tab.
 	if err := tt.Click("Toggle side pane"); err != nil {
 		t.Fatalf("click the header toggle after close: %v", err)
 	}
+	awaitPanel(t, h, func(tt *ui.Tester) bool { return tt.HasText("Open") },
+		"the header toggle to reopen on the launcher")
 }
 
 // TestSidePaneReviewFetchesAndExpands covers the review tab's data flow:
