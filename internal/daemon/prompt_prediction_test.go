@@ -141,7 +141,10 @@ func TestPromptPredictionHTTPAndClientKitEndToEnd(t *testing.T) {
 	}
 	sid := sess.ID
 
-	waitSucceeded := func() int64 {
+	// Queue delivery lets CreatePrompt return before the actor claims the new
+	// inbox item; until then sync still reports the previous succeeded execution
+	// and idle session. Anchor on a new execution ID so we never sample turn N-1.
+	waitSucceeded := func(prevExecID protocol.ID) (int64, protocol.ID) {
 		t.Helper()
 		deadline := time.Now().Add(20 * time.Second)
 		for time.Now().Before(deadline) {
@@ -149,7 +152,7 @@ func TestPromptPredictionHTTPAndClientKitEndToEnd(t *testing.T) {
 			if err != nil {
 				t.Fatalf("GetSessionSync: %v", err)
 			}
-			if sv.Execution.Set {
+			if sv.Execution.Set && sv.Execution.Value.ID != prevExecID {
 				st := sv.Execution.Value.Status
 				if st == protocol.ExecutionStatusFailed || st == protocol.ExecutionStatusInterrupted {
 					t.Fatalf("execution failed/interrupted: %s", st)
@@ -157,14 +160,14 @@ func TestPromptPredictionHTTPAndClientKitEndToEnd(t *testing.T) {
 				if st == protocol.ExecutionStatusSucceeded && len(sv.Questions) == 0 {
 					// Ensure session status settled to idle in projection.
 					if string(sv.Session.Status) != "busy" {
-						return sv.Watermark
+						return sv.Watermark, sv.Execution.Value.ID
 					}
 				}
 			}
 			time.Sleep(15 * time.Millisecond)
 		}
 		t.Fatal("session did not reach idle succeeded")
-		return 0
+		return 0, ""
 	}
 	sendPrompt := func(text string) {
 		if _, err := env.api.CreatePrompt(ctx, &protocol.PromptRequest{
@@ -177,7 +180,7 @@ func TestPromptPredictionHTTPAndClientKitEndToEnd(t *testing.T) {
 
 	// Turn 1: too little context — suppress_no_context and zero model calls.
 	sendPrompt("first-prompt")
-	wm1 := waitSucceeded()
+	wm1, exec1 := waitSucceeded("")
 	r1, err := env.conn.PredictPrompt(ctx, string(sid), wm1)
 	if err != nil || r1.Decision != "suppress_no_context" {
 		t.Fatalf("after turn 1: %+v err=%v, want suppress_no_context", r1, err)
@@ -188,7 +191,7 @@ func TestPromptPredictionHTTPAndClientKitEndToEnd(t *testing.T) {
 
 	// Turn 2: show + candidate + requestID echo, and zero durable side effects.
 	sendPrompt("second-prompt")
-	wm2 := waitSucceeded()
+	wm2, _ := waitSucceeded(exec1)
 	res, err := env.conn.PredictPrompt(ctx, string(sid), wm2)
 	if err != nil || res.Decision != "show" || len(res.Candidates) != 2 || res.Candidates[0].Text != "run the tests" {
 		t.Fatalf("after turn 2 clientkit result = %+v err=%v, want show [run the tests]", res, err)
