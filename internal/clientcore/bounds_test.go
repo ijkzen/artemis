@@ -109,6 +109,154 @@ func padSeq(i int) string {
 	return fmt.Sprintf("%012d", i)
 }
 
+// heavyAttachment is one attachment whose declared size dwarfs both client
+// budgets: a phone photo the client never retains — only its metadata.
+func heavyAttachment() protocol.Attachment {
+	return protocol.Attachment{
+		ID:       "att_0192f3a0-7b1c-7d2e-8f3a-0000000000c1",
+		Filename: "shot.png",
+		Mime:     "image/png",
+		Size:     3 << 20,
+		SHA256:   "sha256:0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+		Kind:     protocol.AttachmentKindImage,
+	}
+}
+
+// heavyAttachmentMessage is the user prompt that carries it.
+func heavyAttachmentMessage() protocol.Message {
+	return protocol.Message{
+		ID:          "msg_0192f3a0-7b1c-7d2e-8f3a-0000000000c2",
+		Role:        protocol.MessageRoleUser,
+		Text:        "read the heavy shot",
+		Status:      protocol.MessageStatusComplete,
+		Attachments: []protocol.Attachment{heavyAttachment()},
+		Created:     5,
+	}
+}
+
+// TestHeavyAttachmentSurvivesSyncAdoption proves the display budget weighs
+// what the client retains: a sync read whose user message declares more
+// attachment bytes than the whole per-session budget (a phone photo on the
+// 1 MiB mobile profile) still displays, with the older history intact.
+func TestHeavyAttachmentSurvivesSyncAdoption(t *testing.T) {
+	t.Parallel()
+
+	for _, profile := range []struct {
+		name   string
+		limits clientcore.Limits
+	}{
+		{"mobile", clientcore.MobileLimits()},
+		{"desktop", clientcore.DesktopLimits()},
+	} {
+		t.Run(profile.name, func(t *testing.T) {
+			fake := newFakeServer()
+			sync := emptySync(protocol.ID(testSession))
+			sync.Messages = []protocol.Message{
+				{ID: "msg_0192f3a0-7b1c-7d2e-8f3a-0000000000c0", Role: protocol.MessageRoleUser,
+					Text: "earlier prompt", Status: protocol.MessageStatusComplete, Created: 4},
+				heavyAttachmentMessage(),
+			}
+			fake.setSync(protocol.ID(testSession), sync)
+
+			core := clientcore.NewCore(clientcore.CoreConfig{Limits: profile.limits})
+			t.Cleanup(func() { _ = core.Close() })
+			server, err := core.Attach(testServer, clientkit.ConnectionConfig{
+				Endpoint:  "http://artemis.invalid",
+				Pin:       testPin,
+				Tokens:    clientkit.StaticToken("test-token"),
+				Transport: clientkit.NewHandlerTransport(fake),
+			})
+			if err != nil {
+				t.Fatalf("attach: %v", err)
+			}
+			mustFocusAndConnect(t, server, protocol.ID(testSession))
+
+			awaitCore(t, func() bool {
+				projection, ok := server.Session(protocol.ID(testSession))
+				return ok && len(projection.Messages) == 2
+			}, "the sync snapshot with the heavy attachment to adopt whole")
+		})
+	}
+}
+
+// TestHeavyAttachmentSurvivesEventReduce proves the same budget discipline on
+// the live path: a message.created carrying a multi-megabyte attachment stays
+// in the projection instead of evicting the window.
+func TestHeavyAttachmentSurvivesEventReduce(t *testing.T) {
+	t.Parallel()
+
+	fake := newFakeServer()
+	fake.setSync(protocol.ID(testSession), emptySync(protocol.ID(testSession)))
+
+	_, server := newCore(t, fake, nil)
+	mustFocusAndConnect(t, server, protocol.ID(testSession))
+
+	fake.publishLog(protocol.ID(testSession), durableEvent(protocol.EventMessageCreated,
+		protocol.MessageCreatedData{
+			MessageID: string(heavyAttachmentMessage().ID),
+			Role:      protocol.MessageRoleUser,
+			Text:      heavyAttachmentMessage().Text,
+			Attachments: []protocol.MessageAttachmentData{{
+				AttachmentID: string(heavyAttachment().ID),
+				Filename:     heavyAttachment().Filename,
+				MIME:         heavyAttachment().Mime,
+				Size:         heavyAttachment().Size,
+				SHA256:       heavyAttachment().SHA256,
+				Kind:         string(heavyAttachment().Kind),
+			}},
+		}, protocol.ID(testSession), 1, protocol.EventVersion1))
+
+	awaitCore(t, func() bool {
+		projection, ok := server.Session(protocol.ID(testSession))
+		if !ok {
+			return false
+		}
+		for _, message := range projection.Messages {
+			if message.ID == heavyAttachmentMessage().ID && len(message.Attachments) == 1 {
+				return true
+			}
+		}
+		return false
+	}, "the heavy-attachment message to survive the event reduce")
+}
+
+// TestByteBoundTrimsLongText proves the byte budget still bounds what the
+// client really retains: messages whose text alone exceeds the budget drop
+// from the oldest while the count bound is not what fires.
+func TestByteBoundTrimsLongText(t *testing.T) {
+	t.Parallel()
+
+	fake := newFakeServer()
+	fake.setSync(protocol.ID(testSession), emptySync(protocol.ID(testSession)))
+
+	_, server := newCore(t, fake, nil)
+	mustFocusAndConnect(t, server, protocol.ID(testSession))
+
+	// Three messages whose text totals ~1.5 MiB against the 2 MiB desktop
+	// byte budget, well under the 200-message count bound: only the byte
+	// bound can trim, and two whole messages still fit it.
+	total := clientcore.DesktopLimits().MessageBytesPerSession
+	text := strings.Repeat("x", int(total)/2-256)
+	for i := range 3 {
+		fake.publishLog(protocol.ID(testSession), durableEvent(protocol.EventMessageCreated,
+			protocol.MessageCreatedData{
+				MessageID: "msg_0192f3a0-7b1c-7d2e-8f3a-" + padSeq(i),
+				Role:      protocol.MessageRoleUser,
+				Text:      text,
+			}, protocol.ID(testSession), int64(i+1), protocol.EventVersion1))
+	}
+	awaitCore(t, func() bool {
+		projection, ok := server.Session(protocol.ID(testSession))
+		if !ok {
+			return false
+		}
+		if len(projection.Messages) != 2 {
+			return false
+		}
+		return string(projection.Messages[0].ID) == "msg_0192f3a0-7b1c-7d2e-8f3a-"+padSeq(1)
+	}, "the byte bound to keep the newest two messages")
+}
+
 // TestSummaryBoundKeepsFiveHundred proves the summary list keeps at most 500
 // sessions per server, dropping the oldest.
 func TestSummaryBoundKeepsFiveHundred(t *testing.T) {

@@ -255,8 +255,10 @@ func copyProjection(in *SessionProjection) SessionProjection {
 }
 
 // messageBytes approximates a message's retained size: its text, its
-// reasoning and tool-call parts, its attachments' declared sizes, and a
-// constant for the metadata around them.
+// reasoning and tool-call parts, its attachments' metadata, and a constant
+// for the metadata around them. An attachment weighs only the metadata the
+// client keeps — the bytes stay server-side, so their declared size would
+// evict messages a phone (1 MiB budget) can display.
 func messageBytes(message protocol.Message) int64 {
 	size := int64(len(message.Text)) + 128
 	for _, part := range message.Reasoning {
@@ -272,7 +274,8 @@ func messageBytes(message protocol.Message) int64 {
 		}
 	}
 	for _, attachment := range message.Attachments {
-		size += attachment.Size
+		size += int64(len(attachment.ID)+len(attachment.Filename)+
+			len(attachment.Mime)+len(attachment.SHA256)+len(attachment.Kind)) + 64
 	}
 	return size
 }
