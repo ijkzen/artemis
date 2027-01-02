@@ -268,14 +268,14 @@ func (s *ServerCore) ReplyPermission(ctx context.Context, session, request proto
 		result <- ReplyResult{Err: ErrReplyInFlight}
 		return result
 	}
-	state, ok := s.sessions[session]
-	if !ok || findPermission(&state.projection, request) == nil {
+	ap, ok := s.asks[session]
+	if !ok || findPermission(&ap.proj, request) == nil {
 		s.mu.Unlock()
 		result <- ReplyResult{Err: ErrAskNotPending}
 		return result
 	}
 	s.replyLocks[key] = struct{}{}
-	state.projection.markReplying(request)
+	ap.proj.markReplying(request)
 	s.mu.Unlock()
 	s.core.changed()
 
@@ -283,8 +283,8 @@ func (s *ServerCore) ReplyPermission(ctx context.Context, session, request proto
 		s.runReplyPermission(ctx, session, request, decision, message, key, result)
 	}) {
 		s.mu.Lock()
-		if state := s.sessions[session]; state != nil {
-			state.projection.clearReplying(request)
+		if cur, ok := s.asks[session]; ok {
+			cur.proj.clearReplying(request)
 		}
 		delete(s.replyLocks, key)
 		s.mu.Unlock()
@@ -302,9 +302,9 @@ func (s *ServerCore) runReplyPermission(ctx context.Context, session, request pr
 		Message:  optString(message),
 	})
 	s.mu.Lock()
-	state := s.sessions[session]
-	if state != nil {
-		state.projection.clearReplying(request)
+	ap := s.asks[session]
+	if ap != nil {
+		ap.proj.clearReplying(request)
 	}
 	settle := ReplyResult{}
 	switch {
@@ -313,43 +313,41 @@ func (s *ServerCore) runReplyPermission(ctx context.Context, session, request pr
 		if reply != nil {
 			settle.SavedRules = append(settle.SavedRules, reply.SavedRules...)
 		}
-		if state != nil {
+		if ap != nil {
 			s.markSelfResolvedLocked(session, string(request))
-			removePermission(&state.projection, request)
+			removePermission(&ap.proj, request)
 		}
 	case isAPI(err, http.StatusConflict, "already_replied"):
 		settle.Outcome = ReplyAlreadyAnswered
 		settle.Winner = winnerFromDetails(err)
-		if state != nil {
+		if ap != nil {
 			s.markSelfResolvedLocked(session, string(request))
-			removePermission(&state.projection, request)
+			removePermission(&ap.proj, request)
 		}
 	case isAPI(err, http.StatusConflict, "always_not_available"):
 		settle.Outcome = ReplyAlwaysUnavailable
 		settle.Resources = stringList(err, "resources")
-		if state != nil {
-			state.projection.markAlwaysUnavailable(request)
+		if ap != nil {
+			ap.proj.markAlwaysUnavailable(request)
 		}
 	case isAPI(err, http.StatusNotFound, ""):
 		settle.Outcome = ReplyGone
-		if state != nil {
+		if ap != nil {
 			s.markSelfResolvedLocked(session, string(request))
-			removePermission(&state.projection, request)
+			removePermission(&ap.proj, request)
 		}
 	case isAPI(err, http.StatusForbidden, "policy_denied"):
 		settle.Outcome = ReplyPolicyDenied
-		if state != nil {
+		if ap != nil {
 			s.markSelfResolvedLocked(session, string(request))
-			removePermission(&state.projection, request)
+			removePermission(&ap.proj, request)
 		}
 	default:
 		settle.Err = err
 	}
-	if state != nil && settle.Err == nil {
+	if ap != nil && settle.Err == nil {
 		s.reconcileApprovalIntentLocked(session)
-	}
-	if state != nil && settle.Err == nil {
-		s.summaries.refresh(state.projection.Session, s.core.limits.SummariesPerServer)
+		s.pruneSessionAsksLocked(session)
 	}
 	delete(s.replyLocks, key)
 	s.mu.Unlock()
@@ -369,14 +367,14 @@ func (s *ServerCore) ReplyQuestion(ctx context.Context, session, question protoc
 		result <- ReplyResult{Err: ErrReplyInFlight}
 		return result
 	}
-	state, ok := s.sessions[session]
-	if !ok || findQuestion(&state.projection, question) == nil {
+	ap, ok := s.asks[session]
+	if !ok || findQuestion(&ap.proj, question) == nil {
 		s.mu.Unlock()
 		result <- ReplyResult{Err: ErrAskNotPending}
 		return result
 	}
 	s.replyLocks[key] = struct{}{}
-	state.projection.markReplying(question)
+	ap.proj.markReplying(question)
 	s.mu.Unlock()
 	s.core.changed()
 
@@ -384,8 +382,8 @@ func (s *ServerCore) ReplyQuestion(ctx context.Context, session, question protoc
 		s.runReplyQuestion(ctx, session, question, answers, dismissed, message, key, result)
 	}) {
 		s.mu.Lock()
-		if state := s.sessions[session]; state != nil {
-			state.projection.clearReplying(question)
+		if cur, ok := s.asks[session]; ok {
+			cur.proj.clearReplying(question)
 		}
 		delete(s.replyLocks, key)
 		s.mu.Unlock()
@@ -404,38 +402,39 @@ func (s *ServerCore) runReplyQuestion(ctx context.Context, session, question pro
 		Message:   optString(message),
 	})
 	s.mu.Lock()
-	state := s.sessions[session]
-	if state != nil {
-		state.projection.clearReplying(question)
+	ap := s.asks[session]
+	if ap != nil {
+		ap.proj.clearReplying(question)
 	}
 	settle := ReplyResult{}
 	switch {
 	case err == nil:
 		settle.Outcome = ReplyApplied
-		if state != nil {
+		if ap != nil {
 			s.markSelfResolvedLocked(session, string(question))
-			removeQuestion(&state.projection, question)
+			removeQuestion(&ap.proj, question)
 		}
 	case isAPI(err, http.StatusConflict, "already_replied"):
 		settle.Outcome = ReplyAlreadyAnswered
 		settle.Winner = winnerFromDetails(err)
-		if state != nil {
+		if ap != nil {
 			s.markSelfResolvedLocked(session, string(question))
-			removeQuestion(&state.projection, question)
+			removeQuestion(&ap.proj, question)
 		}
 	case isAPI(err, http.StatusNotFound, ""):
 		settle.Outcome = ReplyGone
-		if state != nil {
+		if ap != nil {
 			s.markSelfResolvedLocked(session, string(question))
-			removeQuestion(&state.projection, question)
+			removeQuestion(&ap.proj, question)
 		}
 	default:
 		// An invalid-answers 400 and every other failure leave the ask
 		// pending for a corrected answer.
 		settle.Err = err
 	}
-	if state != nil && settle.Err == nil {
+	if ap != nil && settle.Err == nil {
 		s.reconcileApprovalIntentLocked(session)
+		s.pruneSessionAsksLocked(session)
 	}
 	delete(s.replyLocks, key)
 	s.mu.Unlock()

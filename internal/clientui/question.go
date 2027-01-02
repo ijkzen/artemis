@@ -74,6 +74,9 @@ type QuestionCardOptions struct {
 	Replying bool
 	// Err shows the retry line under the rows.
 	Err string
+	// SourceLabel names the subagent session an aggregated ask belongs to;
+	// empty for asks from the open session itself.
+	SourceLabel string
 	// OnAnswer submits the index-aligned answers.
 	OnAnswer func(answers [][]string)
 	// OnDismiss skips the ask; the trimmed note rides the reply.
@@ -119,6 +122,9 @@ func QuestionCard(c *ui.Context, prompts []clientcore.QuestionPrompt, o Question
 		// ground outside the scroll.
 		ui.Scroll(c.Key("question-body")).MaxHeight(questionBodyMaxHeight(c, o, scale)).Shrink(1).MinHeight(0).Children(func() {
 			ui.Column(c).FillWidth().Gap(QuestionCardGap).Children(func() {
+				if o.SourceLabel != "" {
+					ui.Text(c, o.SourceLabel).FontSize(12 * scale).TextColor(t.TextMuted).SingleLine()
+				}
 				ui.Row(c).AlignItems(ui.Start).Gap(QuestionRowGapX).Wrap().Children(func() {
 					// The header chip is the prompt's short label, capped
 					// at 160 and truncated, as the reference's max-w-40

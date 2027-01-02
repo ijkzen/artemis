@@ -60,6 +60,7 @@ func (d *Desktop) approvalDockView(c *ui.Context) bool {
 				Replying:    sheetReplying(&proj, request),
 				Err:         errText,
 				Width:       width,
+				SourceLabel: subagentAskSourceLabel(c, server, proj.Session.ID, request.SessionID),
 				OnSubmit: func(index int) {
 					d.replyApproval(server, &proj, request, options[index].Decision, "")
 				},

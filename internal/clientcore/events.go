@@ -337,36 +337,6 @@ func (s *ServerCore) applyEventLocked(state *sessionState, envelope protocol.Eve
 		reason := protocol.NewOptInterruptReason(payload.Reason)
 		s.closeExecutionLocked(sp, protocol.ExecutionStatusInterrupted, reason, "", "", envelope)
 		s.core.fireAttention(s, session, AttentionExecutionInterrupted, "")
-	case *protocol.QuestionAskedData:
-		sp.upsertQuestion(wireQuestion(payload.Question))
-		s.reconcileApprovalIntentLocked(session)
-	case *protocol.QuestionRepliedData:
-		if !s.selfSettledLocked(session, payload.QuestionID) {
-			sp.recordQuestionResolution(payload)
-		}
-		removeQuestion(sp, protocol.ID(payload.QuestionID))
-		s.reconcileApprovalIntentLocked(session)
-	case *protocol.QuestionCancelledData:
-		sp.recordCancellation(protocol.ID(payload.QuestionID), payload.Reason)
-		removeQuestion(sp, protocol.ID(payload.QuestionID))
-		s.reconcileApprovalIntentLocked(session)
-	case *protocol.PermissionAskedData:
-		request := wirePermissionRequest(payload.Request)
-		sp.upsertPermission(request)
-		if request.Required {
-			sp.markAlwaysUnavailable(request.ID)
-		}
-		s.reconcileApprovalIntentLocked(session)
-	case *protocol.PermissionRepliedData:
-		if !s.selfSettledLocked(session, payload.RequestID) {
-			sp.recordPermissionResolution(payload)
-		}
-		removePermission(sp, protocol.ID(payload.RequestID))
-		s.reconcileApprovalIntentLocked(session)
-	case *protocol.PermissionCancelledData:
-		sp.recordCancellation(protocol.ID(payload.RequestID), payload.Reason)
-		removePermission(sp, protocol.ID(payload.RequestID))
-		s.reconcileApprovalIntentLocked(session)
 	case *protocol.TodoUpdatedData:
 		todos := make([]protocol.TodoItem, len(payload.Todos))
 		for i, item := range payload.Todos {
@@ -940,23 +910,6 @@ func removePermission(sp *SessionProjection, id protocol.ID) {
 	if sp.AlwaysUnavailable != nil {
 		delete(sp.AlwaysUnavailable, id)
 	}
-}
-
-// reconcileApprovalIntentLocked keeps the session's approval intent in step
-// with its pending asks: one fires while any ask is pending, and the last
-// resolution clears it. The caller holds the store lock.
-func (s *ServerCore) reconcileApprovalIntentLocked(session protocol.ID) {
-	state, ok := s.sessions[session]
-	if !ok {
-		s.core.clearAttentionKind(s.id, session, AttentionApproval)
-		return
-	}
-	sp := &state.projection
-	if len(sp.Permissions) > 0 || len(sp.Questions) > 0 {
-		s.core.fireAttention(s, session, AttentionApproval, firstRequestID(sp))
-		return
-	}
-	s.core.clearAttentionKind(s.id, session, AttentionApproval)
 }
 
 // firstRequestID names one pending ask, so a click can route to it.

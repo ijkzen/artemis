@@ -48,6 +48,7 @@ type fakeServer struct {
 	sessions    []protocol.Session
 	syncs       map[protocol.ID]*protocol.SessionSync
 	permissions map[protocol.ID][]protocol.PermissionRequest
+	questions   map[protocol.ID][]protocol.Question
 
 	feeds map[chan string]struct{}
 	logs  map[protocol.ID]map[chan string]struct{}
@@ -70,6 +71,7 @@ func newFakeServer() *fakeServer {
 		capabilities: []string{protocol.CapabilityWorktrees, protocol.CapabilityMCP},
 		syncs:        map[protocol.ID]*protocol.SessionSync{},
 		permissions:  map[protocol.ID][]protocol.PermissionRequest{},
+		questions:    map[protocol.ID][]protocol.Question{},
 		feeds:        map[chan string]struct{}{},
 		logs:         map[protocol.ID]map[chan string]struct{}{},
 		posts:        map[string][]string{},
@@ -91,6 +93,13 @@ func (f *fakeServer) setPermissions(id protocol.ID, list []protocol.PermissionRe
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.permissions[id] = list
+}
+
+// setQuestions scripts one session's pending question list.
+func (f *fakeServer) setQuestions(id protocol.ID, list []protocol.Question) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.questions[id] = list
 }
 
 // setSummaries scripts the session list.
@@ -260,6 +269,15 @@ func (f *fakeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		f.mu.Unlock()
 		writeJSON(w, http.StatusOK, map[string]any{"requests": permissions})
+	case strings.HasSuffix(path, "/questions"):
+		id := protocol.ID(strings.TrimSuffix(strings.TrimPrefix(path, "/api/v1/sessions/"), "/questions"))
+		f.mu.Lock()
+		questions := f.questions[id]
+		if questions == nil {
+			questions = []protocol.Question{}
+		}
+		f.mu.Unlock()
+		writeJSON(w, http.StatusOK, map[string]any{"questions": questions})
 	case strings.HasSuffix(path, "/log"):
 		id := protocol.ID(strings.TrimSuffix(strings.TrimPrefix(path, "/api/v1/sessions/"), "/log"))
 		f.mu.Lock()

@@ -43,6 +43,23 @@ func (c *Connection) Interrupt(ctx context.Context, id protocol.ID) error {
 	return c.postJSON(ctx, "/api/v1/sessions/"+url.PathEscape(string(id))+"/interrupt", nil, nil)
 }
 
+// ListPermissions reads one session's pending permission requests. Pending
+// asks are memory-only on the server, so a volatile feed reconnect or an
+// unfocused child session must refetch them rather than wait for replay.
+func (c *Connection) ListPermissions(ctx context.Context, id protocol.ID) (*protocol.PermissionRequestList, error) {
+	return c.fetchPermissions(ctx, id)
+}
+
+// ListQuestions reads one session's pending question requests.
+func (c *Connection) ListQuestions(ctx context.Context, id protocol.ID) (*protocol.QuestionList, error) {
+	var list protocol.QuestionList
+	path := "/api/v1/sessions/" + url.PathEscape(string(id)) + "/questions"
+	if err := c.getJSON(ctx, path, &list); err != nil {
+		return nil, err
+	}
+	return &list, nil
+}
+
 // ReplyPermission answers a pending permission request. Failures carry the
 // server's Error envelope: an *APIError with its status, code, and details.
 func (c *Connection) ReplyPermission(ctx context.Context, id, requestID protocol.ID, req *protocol.PermissionReplyRequest) (*protocol.PermissionReply, error) {

@@ -34,6 +34,7 @@
   "approval.reason.unanalyzable": "This command could not be analyzed",
   "approval.responseFailed": "Approval did not complete. Please retry.",
   "approval.showFullCommand": "Show full command",
+  "approval.subagentSource": "Subagent: {name}",
   "approval.title": "Permission required",
   "attachment.delete": "Delete the attachment",
   "attachment.deleting": "Deleting…",

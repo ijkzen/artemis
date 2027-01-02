@@ -105,6 +105,7 @@ func (s *ServerCore) applyStateChange(from, to clientkit.State) {
 		// published while it was down; invalidate every settings stamp once so
 		// open pages refetch the current server state.
 		s.bumpAllSettingsStampsLocked()
+		s.refetchChildAsksLocked()
 	}
 	s.mu.Unlock()
 	if lost || restored {
@@ -172,6 +173,7 @@ func (s *ServerCore) hookSummaries(ctx context.Context, list *protocol.SessionLi
 	s.enqueue(func() {
 		s.mu.Lock()
 		s.summaries.replace(list.Items, s.core.limits.SummariesPerServer)
+		s.refetchChildAsksLocked()
 		s.mu.Unlock()
 		s.core.changed()
 	})
@@ -189,6 +191,9 @@ func (s *ServerCore) hookSync(ctx context.Context, sync *protocol.SessionSync) {
 		state := s.sessionStateLocked(id)
 		previous, had := s.activity[id]
 		state.projection = projectionFromSync(sync, s.core.limits)
+		ap := s.sessionAsksLocked(id)
+		applyQuestionList(ap, sync.Questions)
+		ap.proj.Resolved = nil
 		state.turnBook = protocol.NewTurnTimingBookFromTimings(sync.TurnTimings)
 		state.projection.Activity = mergeSyncedActivity(previous, had, sync.Jobs,
 			sync.Subagents, sync.Subagents != nil, s.summaries.items, id)
@@ -215,15 +220,10 @@ func (s *ServerCore) hookPermissions(ctx context.Context, id protocol.ID, list *
 	}
 	s.enqueue(func() {
 		s.mu.Lock()
-		state := s.sessionStateLocked(id)
-		state.projection.Permissions = append([]protocol.PermissionRequest(nil), list.Requests...)
-		for _, request := range state.projection.Permissions {
-			if request.Required {
-				state.projection.markAlwaysUnavailable(request.ID)
-			}
-		}
-		state.projection.AlwaysUnavailable = retainRequestIDs(state.projection.AlwaysUnavailable, state.projection.Permissions)
+		ap := s.sessionAsksLocked(id)
+		applyPermissionList(ap, list.Requests)
 		s.reconcileApprovalIntentLocked(id)
+		s.pruneSessionAsksLocked(id)
 		s.mu.Unlock()
 		s.core.changed()
 	})
@@ -296,6 +296,17 @@ func (s *ServerCore) applyDeliveredEvent(envelope protocol.EventEnvelope) {
 	s.mu.Lock()
 	if envelope.Type == protocol.EventSessionUnreadChanged {
 		s.applyUnreadChangedLocked(envelope)
+		s.mu.Unlock()
+		s.core.changed()
+		return
+	}
+	if envelope.Type == protocol.EventSessionDeleted {
+		s.deleteSessionAsksLocked(session)
+	}
+	if isSessionAskEvent(envelope.Type) {
+		// Asks are reduced into the per-session ask store for EVERY session,
+		// focused or not, so a subagent's approval can reach its root's dock.
+		s.applyAskEventLocked(session, envelope)
 		s.mu.Unlock()
 		s.core.changed()
 		return
@@ -539,26 +550,6 @@ func (s *ServerCore) applySummaryLevelEventLocked(session protocol.ID, envelope 
 		setSummaryStatus(session, s, protocol.SessionStatusFailed, envelope)
 	case protocol.EventExecutionSucceeded, protocol.EventExecutionInterrupted:
 		setSummaryStatus(session, s, protocol.SessionStatusIdle, envelope)
-	case protocol.EventPermissionAsked:
-		// The pending asks are the server's memory-only state, so their
-		// events are transient on the feed: the intent rides the event,
-		// whatever wire shape carries it. Opening the session repairs the
-		// count from the projection's exact asks.
-		var asked protocol.PermissionAskedData
-		if decodeInto(envelope, &asked) {
-			s.core.fireAttention(s, session, AttentionApproval, protocol.ID(asked.Request.ID))
-		}
-	case protocol.EventQuestionAsked:
-		var asked protocol.QuestionAskedData
-		if decodeInto(envelope, &asked) {
-			s.core.fireAttention(s, session, AttentionApproval, protocol.ID(asked.Question.ID))
-		}
-	case protocol.EventPermissionReplied, protocol.EventPermissionCancelled,
-		protocol.EventQuestionReplied, protocol.EventQuestionCancelled:
-		// One ask's reply clears the session's intent; the summary level
-		// carries no ask count, and a still-live sibling ask re-fires only
-		// through a new event.
-		s.core.clearAttentionKind(s.id, session, AttentionApproval)
 	}
 	if durable {
 		switch envelope.Type {

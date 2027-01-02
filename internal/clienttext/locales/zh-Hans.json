@@ -34,6 +34,7 @@
   "approval.reason.unanalyzable": "该命令无法被解析",
   "approval.responseFailed": "审批未完成，请重试。",
   "approval.showFullCommand": "展开命令",
+  "approval.subagentSource": "子智能体：{name}",
   "approval.title": "需要权限",
   "attachment.delete": "删除附件",
   "attachment.deleting": "删除中…",

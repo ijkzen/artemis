@@ -58,6 +58,15 @@ type ServerCore struct {
 	// resolution record is for asks handled elsewhere, so the event for an
 	// ask this client settled records nothing.
 	selfResolved map[string]struct{}
+	// asks holds every session's own pending permissions and questions
+	// (plus their reply overlay) independent of focus: subagent sessions are
+	// rarely focused, yet their asks must reach the root session's dock.
+	// Session() merges a root session's family asks on read.
+	asks     map[protocol.ID]*sessionAsks
+	askDedup sessionState // transient/delivered event-ID dedupe for ask events
+	// parents caches known immutable ParentID links so grandchild asks still
+	// find their root after an intermediate child summary is deleted.
+	parents map[protocol.ID]protocol.ID
 
 	// cfgRevision is the newest config revision the feed reported. Settings
 	// pages compare their fetched data's revision against it to refetch
@@ -149,6 +158,8 @@ func newServerCore(core *Core, id string) *ServerCore {
 		interrupting: map[protocol.ID]struct{}{},
 		promptFlight: map[protocol.ID]struct{}{},
 		selfResolved: map[string]struct{}{},
+		asks:         map[protocol.ID]*sessionAsks{},
+		parents:      map[protocol.ID]protocol.ID{},
 	}
 }
 
@@ -390,7 +401,9 @@ func (s *ServerCore) Summaries() []protocol.Session {
 	return s.summaries.copy()
 }
 
-// Session copies one session's projection.
+// Session copies one session's projection. A root session's pending asks
+// include its descendant subagent sessions' asks so the root's dock answers
+// for the whole tree; each request keeps its own SessionID for replies.
 func (s *ServerCore) Session(id protocol.ID) (SessionProjection, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -398,7 +411,14 @@ func (s *ServerCore) Session(id protocol.ID) (SessionProjection, bool) {
 	if !ok {
 		return SessionProjection{}, false
 	}
-	return copyProjection(&state.projection), true
+	out := copyProjection(&state.projection)
+	asks := s.mergedAsksForViewLocked(id)
+	out.Questions = asks.Questions
+	out.Permissions = asks.Permissions
+	out.AlwaysUnavailable = asks.AlwaysUnavailable
+	out.ReplyingRequests = asks.ReplyingRequests
+	out.Resolved = asks.Resolved
+	return out, true
 }
 
 // SessionSyncError returns the terminal reason the focused session's initial

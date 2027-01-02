@@ -45,11 +45,12 @@ func (d *Desktop) questionDockView(c *ui.Context) bool {
 			AlignSelf(ui.Center)
 		row.Children(func() {
 			clientui.QuestionCard(c, question.Questions, clientui.QuestionCardOptions{
-				Draft:    draft,
-				Cursor:   &d.questionCursor,
-				Focus:    &d.questionFocus,
-				Replying: replying,
-				Err:      errText,
+				Draft:       draft,
+				Cursor:      &d.questionCursor,
+				Focus:       &d.questionFocus,
+				Replying:    replying,
+				Err:         errText,
+				SourceLabel: subagentAskSourceLabel(c, server, proj.Session.ID, question.SessionID),
 				OnAnswer: func(answers [][]string) {
 					d.answerQuestion(server, &proj, question, answers, false, "")
 				},

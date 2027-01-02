@@ -223,6 +223,9 @@ type ApprovalCardOptions struct {
 	// Width is the card's content width, for the command toggle's overflow
 	// estimate. Zero shows the toggle whenever the command clips.
 	Width float32
+	// SourceLabel names the subagent session an aggregated ask belongs to;
+	// empty for asks from the open session itself.
+	SourceLabel string
 }
 
 // ApprovalCard renders one permission ask as the reference's dock card:
@@ -245,8 +248,16 @@ func ApprovalCard(c *ui.Context, request clientcore.PermissionRequest,
 		// reference's space-y-4 group does.
 		ui.Column(c).Gap(ApprovalSectionGap).Children(func() {
 			scale := textScale(c)
-			ui.Text(c, msg(c, "approval.title", nil)).FontSize(14 * scale).FontWeight(500).
-				TextColor(t.TextMuted)
+			if o.SourceLabel != "" {
+				ui.Column(c).Gap(Space4).Children(func() {
+					ui.Text(c, msg(c, "approval.title", nil)).FontSize(14 * scale).FontWeight(500).
+						TextColor(t.TextMuted)
+					ui.Text(c, o.SourceLabel).FontSize(12 * scale).TextColor(t.TextMuted).SingleLine()
+				})
+			} else {
+				ui.Text(c, msg(c, "approval.title", nil)).FontSize(14 * scale).FontWeight(500).
+					TextColor(t.TextMuted)
+			}
 			if reason := approvalReason(c, request); reason != "" {
 				ui.Text(c, reason).FontSize(14 * scale).Wrap()
 			}

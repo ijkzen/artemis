@@ -46,6 +46,7 @@ func (m *Mobile) approvalCardView(c *ui.Context, server *clientcore.ServerCore,
 					FileOpen:    &m.approvalFileOpen,
 					Replying:    replying,
 					Err:         m.sheetError,
+					SourceLabel: subagentAskSourceLabel(c, server, proj.Session.ID, request.SessionID),
 					OnSubmit: func(index int) {
 						m.replyApproval(server, proj, request, options[index].Decision, "")
 					},

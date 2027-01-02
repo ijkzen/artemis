@@ -306,33 +306,38 @@ func TestBadgeMirrorsPendingState(t *testing.T) {
 	}
 }
 
-// A second session's approval intent, fired from the summary level, counts
-// in the workspace card and the switcher while the session is unfocused.
+// A subagent child session's approval ask counts on its ROOT session's badge
+// (the child itself has no session-list row to carry a badge). While the root
+// is focused its merged projection supplies the count; once unfocused, the
+// approval intent re-homed onto the root supplies it.
 func TestBadgeCountsUnfocusedIntents(t *testing.T) {
 	h := newMobileHarness(t)
 	h.openWorkspacesPage()
 
-	// The second summary session is unfocused; its permission.asked event
-	// rides the global feed as a transient event, the wire shape the real
-	// server's memory-only asks use.
-	h.fake.publish(wireTransientEnvelope("permission.asked", wireSession2,
-		`{"request":{"id":"per_0192f3a1-7b1c-7d2e-8f3a-123456789abc","sessionID":"`+wireSession2+`",`+
-			`"workspaceID":"`+wireWorkspace+`","toolCallID":"call_0192f3a1-7b1c-7d2e-8f3a-123456789abc",`+
-			`"tool":"bash","action":"bash","resources":[],"required":false,"reason":"rule","createdAt":11}}`))
-
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		h.tt.Frame()
-		counts := clientui.PendingBySession(h.server, h.m.Core())
-		if counts[wireSession2] == 1 {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the unfocused session's intent never counted: %v (intents %v)",
-				counts, h.m.Core().Attention())
-		}
-		time.Sleep(5 * time.Millisecond)
+	// wireSession2 in wireSummaries is the unfocused child of wireSession.
+	askEvent := func(id, callID string) {
+		h.fake.publish(wireTransientEnvelope("permission.asked", wireSession2,
+			`{"request":{"id":"`+id+`","sessionID":"`+wireSession2+`",`+
+				`"workspaceID":"`+wireWorkspace+`","toolCallID":"`+callID+`",`+
+				`"tool":"bash","action":"bash","resources":[],"required":false,"reason":"rule","createdAt":11}}`))
 	}
+	askEvent("per_0192f3a1-7b1c-7d2e-8f3a-123456789abc", "call_0192f3a1-7b1c-7d2e-8f3a-123456789abc")
+
+	awaitMobile(t, h.tt, func(*ui.Tester) bool {
+		counts := clientui.PendingBySession(h.server, h.m.Core())
+		return counts[wireSession] == 1 && counts[wireSession2] == 0
+	}, "the subagent's ask counted on the focused root's badge, never on the child")
+
+	// Unfocus the root too: now the ask's intent carries the count, and it
+	// must still land on the root session rather than the hidden child.
+	if err := h.server.SetFocus(nil); err != nil {
+		t.Fatalf("SetFocus(nil): %v", err)
+	}
+	askEvent("per_0192f3a1-7b1c-7d2e-8f3a-123456789abd", "call_0192f3a1-7b1c-7d2e-8f3a-123456789abd")
+	awaitMobile(t, h.tt, func(*ui.Tester) bool {
+		counts := clientui.PendingBySession(h.server, h.m.Core())
+		return counts[wireSession] == 1 && counts[wireSession2] == 0
+	}, "the unfocused root's intent badge carries the subagent asks")
 }
 
 // The tablet shell switches at 900 DIP: rail, sidebar, content, and a

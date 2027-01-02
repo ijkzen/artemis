@@ -3,6 +3,9 @@ package ui
 import (
 	"context"
 	"sort"
+	"strings"
+
+	"github.com/egoist/mygo/ui"
 
 	"github.com/ijkzen/artemis/internal/clientcore"
 	"github.com/ijkzen/artemis/internal/clientui"
@@ -154,7 +157,7 @@ func (d *Desktop) replyApproval(server *clientcore.ServerCore, proj *clientcore.
 	// A fresh attempt clears the last one's retry line.
 	d.sheetError = ""
 	d.mu.Unlock()
-	result := server.ReplyPermission(context.Background(), proj.Session.ID, request.ID, decision, note)
+	result := server.ReplyPermission(context.Background(), askOwnerSession(proj.Session.ID, request.SessionID), request.ID, decision, note)
 	go func() {
 		settle := <-result
 		d.onMain(func() { d.sheetReplySettled(settle) })
@@ -170,7 +173,7 @@ func (d *Desktop) answerQuestion(server *clientcore.ServerCore, proj *clientcore
 	}
 	d.sheetSent[string(question.ID)] = true
 	d.mu.Unlock()
-	result := server.ReplyQuestion(context.Background(), proj.Session.ID, question.ID,
+	result := server.ReplyQuestion(context.Background(), askOwnerSession(proj.Session.ID, question.SessionID), question.ID,
 		answers, dismissed, note)
 	go func() {
 		settle := <-result
@@ -223,6 +226,34 @@ func (d *Desktop) clearSheet() {
 	d.approvalFileOpen = false
 	d.sheetError = ""
 	d.mu.Unlock()
+}
+
+// askOwnerSession routes a reply to the session that owns the ask, falling
+// back to the open session only if a legacy fixture omitted SessionID.
+func askOwnerSession(openSession, askSession clientcore.ID) clientcore.ID {
+	if askSession != "" {
+		return askSession
+	}
+	return openSession
+}
+
+// subagentAskSourceLabel names the subagent behind an ask aggregated into the
+// root session's dock; empty when the ask belongs to the open session itself.
+func subagentAskSourceLabel(c *ui.Context, server *clientcore.ServerCore, openSession, askSession clientcore.ID) string {
+	if askSession == "" || askSession == openSession {
+		return ""
+	}
+	name := ""
+	for _, summary := range server.Summaries() {
+		if summary.ID == askSession {
+			name = strings.TrimSpace(summary.Title)
+			break
+		}
+	}
+	if name == "" {
+		return msg(c, "sidepane.subagent", nil)
+	}
+	return msg(c, "approval.subagentSource", map[string]any{"name": name})
 }
 
 // findSheetPermission locates one pending permission by ID.

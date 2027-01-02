@@ -3,6 +3,7 @@ package mobileui
 import (
 	"context"
 	"sort"
+	"strings"
 
 	"github.com/egoist/mygo/ui"
 
@@ -193,12 +194,13 @@ func (m *Mobile) questionCardView(c *ui.Context, server *clientcore.ServerCore,
 		ui.Column(c).Padding(clientui.Space16, clientui.Space16, clientui.Space24, clientui.Space16).
 			FillWidth().MaxHeight(askSheetMaxHeight(c)).Shrink(1).MinHeight(0).Children(func() {
 			clientui.QuestionCard(c, question.Questions, clientui.QuestionCardOptions{
-				Draft:    m.sheetDraft,
-				Density:  clientui.DensityComfortable,
-				Embedded: true,
-				Cursor:   &m.questionCursor,
-				Replying: replying,
-				Err:      m.sheetError,
+				Draft:       m.sheetDraft,
+				Density:     clientui.DensityComfortable,
+				Embedded:    true,
+				Cursor:      &m.questionCursor,
+				Replying:    replying,
+				Err:         m.sheetError,
+				SourceLabel: subagentAskSourceLabel(c, server, proj.Session.ID, question.SessionID),
 				OnAnswer: func(answers [][]string) {
 					m.answerQuestion(server, proj, question, answers, false, "")
 				},
@@ -237,6 +239,34 @@ func (m *Mobile) sheetNoticeView(c *ui.Context) {
 	})
 }
 
+// askOwnerSession routes a reply to the session that owns the ask, falling
+// back to the open session only if a legacy fixture omitted SessionID.
+func askOwnerSession(openSession, askSession clientcore.ID) clientcore.ID {
+	if askSession != "" {
+		return askSession
+	}
+	return openSession
+}
+
+// subagentAskSourceLabel names the subagent behind an ask aggregated into the
+// root session's sheet; empty when the ask belongs to the open session itself.
+func subagentAskSourceLabel(c *ui.Context, server *clientcore.ServerCore, openSession, askSession clientcore.ID) string {
+	if askSession == "" || askSession == openSession {
+		return ""
+	}
+	name := ""
+	for _, summary := range server.Summaries() {
+		if summary.ID == askSession {
+			name = strings.TrimSpace(summary.Title)
+			break
+		}
+	}
+	if name == "" {
+		return msg(c, "sidepane.subagent", nil)
+	}
+	return msg(c, "approval.subagentSource", map[string]any{"name": name})
+}
+
 // replyApproval sends one approval reply through the core's overlay and
 // settles the card on the result. A failure leaves the ask pending; the
 // card shows the retry line until the next attempt.
@@ -244,7 +274,7 @@ func (m *Mobile) replyApproval(server *clientcore.ServerCore, proj *clientcore.S
 	request clientcore.PermissionRequest, decision clientcore.Decision, note string) {
 	m.markSheetSent(string(request.ID))
 	m.sheetError = ""
-	result := server.ReplyPermission(context.Background(), proj.Session.ID, request.ID, decision, note)
+	result := server.ReplyPermission(context.Background(), askOwnerSession(proj.Session.ID, request.SessionID), request.ID, decision, note)
 	go func() {
 		settle := <-result
 		m.onMain(func() { m.sheetReplySettled(settle) })
@@ -256,7 +286,7 @@ func (m *Mobile) answerQuestion(server *clientcore.ServerCore, proj *clientcore.
 	question clientcore.Question, answers [][]string, dismissed bool, note string) {
 	m.markSheetSent(string(question.ID))
 	m.sheetError = ""
-	result := server.ReplyQuestion(context.Background(), proj.Session.ID, question.ID,
+	result := server.ReplyQuestion(context.Background(), askOwnerSession(proj.Session.ID, question.SessionID), question.ID,
 		answers, dismissed, note)
 	go func() {
 		settle := <-result
