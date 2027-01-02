@@ -739,10 +739,9 @@ func (co *composer) view(c *ui.Context, inset float32) {
 					co.attachmentChips(c)
 				}
 				co.syncPromptSuggestion()
-				editor = richtext.EditorBase(c, co.doc, richtext.EditorOptions{
+				editor = clientui.ComposerEditorBase(c, co.doc, richtext.EditorOptions{
 					Label:       msg(c, "composer.inputLabel", nil),
 					Placeholder: co.placeholder(c),
-					Font:        ui.Font{Size: 14, LineHeight: 1.5},
 					// A chat prompt takes no word-processor Markdown
 					// shortcuts.
 					NoMarkdown: true,
@@ -756,8 +755,7 @@ func (co *composer) view(c *ui.Context, inset float32) {
 					},
 					OnKey:     co.onKey,
 					OnCommand: co.onCommand,
-				}).Grow(1).MinHeight(40).MaxHeight(160).
-					Bind(&co.input)
+				}, &co.input)
 				ui.Row(c.Key("composer-actions")).Gap(8).AlignItems(ui.Center).Children(func() {
 					co.actionRow(c)
 				})

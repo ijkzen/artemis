@@ -970,10 +970,9 @@ func (co *mobileComposer) cardView(c *ui.Context, queueEntries []QueueEntry, fol
 			if s := co.suggestion.Display(co.draftEmptyForSuggestion()); s != "" {
 				co.promptSuggestionChip(c, s)
 			}
-			editor = richtext.EditorBase(c, co.doc, richtext.EditorOptions{
+			editor = clientui.ComposerEditorBase(c, co.doc, richtext.EditorOptions{
 				Label:       msg(c, "composer.inputLabel", nil),
 				Placeholder: co.placeholder(c),
-				Font:        ui.Font{Size: 14, LineHeight: 1.5},
 				NoMarkdown:  true,
 				TagStyle: func(tag string, s *ui.Span) {
 					if kind, _, ok := clientui.PromptTokenOfTag(tag); ok {
@@ -985,8 +984,7 @@ func (co *mobileComposer) cardView(c *ui.Context, queueEntries []QueueEntry, fol
 				// texts become attachments before the editor inserts.
 				OnKey:     co.onKey,
 				OnCommand: co.onCommand,
-			}).Grow(1).MinHeight(40).MaxHeight(160).
-				Bind(&co.input)
+			}, &co.input)
 			ui.Row(c.Key("composer-actions")).Gap(8).AlignItems(ui.Center).Children(func() {
 				co.actionRow(c, foldable, foldFaceOpacity)
 			})
