@@ -301,6 +301,7 @@
   "composer.slash.reloadFailed": "重载配置失败",
   "composer.slash.section.commands": "命令",
   "composer.slash.section.skills": "技能",
+  "composer.sendFailed": "消息发送失败：{error}",
   "composer.startFailed": "无法启动会话：{error}",
   "composer.steerHint": "立即发送并接管正在运行的回合",
   "composer.stop": "停止",

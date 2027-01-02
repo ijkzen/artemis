@@ -197,6 +197,9 @@ type composer struct {
 	// notice is a one-shot toast the next build shows, as the attachment
 	// limit's rejection: a toast can only be added while the view builds.
 	notice string
+	// noticeText is the same one-shot toast carrying pre-rendered text, for
+	// a failure whose detail the server supplied (notice holds a key).
+	noticeText string
 
 	// running marks a live execution: the primary button queues the draft
 	// as a message, and an empty draft's primary is stop.
@@ -320,6 +323,7 @@ func (co *composer) Reset() {
 	co.histSeen = ""
 	co.commaSeen = ""
 	co.notice = ""
+	co.noticeText = ""
 	co.todos = nil
 	co.todoOpen = false
 	co.todoReveal = false
@@ -619,6 +623,10 @@ func (co *composer) view(c *ui.Context, inset float32) {
 			Type:  "error",
 		})
 		co.notice = ""
+	}
+	if co.noticeText != "" {
+		c.AddToast(ui.Toast{Title: co.noticeText, Type: "error"})
+		co.noticeText = ""
 	}
 	// A draft change by any other means ends a history walk: the recalled
 	// text marks itself, so only an edit or a send lands here.

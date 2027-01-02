@@ -301,6 +301,7 @@
   "composer.slash.reloadFailed": "Configuration reload failed",
   "composer.slash.section.commands": "Commands",
   "composer.slash.section.skills": "Skills",
+  "composer.sendFailed": "Could not send the message: {error}",
   "composer.startFailed": "Could not start the session: {error}",
   "composer.steerHint": "Send now and steer the running turn",
   "composer.stop": "Stop",

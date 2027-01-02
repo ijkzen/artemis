@@ -2120,8 +2120,8 @@ func (d *Desktop) syncModels() {
 }
 
 // sendPrompt admits one prompt through the optimistic overlay and releases
-// the composer when the send settles. A draft has no session yet: its first
-// prompt creates the session and then sends.
+// the composer when the send settles. A refusal restores the draft — the
+// held-queue send's failure path behaves the same — and says why.
 func (d *Desktop) sendPrompt(text string, delivery clientcore.InboxDelivery, files []AttachedFile) {
 	if d.maybeConfirmHeldQueue(text, delivery, files) {
 		return
@@ -2133,6 +2133,7 @@ func (d *Desktop) sendPrompt(text string, delivery clientcore.InboxDelivery, fil
 	}
 	server, session, ok := d.activeSession()
 	if ok {
+		sessionID := string(session.Session.ID)
 		refs := make([]clientcore.AttachmentRef, 0, len(files))
 		for _, file := range files {
 			refs = append(refs, file.Ref)
@@ -2143,8 +2144,18 @@ func (d *Desktop) sendPrompt(text string, delivery clientcore.InboxDelivery, fil
 			Attachments: refs,
 		})
 		go func() {
-			<-result
-			d.onMain(func() { d.composer.sending = false })
+			settled := <-result
+			d.onMain(func() {
+				d.composer.sending = false
+				if settled.Err == nil || d.activeSessionID != sessionID {
+					// A session switch reset the composer to its new scope.
+					return
+				}
+				d.composer.noticeText = msgNow("composer.sendFailed", map[string]any{"error": settled.Err.Error()})
+				d.composer.RestoreDraft(text, nil)
+				d.composer.attachments = files
+				d.composer.focus()
+			})
 		}()
 		return
 	}

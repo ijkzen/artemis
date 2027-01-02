@@ -98,6 +98,7 @@ func (d *Desktop) runHeldQueueSend(st heldQueueSendState, disp clientcore.HeldQu
 					}
 				}
 			}
+			d.composer.noticeText = msgNow("composer.sendFailed", map[string]any{"error": res.Err.Error()})
 			d.restoreHeldQueueDraft(st)
 		})
 	}()

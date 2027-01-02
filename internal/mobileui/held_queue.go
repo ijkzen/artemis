@@ -90,6 +90,7 @@ func (m *Mobile) runHeldQueueSend(st heldQueueSendState, disp clientcore.HeldQue
 					}
 				}
 			}
+			m.composerError(msgNow("composer.sendFailed", map[string]any{"error": res.Err.Error()}))
 			m.restoreHeldQueueDraft(st)
 		})
 	}()
