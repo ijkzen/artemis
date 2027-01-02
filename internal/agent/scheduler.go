@@ -27,6 +27,9 @@ const (
 type wakeCmd struct {
 	sessionID   string
 	workspaceID string
+	// bypassItemID names one pending item allowed to run despite a paused
+	// queue (ZCode keepQueueAndSend); empty is an ordinary wake.
+	bypassItemID string
 }
 
 // resumeCmd asks the scheduler to start a recovery actor for a claimed
@@ -45,10 +48,11 @@ type doneCmd struct {
 }
 
 type scheduleCheckItem struct {
-	sessionID   string
-	workspaceID string
-	recovery    bool
-	gen         uint64
+	sessionID    string
+	workspaceID  string
+	recovery     bool
+	bypassItemID string
+	gen          uint64
 }
 
 type scheduleCheckResult struct {
@@ -61,16 +65,26 @@ type scheduleCheckResult struct {
 // in-memory state, mirroring legacy hasRunnable / canRecover precedence:
 //   - recovery (resumeCmd): starts unless InboxPaused (legacy canRecover).
 //   - non-recovery: pending move or compaction control wins first (even while
-//     paused or edit-locked, so execute can apply the control), then InboxPaused
-//     blocks, then at least one pending item not held by an edit lock.
+//     paused or edit-locked, so execute can apply the control). Otherwise a
+//     non-empty bypassItemID may run through InboxPaused when it is itself an
+//     unlocked pending item; all other cases stop at InboxPaused.
 //
 // Locks are evaluated NOW on the loop goroutine, never snapshotted in SQL.
-func scheduleItemRunnable(elig state.ScheduleEligibility, recovery bool, locks InboxLocks, sessionID string) bool {
+func scheduleItemRunnable(elig state.ScheduleEligibility, recovery bool, locks InboxLocks, sessionID string, bypassItemID ...string) bool {
 	if recovery {
 		return !elig.InboxPaused
 	}
 	if elig.MoveControl || elig.CompactionControl {
 		return true
+	}
+	if len(bypassItemID) > 0 && bypassItemID[0] != "" {
+		want := bypassItemID[0]
+		for _, itemID := range elig.PendingItemIDs {
+			if itemID == want && (locks == nil || locks.Held(sessionID, itemID) == "") {
+				return true
+			}
+		}
+		return false
 	}
 	if elig.InboxPaused {
 		return false
@@ -138,6 +152,7 @@ func (r *Runtime) loop() {
 	gen := map[string]uint64{}     // intent generation per tracked session (deleted when idle)
 	lastWS := map[string]string{}  // latest workspaceID for coalesced/requeued checks
 	recovering := map[string]bool{}
+	bypassItem := map[string]string{}
 	wokeWhileActive := map[string]bool{}
 	checkQueue := make([]scheduleCheckItem, 0, 64)
 	inflightChecks := 0
@@ -147,25 +162,28 @@ func (r *Runtime) loop() {
 	resultsCh := make(chan scheduleCheckResult, maxConcurrentScheduleChecks*4)
 
 	clearIdleMaps := func(sessionID string) {
-		// Transition to untracked idle: all four per-session bookkeeping maps
-		// are cleared together. recovering stays sticky across queued, probing
-		// and stale-requeue transitions and is consumed ONLY on an untracked
-		// idle transition (gen-matched result, r.Active skip, or shutdown),
-		// never at probe dispatch — so a mid-probe ordinary wake can never
-		// downgrade a pending resumeCmd recovery into a plain turn.
+		// Transition to untracked idle: all five per-session bookkeeping maps
+		// are cleared together. recovering and bypassItem stay sticky across
+		// queued, probing and stale-requeue transitions and are consumed ONLY
+		// on an untracked idle transition (gen-matched result, r.Active skip,
+		// or shutdown), never at probe dispatch.
 		delete(stateMap, sessionID)
 		delete(gen, sessionID)
 		delete(lastWS, sessionID)
 		delete(recovering, sessionID)
+		delete(bypassItem, sessionID)
 	}
 
-	enqueue := func(workspaceID, sessionID string, recovery bool) {
+	enqueue := func(workspaceID, sessionID string, recovery bool, bypassItemID string) {
 		// A newer intent supersedes any in-flight probe's generation. At most
 		// one queue entry and at most one in-flight probe per session.
 		gen[sessionID]++
 		lastWS[sessionID] = workspaceID
 		if recovery {
 			recovering[sessionID] = true
+		}
+		if bypassItemID != "" {
+			bypassItem[sessionID] = bypassItemID
 		}
 		switch stateMap[sessionID] {
 		case schedQueued:
@@ -177,7 +195,7 @@ func (r *Runtime) loop() {
 			return
 		default:
 			stateMap[sessionID] = schedQueued
-			checkQueue = append(checkQueue, scheduleCheckItem{sessionID: sessionID, workspaceID: workspaceID})
+			checkQueue = append(checkQueue, scheduleCheckItem{sessionID: sessionID, workspaceID: workspaceID, bypassItemID: bypassItem[sessionID]})
 		}
 	}
 
@@ -201,10 +219,11 @@ func (r *Runtime) loop() {
 			isRecovery := recovering[next.sessionID]
 			stateMap[next.sessionID] = schedProbing
 			item := scheduleCheckItem{
-				sessionID:   next.sessionID,
-				workspaceID: next.workspaceID,
-				recovery:    isRecovery,
-				gen:         gen[next.sessionID],
+				sessionID:    next.sessionID,
+				workspaceID:  next.workspaceID,
+				recovery:     isRecovery,
+				bypassItemID: bypassItem[next.sessionID],
+				gen:          gen[next.sessionID],
 			}
 			inflightChecks++
 			r.schedCheckWG.Add(1)
@@ -229,7 +248,9 @@ func (r *Runtime) loop() {
 			// latest generation and workspace (and any sticky recovering flag
 			// that was set by a resumeCmd while probing).
 			stateMap[sid] = schedQueued
-			checkQueue = append(checkQueue, scheduleCheckItem{sessionID: sid, workspaceID: lastWS[sid]})
+			checkQueue = append(checkQueue, scheduleCheckItem{
+				sessionID: sid, workspaceID: lastWS[sid], bypassItemID: bypassItem[sid],
+			})
 			return
 		}
 		// No newer intent since this probe was dispatched: authoritative
@@ -243,11 +264,11 @@ func (r *Runtime) loop() {
 			r.log.Warn("agent: read schedule eligibility", "session", sid, "error", res.err)
 			return
 		}
-		if scheduleItemRunnable(res.elig, recFlag, r.opts.Locks, sid) {
+		if scheduleItemRunnable(res.elig, recFlag, r.opts.Locks, sid, res.item.bypassItemID) {
 			// startActorMode atomically re-checks r.active, r.closed, r.paused
 			// and r.deleting under r.mu; execute also re-checks InboxPaused,
-			// pending items and edit locks inside the actor before delivery.
-			r.startActorMode(sid, res.item.workspaceID, recFlag)
+			// bypassItemID, pending items and edit locks inside the actor.
+			r.startActorMode(sid, res.item.workspaceID, recFlag, res.item.bypassItemID)
 		}
 	}
 
@@ -260,12 +281,12 @@ func (r *Runtime) loop() {
 				wokeWhileActive[cmd.sessionID] = true
 				return
 			}
-			enqueue(cmd.workspaceID, cmd.sessionID, false)
+			enqueue(cmd.workspaceID, cmd.sessionID, false, cmd.bypassItemID)
 		case resumeCmd:
 			if r.Active(cmd.sessionID) {
 				return
 			}
-			enqueue(cmd.workspaceID, cmd.sessionID, true)
+			enqueue(cmd.workspaceID, cmd.sessionID, true, "")
 		case doneCmd:
 			woke := wokeWhileActive[cmd.sessionID]
 			delete(wokeWhileActive, cmd.sessionID)
@@ -275,7 +296,7 @@ func (r *Runtime) loop() {
 			// schedules at most one off-loop eligibility check.
 			hold := cmd.pause && !woke
 			if !hold && !r.Active(cmd.sessionID) {
-				enqueue(cmd.workspaceID, cmd.sessionID, false)
+				enqueue(cmd.workspaceID, cmd.sessionID, false, "")
 			}
 		}
 	}

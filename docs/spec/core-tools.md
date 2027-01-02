@@ -143,7 +143,8 @@ execution overlap the provider stream rather than waiting for it to finish.
   records the first Step's model and the delivery-time config revision once per turn. If Step
   resolution fails, the failure closes before `step.started` and before a snapshot is taken through
   the existing turn failure (`inbox.consumed` once + `execution.failed`) or interrupt
-  (`inbox.reset` + `execution.interrupted`) rules. Reasoning/provider metadata replay stays gated
+  (`inbox.consumed` + `execution.interrupted` for user reason, `inbox.reset` + `execution.interrupted`
+  for non-user reasons such as inactivity) rules. Reasoning/provider metadata replay stays gated
   on exact provider/model match, so a Step-level model switch never replays foreign metadata.
 - An ordinary failed tool call does not fail its siblings or the turn; it is written as `tool.failed`
   and fed back to the model as that call's tool result in the next Step. This includes ordinary
@@ -159,8 +160,10 @@ execution overlap the provider stream rather than waiting for it to finish.
   started `tool.called` has exactly one durable terminal fact before `step.ended`. The assistant
   message is flushed, the step ends with its end snapshot, and the execution takes the existing
   interrupt path (`execution.interrupted`, reason `user` unless an external shutdown/interrupt won):
-  the inbox item is reset (never consumed or lost), queued work is held (`inbox.paused` when the
-  inbox holds work), and no automatic re-execution or next Step happens.
+  following ZCode (ADR-0045) the started inbox item is consumed (`inbox.consumed`, never re-run or
+  re-queued), a hidden model-only interrupt marker message is persisted, remaining pending queue
+  items are held (`inbox.paused` only when other `delivery=queue` pending items remain), and no
+  automatic re-execution or next Step happens.
 - Interrupt and failure cleanup: user cancel, shutdown, a control decline, or a provider stream
   failure (including inactivity) cancels unfinished local tools and joins all started ones. Each
   `tool.called` keeps exactly one terminal fact, written with a cancellation-detached context before
@@ -1505,9 +1508,17 @@ the edit lock alone is memory-only.
   smallest pending order, so the item delivers next), `inbox.reordered {items}` (assigns the
   listed pending items their positions; unnamed items keep their relative order),
   `inbox.paused {reason: stopped|error|manual}` and `inbox.resumed {}` (the session's queue
-  pause). The runtime pauses the queue itself when the user stops a response (reason
-  `stopped`) or a turn fails (`error`), and only while items remain queued; there is no
-  endpoint to pause by hand.
+  pause). Per ZCode alignment (ADR-0045, 2027-01-02), the runtime pauses the queue on a user stop
+  (`stopped`) only while **other** `delivery=queue` pending items remain (the interrupted item itself
+  is consumed, never reset into the queue), and on turn failure (`error`) only while other pending
+  queue items remain besides the item consumed in the failure batch; there is no endpoint to pause
+  by hand. Held-queue `choice` sends use `PromptRequest.heldQueueDisposition`
+  (`clearQueueAndSend|keepQueueAndSend`) plus optional `expectedHeldQueueItemIds` (`409
+  held_queue_changed` on stale confirmation when an explicit disposition is sent; omitted
+  disposition defaults to `keepQueueAndSend` so callers never wedge). `clearQueueAndSend` atomically
+  withdraws pending queue items and resumes the queue before admitting the new prompt;
+  `keepQueueAndSend` keeps old items and `inbox_paused` held while running the new item immediately
+  (`Runtime.WakeItem` / `bypassItemID` scoped to that one actor).
 - Transient events: `inbox.locked {itemID, editor}` and `inbox.unlocked {itemID}` — the edit
   lock is memory-only and disappears when the server restarts; any client may release it.
 - Storage: `inbox_items.ord INTEGER NOT NULL DEFAULT 0` and
@@ -1525,11 +1536,23 @@ the edit lock alone is memory-only.
   mistakenly released.
 - UI: the queue panel sits above the composer input (no header, no scroll, one truncated line
   per item plus a comma-joined attachment-filename line, drag reorder, steer/edit/remove
-  per row), the paused banner with its resume button, and the edit flow — lock, load the text
+  per row), the paused banner with its resume button (rendered only when at least one pending
+  queue item is shown), and the edit flow — lock, load the text
   into the composer ("editing below" placeholder on the row, "being edited in another window
   or device" + release elsewhere), submit replaces in place and frees the lock. Pending
   queue-delivery prompts leave the transcript and render in the panel only; pending steers
-  keep rendering in the conversation immediately. When the projection goes stale, the panel
+  keep rendering in the conversation immediately. Once delivered, a prompt never returns to
+  the queue on a user stop: it stays in the transcript with the interrupted turn's forced-open
+  `Stopped` header (`已停止`, no duration, also shown when the stopped turn has no assistant
+  rows yet). Cancelled tool calls render `stopped` (`已停止`/`Stopped`, muted, not red `Failed`)
+  via wire `ToolCallStatus.stopped` (`aborted` or `userStopped` metadata), while user-stopped
+  `aborted` tools substitute ZCode's fixed `userStoppedToolResultText` only in model requests.
+  User-stopped turns persist a hidden `notice: interrupt` user-role message
+  (`[Request interrupted by user]` or `[Request interrupted by user for tool use]`) for model
+  context only — never a bubble or turn row, and excluded from title/prompt-recall/compaction
+  user-turn boundaries. Sending a new ordinary queue prompt while held (idle + paused + pending
+  queue items) opens the shared ZCode confirmation dialog (`composer.queue.sendConfirm.*`:
+  `清空队列` / `发送消息`) on both shells. When the projection goes stale, the panel
   withholds its rows like the transcript.
 
 ## 10. Divergences and rationale

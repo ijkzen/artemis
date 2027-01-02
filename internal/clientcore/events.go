@@ -101,6 +101,10 @@ func (s *ServerCore) applyEventLocked(state *sessionState, envelope protocol.Eve
 		delete(s.syncErrors, session)
 		return true
 	case *protocol.MessageCreatedData:
+		if payload.Notice == protocol.MessageNoticeInterrupt {
+			// Model-only hidden marker: never upsert into client Messages.
+			return false
+		}
 		message := protocol.Message{
 			ID:          protocol.ID(payload.MessageID),
 			Role:        payload.Role,
@@ -212,6 +216,9 @@ func (s *ServerCore) applyEventLocked(state *sessionState, envelope protocol.Eve
 	case *protocol.ToolFailedData:
 		sp.settleToolCall(payload.ToolCallID, func(call *protocol.ToolCall) {
 			call.Status = protocol.ToolCallStatusFailed
+			if protocol.ToolStoppedByCancel(payload.Error.Type, payload.Error.Metadata) {
+				call.Status = protocol.ToolCallStatusStopped
+			}
 			call.Error = protocol.NewOptToolCallError(protocol.ToolCallError{
 				Type: payload.Error.Type, Message: payload.Error.Message,
 			})

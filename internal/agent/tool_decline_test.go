@@ -164,11 +164,14 @@ func TestBarePermissionRejectInterruptsAndHoldsInbox(t *testing.T) {
 	if err != nil || !sessionNow.InboxPaused || sessionNow.InboxPauseReason != protocol.InboxPauseStopped {
 		t.Fatalf("session inbox pause = %+v, %v; want paused/stopped", sessionNow, err)
 	}
+	// ZCode user stop consumes the declining turn's item (never re-queued);
+	// only the other queued item stays pending under the stopped pause.
 	items, err := store.ListPendingItems(ctx, session.ID)
-	if err != nil || len(items) != 2 {
-		t.Fatalf("pending items = %+v, %v; want both original and queued item kept pending", items, err)
+	if err != nil || len(items) != 1 {
+		t.Fatalf("pending items = %+v, %v; want only the queued item kept pending", items, err)
 	}
-	if countDurableEvents(t, store, session.ID, protocol.EventInboxConsumed) != 0 ||
+	if countDurableEvents(t, store, session.ID, protocol.EventInboxConsumed) != 1 ||
+		countDurableEvents(t, store, session.ID, protocol.EventInboxReset) != 0 ||
 		countDurableEvents(t, store, session.ID, protocol.EventExecutionInterrupted) != 1 ||
 		countDurableEvents(t, store, session.ID, protocol.EventMessageCompleted) != 1 {
 		t.Fatalf("unexpected lifecycle facts: %+v", summarizeToolEvents(t, allEvents(t, store, session.ID)))
@@ -187,7 +190,7 @@ func TestBarePermissionRejectInterruptsAndHoldsInbox(t *testing.T) {
 		t.Errorf("step facts out of order: %+v", summary)
 	}
 
-	// Explicit resume lets the retained inbox items run once each.
+	// Explicit resume lets only the retained queued item run once more.
 	sub := store.SubscribeSession(session.ID)
 	defer sub.Close()
 	if err := store.ResumeInbox(ctx, session.ID); err != nil {
@@ -195,10 +198,20 @@ func TestBarePermissionRejectInterruptsAndHoldsInbox(t *testing.T) {
 	}
 	runtime.Wake(ctx, session.ID, session.WorkspaceID)
 	receiveEvent(t, sub, func(event state.Event) bool { return event.Type == protocol.EventInboxConsumed })
-	receiveEvent(t, sub, func(event state.Event) bool { return event.Type == protocol.EventInboxConsumed })
-	remaining, err := store.ListPendingItems(ctx, session.ID)
-	if err != nil || len(remaining) != 0 || model.calls() != 3 {
-		t.Fatalf("after resume pending = %d (%v), model calls = %d; want 0 pending and 3 model calls", len(remaining), err, model.calls())
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		remaining, listErr := store.ListPendingItems(ctx, session.ID)
+		if listErr == nil && len(remaining) == 0 && model.calls() == 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("after resume pending = %v, model calls = %d; want 0 pending and 2 model calls (original never re-run)",
+				remaining, model.calls())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if countDurableEvents(t, store, session.ID, protocol.EventInboxDelivered) != 2 {
+		t.Fatalf("inbox.delivered count = %d, want 2 (original once, queued once)", countDurableEvents(t, store, session.ID, protocol.EventInboxDelivered))
 	}
 }
 
@@ -389,7 +402,8 @@ func TestQuestionDismissalV2ControlVsFeedback(t *testing.T) {
 			}
 			assertSingleTerminals(t, store, session.ID, summary)
 			if tc.wantStatus == protocol.ExecutionStatusInterrupted {
-				if summary.endedCount != 1 || countDurableEvents(t, store, session.ID, protocol.EventInboxConsumed) != 0 ||
+				if summary.endedCount != 1 || countDurableEvents(t, store, session.ID, protocol.EventInboxConsumed) != 1 ||
+					countDurableEvents(t, store, session.ID, protocol.EventInboxReset) != 0 ||
 					countDurableEvents(t, store, session.ID, protocol.EventExecutionInterrupted) != 1 {
 					t.Errorf("bare dismissal did not follow interrupt path: %+v", summary)
 				}

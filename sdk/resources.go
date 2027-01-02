@@ -359,12 +359,25 @@ type PromptRequest struct {
 	// Attachments are uploaded attachment IDs to attach in order. At most
 	// eight, 40 MiB total, all uploaded for the same session.
 	Attachments []protocol.ID
+	// HeldQueueDisposition optionally resolves a user-stopped held queue when
+	// sending a new prompt while idle. Empty keeps ordinary admission into
+	// the queue (staying paused until resumed); pass KeepQueueAndSend or
+	// ClearQueueAndSend for ZCode's confirmed disposition behavior.
+	HeldQueueDisposition protocol.HeldQueueDisposition
+	// ExpectedHeldQueueItemIDs optionally pins the pending queue IDs a UI
+	// confirmation dialog showed, so a concurrent queue change is rejected
+	// with 409 held_queue_changed instead of clearing unseen items.
+	ExpectedHeldQueueItemIDs []protocol.ID
 }
 
 // Prompt admits a prompt into the session's durable inbox. Admission always
 // succeeds while the inbox is below its cap; execution limits only delay the
-// item. A duplicate client-supplied ID returns the stored prompt; reusing an
-// ID for another session or type fails with a 409 APIError.
+// item. On a queue left paused by a user stop with items still pending,
+// HeldQueueDisposition keepQueueAndSend keeps those items held and runs the new
+// prompt immediately, and clearQueueAndSend discards them and runs the new
+// prompt; an omitted disposition simply enqueues behind the pause. A duplicate
+// client-supplied ID returns the stored prompt; reusing an ID for another
+// session or type fails with a 409 APIError.
 func (c *Client) Prompt(ctx context.Context, sessionID protocol.ID, req PromptRequest) (*protocol.Prompt, error) {
 	api, err := c.generated()
 	if err != nil {
@@ -376,6 +389,12 @@ func (c *Client) Prompt(ctx context.Context, sessionID protocol.ID, req PromptRe
 	}
 	if req.Delivery != "" {
 		body.Delivery = protocol.NewOptInboxDelivery(req.Delivery)
+	}
+	if req.HeldQueueDisposition != "" {
+		body.HeldQueueDisposition = protocol.NewOptHeldQueueDisposition(req.HeldQueueDisposition)
+	}
+	if req.ExpectedHeldQueueItemIDs != nil {
+		body.ExpectedHeldQueueItemIds = append([]protocol.ID{}, req.ExpectedHeldQueueItemIDs...)
 	}
 	for _, attachmentID := range req.Attachments {
 		body.Attachments = append(body.Attachments, protocol.AttachmentRef{AttachmentID: attachmentID})

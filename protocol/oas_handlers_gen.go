@@ -2995,8 +2995,18 @@ func (s *Server) handleCreatePairingRequest(args [0]string, argsEscaped bool, w 
 // Command errors: `400 command_invalid`, `403 command_denied`, `409 command_cancelled`,
 // `502 command_failed`.
 //
-// Errors: `404 session_not_found`, `409 id_conflict`, `429 inbox_full`, `503 shutting_down`,
-// `400 empty_prompt`, `400 too_many_attachments`, `400 invalid_attachment`, `413 payload_too_large`.
+// When a queue stopped by the user is held (`inbox.paused` with reason `stopped`) and the session is
+// idle with pending queue items, ZCode's `choice` semantics apply to a `queue` prompt
+// (`heldQueueInputRequiresChoice`). Interactive clients show the clear/keep confirmation and resend
+// with `heldQueueDisposition`. A request without `heldQueueDisposition` (and any prompt on an
+// `error`-paused queue) keeps ordinary admission: it joins the paused queue and waits for resume, so
+// admission never fails on a held queue and never jumps it by surprise. With an explicit disposition,
+// `expectedHeldQueueItemIds` pins the confirmed item set: a mismatch returns `409 held_queue_changed`
+// so the client re-confirms.
+//
+// Errors: `404 session_not_found`, `409 id_conflict`, `409 held_queue_changed`, `429 inbox_full`,
+// `503 shutting_down`, `400 empty_prompt`, `400 too_many_attachments`, `400 invalid_attachment`,
+// `413 payload_too_large`.
 //
 // POST /api/v1/sessions/{id}/prompt
 func (s *Server) handleCreatePromptRequest(args [1]string, argsEscaped bool, w http.ResponseWriter, r *http.Request) {

@@ -608,6 +608,9 @@ type Mobile struct {
 	deleteBusy    bool
 	deleteErr     string
 	deleteFooterH float32
+	// heldQueueSend is the pending held-queue confirmation draft and its
+	// frozen queue item IDs. Touched on the UI thread alone.
+	heldQueueSend heldQueueSendState
 	// workspaceEditorOpen is the workspace editor's sheet flag; the mode
 	// and browse state it holds change on the UI thread alone.
 	workspaceEditorOpen bool

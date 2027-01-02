@@ -80,13 +80,30 @@ func TestTargetedInterruptMismatchPreservesJobsAndMatchCancelsThem(t *testing.T)
 	if err := client.Interrupt(ctx, session.ID, sdk.WithExpectedExecutionID(turn2.ID)); err != nil {
 		t.Fatalf("targeted match SDK Interrupt: %v", err)
 	}
+	// Observe turn 2's durable execution.interrupted via the event stream rather
+	// than LatestExecution.ID: cancelling turn 1's job on match also emits a job
+	// completion notification that may start a successor execution once turn 2's
+	// prompt is consumed (queue is not needlessly paused).
+	sawTurn2Interrupted := false
 	waitFor(t, "turn 2 interrupted by targeted match", func() bool {
-		cur, ok := latestExecution(t, client, session.ID)
-		return ok && cur.ID == turn2.ID && cur.Status == protocol.ExecutionStatusInterrupted
+		for {
+			select {
+			case env, ok := <-events:
+				if !ok {
+					return false
+				}
+				if env.Type != protocol.EventExecutionInterrupted {
+					continue
+				}
+				data := decodeEvent(t, env)
+				if data.(*protocol.ExecutionInterruptedData).Reason == protocol.InterruptReasonUser {
+					sawTurn2Interrupted = true
+				}
+			default:
+				return sawTurn2Interrupted
+			}
+		}
 	})
-	if cur, _ := latestExecution(t, client, session.ID); cur.Reason.Value != protocol.InterruptReasonUser {
-		t.Fatalf("turn 2 interrupt reason = %q, want user", cur.Reason.Value)
-	}
 	completedJob := waitJobCompleted(t, ctx, client, session.ID, jobID)
 	if completedJob.Status != protocol.JobStatusCancelled {
 		t.Fatalf("job status after targeted match = %s, want cancelled", completedJob.Status)

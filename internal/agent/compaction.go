@@ -602,6 +602,7 @@ func (r *Runtime) splitConversation(snapshot *conversationSnapshot, items []comp
 			user: item.message.Role == protocol.MessageRoleUser &&
 				item.message.Status == protocol.MessageStatusComplete &&
 				snapshot.notices[item.message.ID] != string(protocol.MessageNoticeSynthetic) &&
+				snapshot.notices[item.message.ID] != string(protocol.MessageNoticeInterrupt) &&
 				snapshot.notices[item.message.ID] != string(protocol.MessageNoticeJobNotification) &&
 				snapshot.notices[item.message.ID] != string(protocol.MessageNoticeSubagentNotification),
 		})

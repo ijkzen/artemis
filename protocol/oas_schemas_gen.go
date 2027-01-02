@@ -6449,6 +6449,51 @@ func (s *HealthStatus) UnmarshalText(data []byte) error {
 	}
 }
 
+// ZCode `heldQueueDisposition` for a held queue's `choice` routing: `clearQueueAndSend` discards the
+// pending queue items and sends the new prompt now; `keepQueueAndSend` keeps the old queue items held
+// (still paused) and runs the new prompt immediately.
+// Ref: #/components/schemas/HeldQueueDisposition
+type HeldQueueDisposition string
+
+const (
+	HeldQueueDispositionClearQueueAndSend HeldQueueDisposition = "clearQueueAndSend"
+	HeldQueueDispositionKeepQueueAndSend  HeldQueueDisposition = "keepQueueAndSend"
+)
+
+// AllValues returns all HeldQueueDisposition values.
+func (HeldQueueDisposition) AllValues() []HeldQueueDisposition {
+	return []HeldQueueDisposition{
+		HeldQueueDispositionClearQueueAndSend,
+		HeldQueueDispositionKeepQueueAndSend,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s HeldQueueDisposition) MarshalText() ([]byte, error) {
+	switch s {
+	case HeldQueueDispositionClearQueueAndSend:
+		return []byte(s), nil
+	case HeldQueueDispositionKeepQueueAndSend:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *HeldQueueDisposition) UnmarshalText(data []byte) error {
+	switch HeldQueueDisposition(data) {
+	case HeldQueueDispositionClearQueueAndSend:
+		*s = HeldQueueDispositionClearQueueAndSend
+		return nil
+	case HeldQueueDispositionKeepQueueAndSend:
+		*s = HeldQueueDispositionKeepQueueAndSend
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
 type ID string
 
 // Ref: #/components/schemas/ImportResult
@@ -9285,10 +9330,11 @@ type Message struct {
 	// inherits the automation mutation restriction.
 	Source OptString `json:"source"`
 	// Server-authored notice kind for a non-prompt user message (`synthetic`, `restart`, `location`,
-	// `job_notification` for a background shell completion, or `subagent_notification` for a background
-	// subagent completion). Clients keep job and subagent notifications out of user bubbles; shell
-	// notifications fold onto the originating tool call and subagent notifications render only a subtle
-	// header. Absent for an ordinary prompt.
+	// `interrupt` for the hidden model-only user-stop marker, `job_notification` for a background shell
+	// completion, or `subagent_notification` for a background subagent completion). Clients keep
+	// interrupt, job and subagent notifications out of user bubbles; shell notifications fold onto the
+	// originating tool call and subagent notifications render only a subtle header. Absent for an ordinary
+	// prompt.
 	Notice OptString `json:"notice"`
 	// Short human-facing summary of a notice message.
 	Description OptString          `json:"description"`
@@ -11523,6 +11569,52 @@ func (o OptFloat64) Get() (v float64, ok bool) {
 
 // Or returns value if set, or given parameter if does not.
 func (o OptFloat64) Or(d float64) float64 {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptHeldQueueDisposition returns new OptHeldQueueDisposition with value set to v.
+func NewOptHeldQueueDisposition(v HeldQueueDisposition) OptHeldQueueDisposition {
+	return OptHeldQueueDisposition{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptHeldQueueDisposition is optional HeldQueueDisposition.
+type OptHeldQueueDisposition struct {
+	Value HeldQueueDisposition
+	Set   bool
+}
+
+// IsSet returns true if OptHeldQueueDisposition was set.
+func (o OptHeldQueueDisposition) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptHeldQueueDisposition) Reset() {
+	var v HeldQueueDisposition
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptHeldQueueDisposition) SetTo(v HeldQueueDisposition) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptHeldQueueDisposition) Get() (v HeldQueueDisposition, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptHeldQueueDisposition) Or(d HeldQueueDisposition) HeldQueueDisposition {
 	if v, ok := o.Get(); ok {
 		return v
 	}
@@ -15134,7 +15226,11 @@ type PromptRequest struct {
 	// Attachments to attach to the message, in part order. At most 8 files and 40 MiB total; every
 	// attachment must belong to this session. Errors: `400 too_many_attachments`, `413 payload_too_large`
 	// (message attachment bytes), `400 invalid_attachment`.
-	Attachments []AttachmentRef `json:"attachments"`
+	Attachments          []AttachmentRef         `json:"attachments"`
+	HeldQueueDisposition OptHeldQueueDisposition `json:"heldQueueDisposition"`
+	// Queue item IDs frozen when the user confirmed the held-queue send dialog. Checked only when
+	// `heldQueueDisposition` is present and the held-queue `choice` condition still applies.
+	ExpectedHeldQueueItemIds []ID `json:"expectedHeldQueueItemIds"`
 }
 
 // GetID returns the value of ID.
@@ -15157,6 +15253,16 @@ func (s *PromptRequest) GetAttachments() []AttachmentRef {
 	return s.Attachments
 }
 
+// GetHeldQueueDisposition returns the value of HeldQueueDisposition.
+func (s *PromptRequest) GetHeldQueueDisposition() OptHeldQueueDisposition {
+	return s.HeldQueueDisposition
+}
+
+// GetExpectedHeldQueueItemIds returns the value of ExpectedHeldQueueItemIds.
+func (s *PromptRequest) GetExpectedHeldQueueItemIds() []ID {
+	return s.ExpectedHeldQueueItemIds
+}
+
 // SetID sets the value of ID.
 func (s *PromptRequest) SetID(val OptID) {
 	s.ID = val
@@ -15175,6 +15281,16 @@ func (s *PromptRequest) SetDelivery(val OptInboxDelivery) {
 // SetAttachments sets the value of Attachments.
 func (s *PromptRequest) SetAttachments(val []AttachmentRef) {
 	s.Attachments = val
+}
+
+// SetHeldQueueDisposition sets the value of HeldQueueDisposition.
+func (s *PromptRequest) SetHeldQueueDisposition(val OptHeldQueueDisposition) {
+	s.HeldQueueDisposition = val
+}
+
+// SetExpectedHeldQueueItemIds sets the value of ExpectedHeldQueueItemIds.
+func (s *PromptRequest) SetExpectedHeldQueueItemIds(val []ID) {
+	s.ExpectedHeldQueueItemIds = val
 }
 
 // Ref: #/components/schemas/ProviderAuth
@@ -19262,7 +19378,8 @@ func (s *ToolCallMetadata) init() ToolCallMetadata {
 	return m
 }
 
-// The terminal state of one tool call; a call without one is running.
+// The terminal state of one tool call; a call without one is running. `stopped` marks a cancelled call
+// (`aborted` or user-stopped boundary close).
 // Ref: #/components/schemas/ToolCallStatus
 type ToolCallStatus string
 
@@ -19270,6 +19387,7 @@ const (
 	ToolCallStatusRunning ToolCallStatus = "running"
 	ToolCallStatusSuccess ToolCallStatus = "success"
 	ToolCallStatusFailed  ToolCallStatus = "failed"
+	ToolCallStatusStopped ToolCallStatus = "stopped"
 )
 
 // AllValues returns all ToolCallStatus values.
@@ -19278,6 +19396,7 @@ func (ToolCallStatus) AllValues() []ToolCallStatus {
 		ToolCallStatusRunning,
 		ToolCallStatusSuccess,
 		ToolCallStatusFailed,
+		ToolCallStatusStopped,
 	}
 }
 
@@ -19289,6 +19408,8 @@ func (s ToolCallStatus) MarshalText() ([]byte, error) {
 	case ToolCallStatusSuccess:
 		return []byte(s), nil
 	case ToolCallStatusFailed:
+		return []byte(s), nil
+	case ToolCallStatusStopped:
 		return []byte(s), nil
 	default:
 		return nil, errors.Errorf("invalid value: %q", s)
@@ -19306,6 +19427,9 @@ func (s *ToolCallStatus) UnmarshalText(data []byte) error {
 		return nil
 	case ToolCallStatusFailed:
 		*s = ToolCallStatusFailed
+		return nil
+	case ToolCallStatusStopped:
+		*s = ToolCallStatusStopped
 		return nil
 	default:
 		return errors.Errorf("invalid value: %q", data)

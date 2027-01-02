@@ -197,10 +197,14 @@ func (r *Runtime) execute(ctx context.Context, sessionID, workspaceID string, ex
 		}
 		readCtx, cancelRead := persistContext(ctx)
 		hasTurn := false
-		if !r.store.InboxPaused(readCtx, sessionID) {
+		paused := r.store.InboxPaused(readCtx, sessionID)
+		if !paused || execution.bypassItemID != "" {
 			if items, listErr := r.store.ListPendingItems(readCtx, sessionID); listErr == nil {
 				for i := range items {
-					if !r.locked(sessionID, items[i].ID) {
+					if r.locked(sessionID, items[i].ID) {
+						continue
+					}
+					if !paused || items[i].ID == execution.bypassItemID {
 						hasTurn = true
 						break
 					}
@@ -250,13 +254,13 @@ func (r *Runtime) execute(ctx context.Context, sessionID, workspaceID string, ex
 	first := true
 	for {
 		if ctx.Err() != nil {
-			r.closeInterrupted(ctx, sessionID, execution.interruptReason(), "")
+			r.closeInterrupted(ctx, sessionID, execution.interruptReason(), "", false)
 			terminal = true
 			return true
 		}
 		if handled, controlErr := r.applyPendingCompactionControl(ctx, sessionID, workspaceID, execution); controlErr != nil {
 			if ctx.Err() != nil {
-				r.closeInterrupted(ctx, sessionID, execution.interruptReason(), "")
+				r.closeInterrupted(ctx, sessionID, execution.interruptReason(), "", false)
 				terminal = true
 				return true
 			}
@@ -275,7 +279,7 @@ func (r *Runtime) execute(ctx context.Context, sessionID, workspaceID string, ex
 			items, listErr := r.store.ListPendingItems(ctx, sessionID)
 			if listErr != nil {
 				if ctx.Err() != nil {
-					r.closeInterrupted(ctx, sessionID, execution.interruptReason(), "")
+					r.closeInterrupted(ctx, sessionID, execution.interruptReason(), "", false)
 					terminal = true
 					return true
 				}
@@ -284,12 +288,13 @@ func (r *Runtime) execute(ctx context.Context, sessionID, workspaceID string, ex
 				return false
 			}
 			for i := range items {
-				if paused || r.locked(sessionID, items[i].ID) {
+				if (paused && items[i].ID != execution.bypassItemID) || r.locked(sessionID, items[i].ID) {
 					continue
 				}
 				item = &items[i]
 				break
 			}
+			execution.bypassItemID = ""
 			if item == nil {
 				if _, moveErr := r.applyPendingMove(ctx, sessionID); moveErr != nil {
 					r.log.Warn("agent: apply pending move before closing empty execution", "session", sessionID, "error", moveErr)
@@ -300,7 +305,7 @@ func (r *Runtime) execute(ctx context.Context, sessionID, workspaceID string, ex
 				if paused || ctx.Err() != nil {
 					// The queue paused between scheduler admission and actor
 					// start: keep the claim by closing this attempt as shutdown.
-					r.closeInterrupted(ctx, sessionID, protocol.InterruptReasonShutdown, "")
+					r.closeInterrupted(ctx, sessionID, protocol.InterruptReasonShutdown, "", false)
 					terminal = true
 					return true
 				}
@@ -331,7 +336,7 @@ func (r *Runtime) execute(ctx context.Context, sessionID, workspaceID string, ex
 					if errors.Is(turnErr, errInactivity) {
 						reason = protocol.InterruptReasonInactivity
 					}
-					r.closeInterrupted(ctx, sessionID, reason, "")
+					r.closeInterrupted(ctx, sessionID, reason, "", false)
 					terminal = true
 					return true
 				}
@@ -345,7 +350,7 @@ func (r *Runtime) execute(ctx context.Context, sessionID, workspaceID string, ex
 			}
 			if pickErr != nil {
 				if ctx.Err() != nil {
-					r.closeInterrupted(ctx, sessionID, execution.interruptReason(), "")
+					r.closeInterrupted(ctx, sessionID, execution.interruptReason(), "", false)
 					terminal = true
 					return true
 				}
@@ -413,8 +418,9 @@ func (r *Runtime) execute(ctx context.Context, sessionID, workspaceID string, ex
 					Code: failure.code, Message: failure.message,
 				}),
 			}
-			// A failed turn holds the queue when work is still queued.
-			if paused, ok := r.pauseOnError(ctx, sessionID); ok {
+			// A failed turn holds the queue only when other pending queue items
+			// remain; the failing item is consumed by this batch below.
+			if paused, ok := r.pauseOnErrorExcluding(ctx, sessionID, item.ID); ok {
 				inputs = append(inputs, paused)
 			}
 			if _, err := r.appendTerminalEvents(ctx, sessionID, true, inputs...); err != nil {
@@ -428,9 +434,7 @@ func (r *Runtime) execute(ctx context.Context, sessionID, workspaceID string, ex
 		if errors.Is(turnErr, errInactivity) {
 			reason = protocol.InterruptReasonInactivity
 		}
-		// The interrupted item returns to the inbox for a later resume; the
-		// session pauses so the interrupt does not immediately restart it.
-		r.closeInterrupted(ctx, sessionID, reason, item.ID)
+		r.closeInterrupted(ctx, sessionID, reason, item.ID, execution.interruptedToolBatch)
 		terminal = true
 		return true
 	}
@@ -445,26 +449,42 @@ func (r *Runtime) execute(ctx context.Context, sessionID, workspaceID string, ex
 	return false
 }
 
-// closeInterrupted flushes the terminal fact of a stopped execution and, when
-// a turn was in progress, returns its item to the inbox. A user stop also
-// holds the queue: queued work waits until the queue resumes, instead of
-// firing into a turn the user just stopped. An empty inbox is left alone —
-// the pause exists to protect queued work. Deliberate stops (and every reason
-// except shutdown) release the execution claim; shutdown keeps it so the next
-// server start resumes the turn. The read uses a fresh context: the
-// execution's own may already be canceled, and the stop is exactly the moment
-// the queue must still be readable.
-func (r *Runtime) closeInterrupted(ctx context.Context, sessionID string, reason protocol.InterruptReason, itemID string) {
+// closeInterrupted flushes the terminal fact of a stopped execution. Following
+// ZCode (stop / TurnComplete(cancelled)), a user stop or a send-now preemption
+// (`superseded`) consumes the started item instead of returning it to the inbox:
+// its user message stays in the transcript, never re-appears in the queue panel,
+// and never runs again (TurnTimingBook closes the turn as interrupted from
+// execution.interrupted). Inactivity and shutdown keep the reset semantics so a
+// stalled/crashed delivery can still be recovered.
+//
+// A user stop of a started turn also persists ZCode's hidden interrupt marker
+// (model-only reminder, never a UI bubble) and holds the queue only when OTHER
+// pending queue items remain (product-projection.ts `queue.items.length > 0`).
+// Deliberate stops (and every reason except shutdown) release the execution
+// claim; shutdown keeps it so the next server start resumes the turn. All event
+// appends use a fresh context because the execution's own may be canceled.
+func (r *Runtime) closeInterrupted(ctx context.Context, sessionID string, reason protocol.InterruptReason, itemID string, duringTools bool) {
 	traceFromContext(ctx).noteInterrupt(string(reason))
-	inputs := make([]state.EventInput, 0, 3)
-	if itemID != "" {
+	inputs := make([]state.EventInput, 0, 4)
+	consumeItem := itemID != "" && (reason == protocol.InterruptReasonUser || reason == protocol.InterruptReasonSuperseded)
+	if consumeItem {
+		inputs = append(inputs, eventInput(protocol.EventInboxConsumed, &protocol.InboxConsumedData{ItemID: itemID}))
+	} else if itemID != "" {
 		inputs = append(inputs, eventInput(protocol.EventInboxReset, &protocol.InboxResetData{ItemID: itemID}))
+	}
+	if reason == protocol.InterruptReasonUser && itemID != "" {
+		inputs = append(inputs, eventInput(protocol.EventMessageCreated, &protocol.MessageCreatedData{
+			MessageID: protocol.NewID(protocol.PrefixMessage),
+			Role:      protocol.MessageRoleUser,
+			Text:      interruptMarkerMessage(duringTools),
+			Notice:    protocol.MessageNoticeInterrupt,
+		}))
 	}
 	inputs = append(inputs, eventInput(protocol.EventExecutionInterrupted,
 		&protocol.ExecutionInterruptedData{Reason: reason}))
 	if reason == protocol.InterruptReasonUser {
 		holdCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		holds := r.queueHoldsWork(holdCtx, sessionID)
+		holds := r.queueHoldsPendingQueueWork(holdCtx, sessionID, itemID)
 		cancel()
 		if holds {
 			inputs = append(inputs, eventInput(protocol.EventInboxPaused,
@@ -477,13 +497,6 @@ func (r *Runtime) closeInterrupted(ctx context.Context, sessionID string, reason
 	}
 }
 
-// queueHoldsWork reports whether the session's inbox still has pending or
-// delivering items.
-func (r *Runtime) queueHoldsWork(ctx context.Context, sessionID string) bool {
-	items, err := r.store.ListInbox(ctx, sessionID)
-	return err == nil && len(items) > 0
-}
-
 // finishFailed closes an execution that could not continue. It is used when
 // no turn is in progress.
 func (r *Runtime) finishFailed(ctx context.Context, sessionID, executionID, code, message string) {
@@ -494,9 +507,9 @@ func (r *Runtime) finishFailed(ctx context.Context, sessionID, executionID, code
 	inputs := []state.EventInput{
 		eventInput(protocol.EventExecutionFailed, &protocol.ExecutionFailedData{Code: code, Message: message}),
 	}
-	// A failed turn holds the queue when work is still queued, so the next
-	// item does not fire into the same failure until the queue resumes.
-	if paused, ok := r.pauseOnError(persist, sessionID); ok {
+	// A failed turn holds the queue when other pending queue items remain, so
+	// the next item does not fire into the same failure until the queue resumes.
+	if paused, ok := r.pauseOnErrorExcluding(persist, sessionID, ""); ok {
 		inputs = append(inputs, paused)
 	}
 	_, appendErr := r.appendStoreTraced(persist, sessionID, appendReleasingBatch, inputs...)
@@ -1092,11 +1105,15 @@ func (r *Runtime) runStep(ctx context.Context, sessionID, workspaceID string, tu
 			stepOutcomes = attemptTools.outcomes()
 			break
 		}
+		if attemptTools.len() > 0 && (ctx.Err() != nil || attemptTools.controlInterrupt()) {
+			execution.interruptedToolBatch = true
+		}
 		if attemptTools.controlInterrupt() {
 			// V2 user declines (bare permission reject, bare question dismiss)
 			// interrupt the assistant and execution through the existing
 			// interrupt path instead of opening another model request. Tools
 			// are already joined and terminal facts durable above.
+			execution.userStop.Store(true)
 			r.closeOpenMessage(ctx, sessionID, messageID, text.String(), r.normalizeUsage(ctx, workspaceID, execution.model, rawUsage), &reasoning)
 			return nil, errInterrupted
 		}

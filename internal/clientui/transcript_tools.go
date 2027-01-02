@@ -68,9 +68,13 @@ func transcriptToolSummaryHeaderIn(c *ui.Context, row TranscriptRow, o Transcrip
 			TextColor(hint).SingleLine().Shrink(0)
 	}
 	transcriptToolSummary(c, card, hint, hovered, o)
-	if card.Status == "failed" {
+	switch card.Status {
+	case "failed":
 		ui.Text(c, msg(c, "transcript.tool.failedStatus", nil)).FontSize(14 * textScale(c)).
 			TextColor(t.Danger).SingleLine().Shrink(0)
+	case "stopped":
+		ui.Text(c, msg(c, "transcript.stopped", nil)).FontSize(14 * textScale(c)).
+			TextColor(t.TextMuted).SingleLine().Shrink(0)
 	}
 }
 
@@ -96,8 +100,11 @@ func transcriptToolLabel(c *ui.Context, card *ToolCard) string {
 			label += " " + card.Title
 		}
 	}
-	if card.Status == "failed" {
+	switch card.Status {
+	case "failed":
 		label += " " + msg(c, "transcript.tool.failedStatus", nil)
+	case "stopped":
+		label += " " + msg(c, "transcript.stopped", nil)
 	}
 	return strings.TrimSpace(label)
 }
@@ -310,7 +317,11 @@ func transcriptToolDetail(c *ui.Context, card *ToolCard) {
 	column := ui.Column(c).FillWidth().AlignItems(ui.Stretch).Gap(Space8)
 	column.Children(func() {
 		if card.Error != "" {
-			ui.Text(c, card.Error).FontSize(13 * textScale(c)).TextColor(t.Danger).Selectable()
+			errColor := t.Danger
+			if card.Status == "stopped" {
+				errColor = t.TextMuted
+			}
+			ui.Text(c, card.Error).FontSize(13 * textScale(c)).TextColor(errColor).Selectable()
 		}
 		switch card.Family {
 		case ToolShell:
@@ -553,9 +564,13 @@ func transcriptToolSummaryPreviewHeader(c *ui.Context, row TranscriptRow, o Tran
 	transcriptShimmerText(c, "tool-verb-"+row.ID, transcriptToolVerb(c, card),
 		14*textScale(c), t.Text, 0)
 	transcriptToolSummary(c, card, hint, false, o)
-	if card.Status == "failed" {
+	switch card.Status {
+	case "failed":
 		ui.Text(c, msg(c, "transcript.tool.failedStatus", nil)).FontSize(14 * textScale(c)).
 			TextColor(t.Danger).SingleLine().Shrink(0)
+	case "stopped":
+		ui.Text(c, msg(c, "transcript.stopped", nil)).FontSize(14 * textScale(c)).
+			TextColor(t.TextMuted).SingleLine().Shrink(0)
 	}
 }
 

@@ -196,6 +196,7 @@ func (d *Desktop) view(c *ui.Context) {
 	d.projectEditorDialogView(c)
 	d.kanbanDialogsView(c)
 	d.deleteDialogsView(c)
+	d.heldQueueDialogView(c)
 	d.jobOutputDialogView(c)
 	d.attachmentViewerView(c)
 	d.pairConfirmDialog(c)

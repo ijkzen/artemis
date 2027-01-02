@@ -248,8 +248,8 @@ func TestQuestionBareDismissInterruptsWithoutNextStep(t *testing.T) {
 	if extraTerminals != 0 {
 		t.Errorf("extra terminal tool facts after decline = %d, want 0", extraTerminals)
 	}
-	if inboxReset != 1 || inboxConsumed != 0 {
-		t.Errorf("inbox reset=%d consumed=%d, want 1 reset and 0 consumed", inboxReset, inboxConsumed)
+	if inboxReset != 0 || inboxConsumed != 1 {
+		t.Errorf("inbox reset=%d consumed=%d, want 0 reset and 1 consumed (ZCode consumes started item on stop)", inboxReset, inboxConsumed)
 	}
 	if got := len(model.Requests()); got != 1 {
 		t.Errorf("provider requests = %d, want 1 (no next model Step)", got)
@@ -259,13 +259,15 @@ func TestQuestionBareDismissInterruptsWithoutNextStep(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SessionSync: %v", err)
 	}
-	if len(syncState.Inbox) != 1 || syncState.Inbox[0].State != protocol.InboxStatePending {
-		t.Errorf("sync inbox = %+v, want the dismissed turn's item pending", syncState.Inbox)
+	if len(syncState.Inbox) != 0 {
+		t.Errorf("sync inbox = %+v, want empty (dismissed turn's item consumed, not re-queued)", syncState.Inbox)
 	}
 	paused, _ := syncState.Session.InboxPaused.Get()
-	pauseReason, _ := syncState.Session.InboxPauseReason.Get()
-	if !paused || string(pauseReason) != string(protocol.InboxPauseStopped) {
-		t.Errorf("inbox pause = (%v, %q), want paused/stopped", paused, pauseReason)
+	if paused {
+		t.Errorf("inbox paused = %v, want false when no other queue items remain", paused)
+	}
+	if _, ok := syncState.Session.InboxPauseReason.Get(); ok {
+		t.Errorf("inbox pause reason = %v, want unset when queue not paused", syncState.Session.InboxPauseReason)
 	}
 	assistants := 0
 	for _, message := range syncState.Messages {

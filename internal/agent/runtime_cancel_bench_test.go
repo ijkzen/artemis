@@ -415,8 +415,8 @@ func (r *cancelBenchRun) measure() (cancelBenchResult, error) {
 		res.ackMS = float64(time.Since(ackStart).Nanoseconds()) / 1e6
 
 		// Phase 1: wait until A's execution.interrupted commits. That batch also
-		// commits A's inbox.reset and the queue's stopped pause, so itemA is
-		// deterministically pending once this event is observed.
+		// commits A's inbox.consumed (A is never re-run); with no other queue
+		// items the queue is left unpaused.
 		for {
 			ev, ok := r.sub.Recv(ctx)
 			if !ok {
@@ -428,16 +428,10 @@ func (r *cancelBenchRun) measure() (cancelBenchResult, error) {
 			}
 		}
 
-		// Phase 2: withdraw A's stale reset item, admit B, resume the stopped
-		// queue, and wake — the clean successor flow without re-running A's item.
-		if err := r.store.WithdrawItem(ctx, r.session.ID, r.itemA); err != nil {
-			return res, err
-		}
+		// Phase 2: admit successor B and wake — A's prompt stays in the
+		// transcript and never re-runs (clean ZCode stop-then-send successor).
 		if _, _, err := r.store.AdmitPrompt(ctx, r.session.ID,
 			state.Prompt{Text: "successor B", Delivery: protocol.InboxDeliveryQueue}, state.DefaultInboxLimit); err != nil {
-			return res, err
-		}
-		if err := r.store.ResumeInbox(ctx, r.session.ID); err != nil {
 			return res, err
 		}
 		r.rt.Wake(ctx, r.session.ID, r.session.WorkspaceID)

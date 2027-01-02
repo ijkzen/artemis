@@ -333,6 +333,11 @@ const (
 	// delivered to the model as a user message. Clients hide it from user bubbles,
 	// update the originating bash tool card, and render a subtle result row.
 	MessageNoticeJobNotification = "job_notification"
+	// MessageNoticeInterrupt marks the hidden model-only user-stop marker
+	// (`[Request interrupted by user]` or `... for tool use`, ZCode
+	// `interrupt_marker`). It persists in the message log so provider requests
+	// replay it, but clients never render it as a user bubble or a turn of its own.
+	MessageNoticeInterrupt = "interrupt"
 	// MessageNoticeSubagentNotification marks a background subagent completion
 	// note delivered to the model as a user message. Clients never render it
 	// as a user bubble or expose the <subagent> body in the main transcript.
@@ -643,6 +648,33 @@ type ToolErrorData struct {
 	Type     string          `json:"type"`
 	Message  string          `json:"message"`
 	Metadata json.RawMessage `json:"metadata,omitempty"`
+}
+
+// ToolUserStoppedMetadataKey marks a tool failure closed on a user-stop
+// boundary: model requests substitute ZCode's fixed stopped-tool instruction
+// and projections show the card as `stopped` without changing Error.Message.
+const ToolUserStoppedMetadataKey = "userStopped"
+
+// ToolStoppedByCancel reports whether a failed tool call reads as stopped
+// (cancelled) rather than failed: clean `aborted` cancellations, plus terminals
+// closed at a user-stop boundary (`userStopped` metadata, including
+// `outcome_unknown` closes when the run itself was stopped).
+func ToolStoppedByCancel(errType string, metadata json.RawMessage) bool {
+	if errType == "aborted" {
+		return true
+	}
+	return ToolUserStoppedFlag(metadata)
+}
+
+// ToolUserStoppedFlag reports whether error metadata carries userStopped: true.
+func ToolUserStoppedFlag(metadata json.RawMessage) bool {
+	if len(metadata) == 0 {
+		return false
+	}
+	var meta struct {
+		UserStopped bool `json:"userStopped"`
+	}
+	return json.Unmarshal(metadata, &meta) == nil && meta.UserStopped
 }
 
 // ToolCalledData is the payload of session.tool.called. Input is the final

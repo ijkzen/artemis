@@ -109,7 +109,7 @@ type ToolCard struct {
 	// Title is the call's short display title, when the protocol carried
 	// one.
 	Title string
-	// Status is the call's state: running, success, or failed.
+	// Status is the call's state: running, success, failed, or stopped.
 	Status string
 	// PendingApproval marks a call whose permission ask is still waiting on
 	// the user: like ZCode's pendingApproval rows it breaks summary groups.
@@ -292,6 +292,11 @@ func BuildTranscript(proj *clientcore.SessionProjection) []TranscriptEntry {
 		id := string(message.ID)
 		role := string(message.Role)
 		if role == "user" {
+			if message.Notice.Or("") == protocol.MessageNoticeInterrupt {
+				// ZCode's hidden interrupt_marker reminder is model context
+				// only: the turn's original prompt and timing carry it.
+				continue
+			}
 			if _, queued := proj.QueuedInbox(message.ID); queued {
 				// A prompt still waiting in the queue shows in the composer's
 				// queue panel, not the conversation: it appears here only

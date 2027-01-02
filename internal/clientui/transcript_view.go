@@ -428,7 +428,7 @@ func transcriptWorkHistory(c *ui.Context, turn *TranscriptTurn, hovered bool, o 
 		}
 		return
 	}
-	if turn.Text == nil && len(turn.Work) == 0 {
+	if turn.Text == nil && len(turn.Work) == 0 && !turn.Interrupted {
 		return
 	}
 	locked := turn.Failed || turn.Interrupted || (turn.Text == nil && len(turn.Work) > 0)

@@ -153,6 +153,7 @@ type terminalToolFact struct {
 	content     []protocol.ToolContentPart
 	metadata    json.RawMessage
 	durationMs  int64
+	userStopped bool
 }
 
 // toolRunSlot carries one started tool call's terminal state shared between
@@ -242,8 +243,12 @@ func (s *toolRunSlot) commitTerminal(ctx context.Context, r *Runtime, sessionID 
 		err = r.recordToolSuccess(ctx, sessionID, s.callID, term.name,
 			&tool.Result{Content: content, Metadata: term.metadata}, term.durationMs)
 	} else {
+		metadata := term.metadata
+		if term.userStopped && term.failureType == "aborted" {
+			metadata = markUserStoppedMetadata(metadata)
+		}
 		err = r.failTool(ctx, sessionID, s.callID, term.name, term.failureType, term.message,
-			term.content, term.metadata, term.durationMs)
+			term.content, metadata, term.durationMs)
 	}
 	s.outcome = out
 	if err != nil {
@@ -299,6 +304,7 @@ type toolCallOutcome struct {
 // tool.failed(outcome_unknown); straggler goroutines never write a second fact.
 type stepTools struct {
 	runtime        *Runtime
+	execution      *activeExecution
 	sessionID      string
 	workspaceID    string
 	skills         tool.SkillStore
@@ -336,6 +342,7 @@ func newStepTools(ctx context.Context, r *Runtime, sessionID, workspaceID string
 	child, cancel := context.WithCancel(ctx)
 	return &stepTools{
 		runtime:            r,
+		execution:          execution,
 		sessionID:          sessionID,
 		workspaceID:        workspaceID,
 		skills:             execution.skills,
@@ -481,6 +488,16 @@ func (t *stepTools) start(messageID string, calls []provider.ToolCall) error {
 				}
 			}
 			out, term, callErr := t.runtime.executeToolCall(t.ctx, env, t.profile, t.sessionID, call, slot.callID, slot)
+			if errors.Is(callErr, tool.ErrControlInterrupt) {
+				// Mark before committing this terminal so both the rejected
+				// call and siblings cancelled by t.cancel() carry userStopped.
+				if t.execution != nil {
+					t.execution.userStop.Store(true)
+				}
+			}
+			if term.failureType == "aborted" && t.userStopActive() {
+				term.userStopped = true
+			}
 			if slot.commitTerminal(t.ctx, t.runtime, t.sessionID, out, term, callErr) &&
 				errors.Is(callErr, tool.ErrControlInterrupt) {
 				// A bare permission reject or bare question dismissal interrupts
@@ -655,7 +672,11 @@ func (t *stepTools) closeSlotOutcomeUnknown(s *toolRunSlot) bool {
 	// t.ctx is cancelled here by definition, but failTool -> appendEvents wraps
 	// persistContext (WithoutCancel + bounded timeout) and keeps span/trace values
 	// so the terminal event and event.append span stay in this execution's trace.
-	err := t.runtime.failTool(t.ctx, t.sessionID, s.callID, s.name, failureTypeOutcomeUnknown, message, nil, nil, durationMs)
+	var meta json.RawMessage
+	if t.userStopActive() {
+		meta = markUserStoppedMetadata(nil)
+	}
+	err := t.runtime.failTool(t.ctx, t.sessionID, s.callID, s.name, failureTypeOutcomeUnknown, message, nil, meta, durationMs)
 	if err != nil {
 		t.runtime.log.Error("agent: persist outcome_unknown tool terminal failed", "session", t.sessionID, "call", s.callID, "error", err)
 	}
@@ -999,11 +1020,18 @@ func (r *Runtime) buildProviderMessages(ctx context.Context, messages []state.Me
 				if text == "" {
 					text = "The tool call did not finish."
 				}
+				parts := r.toolContentParts(ctx, exchange.Content)
+				if userStoppedToolResult(exchange.Error) {
+					// ZCode withUserStoppedToolResultContent: model-only override;
+					// Error.Message and card Content keep the tool's cancel reason.
+					text = userStoppedToolResultText
+					parts = nil
+				}
 				request = append(request, provider.Message{
 					Role:       provider.RoleTool,
 					ToolCallID: exchangeCallID(exchange),
 					Text:       text,
-					Parts:      r.toolContentParts(ctx, exchange.Content),
+					Parts:      parts,
 				})
 			}
 		}

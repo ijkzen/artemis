@@ -23,12 +23,15 @@ func IsTurnTimingEvent(eventType string) bool {
 // events, so cold sync and incremental state derive turn timing from one rule.
 //
 // A session executes at most one inbox item at a time. `inbox.delivered` opens a
-// turn attempt, `inbox.consumed` closes it successfully, and `inbox.reset`
-// closes it as interrupted (the item may be delivered again later as a fresh
-// attempt with a fresh start time). A failed turn's AppendBatch writes
-// `inbox.consumed` immediately before `execution.failed`, so `execution.failed`
-// first closes an open turn if one is still open and otherwise attributes the
-// failure to the item consumed just before it — never to an earlier turn.
+// turn attempt, `inbox.consumed` closes it successfully, and `execution.interrupted`
+// marks the turn interrupted — whether it follows `inbox.consumed` (user stop
+// consumes the started item so its prompt stays in the transcript and never
+// re-runs) or closes an open item after `inbox.reset` (crash/inactivity redelivery).
+// `inbox.reset` itself also closes an interrupted attempt for compatibility with
+// older logs. A failed turn's AppendBatch writes `inbox.consumed` immediately
+// before `execution.failed`, so `execution.failed` first closes an open turn if
+// one is still open and otherwise attributes the failure to the item consumed
+// just before it — never to an earlier turn.
 type TurnTimingBook struct {
 	byItem        map[string]TurnTiming
 	itemMsg       map[string]ID
@@ -133,7 +136,16 @@ func (b *TurnTimingBook) Apply(createdMs int64, data EventData) {
 		}
 		b.lastClosed = ""
 		b.lastClosedHad = false
-	case *ExecutionSucceededData, *ExecutionInterruptedData:
+	case *ExecutionInterruptedData:
+		switch {
+		case b.openItem != "":
+			b.closeItem(b.openItem, ExecutionStatusInterrupted, createdMs)
+			b.openItem = ""
+		case b.lastClosedHad:
+			if t, ok := b.byItem[b.lastClosed]; ok && t.Status == ExecutionStatusSucceeded {
+				b.closeItem(b.lastClosed, ExecutionStatusInterrupted, createdMs)
+			}
+		}
 		b.lastClosed = ""
 		b.lastClosedHad = false
 	}

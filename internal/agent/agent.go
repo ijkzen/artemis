@@ -599,6 +599,18 @@ type activeExecution struct {
 	// the crashed turn's item was already consumed, runs one continuation turn
 	// without an inbox item. Only the execution goroutine touches it.
 	recovering bool
+	// bypassItemID names one pending queue item allowed to deliver despite a
+	// paused queue (ZCode keepQueueAndSend). Set at actor creation, cleared on
+	// the execution goroutine once picked.
+	bypassItemID string
+	// interruptedToolBatch records that cancellation reached a turn's tool
+	// batch (running calls or permission asks), selecting ZCode's tool-use
+	// interrupt marker text. Only the execution goroutine touches it.
+	interruptedToolBatch bool
+	// userStop marks an explicit user stop (Interrupt/InterruptExpected or
+	// control decline) before cancel, so cancelled tools' model-side results
+	// carry userStopped metadata. Atomic: tool goroutines read it at close.
+	userStop atomic.Bool
 }
 
 func (e *activeExecution) setExecutionID(id string) {
@@ -675,6 +687,27 @@ func (r *Runtime) Wake(ctx context.Context, sessionID, workspaceID string) {
 	}
 }
 
+// WakeItem tells the scheduler to start one specific pending inbox item even
+// while the session's queue is durably paused (ZCode keepQueueAndSend). Only
+// that item bypasses the pause; remaining queue items stay pending and paused.
+func (r *Runtime) WakeItem(ctx context.Context, sessionID, workspaceID, itemID string) {
+	if itemID == "" {
+		r.Wake(ctx, sessionID, workspaceID)
+		return
+	}
+	r.mu.Lock()
+	started, closed, deleting, root := r.started, r.closed, r.deleting[sessionID], r.ctx
+	r.mu.Unlock()
+	if !started || closed || deleting {
+		return
+	}
+	select {
+	case r.cmds <- wakeCmd{sessionID: sessionID, workspaceID: workspaceID, bypassItemID: itemID}:
+	case <-ctx.Done():
+	case <-root.Done():
+	}
+}
+
 // cancelPending ends the session's pending asks through every configured
 // canceller.
 func (r *Runtime) cancelPending(sessionID, reason string) {
@@ -691,8 +724,9 @@ func (r *Runtime) locked(sessionID, itemID string) bool {
 }
 
 // PromoteInbox makes the session deliver its promoted item next: a running
-// execution is interrupted as superseded, which returns its own item to the
-// queue, and the caller's wake starts the promoted one once the old actor exits.
+// execution is interrupted as superseded, keeping its own started message in
+// the transcript (never re-queued), and the caller's wake starts the promoted
+// one once the old actor exits.
 func (r *Runtime) PromoteInbox(sessionID string) {
 	r.mu.Lock()
 	execution := r.active[sessionID]
@@ -705,14 +739,17 @@ func (r *Runtime) PromoteInbox(sessionID string) {
 	execution.cancel()
 }
 
-// pauseOnError holds the session's queue when a turn failed with work still
-// queued, so the queue does not fire the next item into the same failure. An
-// empty queue stays alone: the pause exists to protect queued work, and a
-// paused empty queue would wedge the next prompt until a resume nobody knows
-// they owe.
+// pauseOnError holds the session's queue when a turn failed with other work
+// still queued, so the queue does not fire the next item into the same failure.
+// Callers pass no excludeID unless the failing item leaves 'pending' in the
+// same terminal batch; a paused queue with no other pending queue items stays
+// alone so the next prompt never wedges on a pause nobody knows they owe.
 func (r *Runtime) pauseOnError(ctx context.Context, sessionID string) (state.EventInput, bool) {
-	items, err := r.store.ListInbox(ctx, sessionID)
-	if err != nil || len(items) == 0 {
+	return r.pauseOnErrorExcluding(ctx, sessionID, "")
+}
+
+func (r *Runtime) pauseOnErrorExcluding(ctx context.Context, sessionID, excludeItemID string) (state.EventInput, bool) {
+	if !r.queueHoldsPendingQueueWork(ctx, sessionID, excludeItemID) {
 		return state.EventInput{}, false
 	}
 	raw, err := json.Marshal(protocol.InboxPausedData{Reason: protocol.InboxPauseError})
@@ -724,6 +761,24 @@ func (r *Runtime) pauseOnError(ctx context.Context, sessionID string) (state.Eve
 		Version: protocol.EventVersion1,
 		Data:    raw,
 	}, true
+}
+
+// queueHoldsPendingQueueWork reports whether non-consumed queue-delivery items
+// other than excludeItemID remain in the session's inbox (pending now or being
+// reset back to pending by the caller's batch, like panic recovery). Excluded
+// IDs cover the item this batch consumes or resets. Unlike checking only
+// ListPendingItems before commit, this never misses an item mid-reset.
+func (r *Runtime) queueHoldsPendingQueueWork(ctx context.Context, sessionID, excludeItemID string) bool {
+	items, err := r.store.ListInbox(ctx, sessionID)
+	if err != nil {
+		return false
+	}
+	for _, item := range items {
+		if item.ID != excludeItemID && item.Delivery == protocol.InboxDeliveryQueue {
+			return true
+		}
+	}
+	return false
 }
 
 // RunningAbandonedTools returns the current number of tool goroutines whose
@@ -774,6 +829,7 @@ func (r *Runtime) InterruptTree(sessionID string) ([]string, bool) {
 	open := r.active[sessionID] != nil
 	if target := r.active[sessionID]; target != nil {
 		r.cancelPending(sessionID, permission.CancelInterrupted)
+		target.userStop.Store(true)
 		target.cancel()
 	}
 	r.mu.Unlock()
@@ -801,6 +857,7 @@ func (r *Runtime) InterruptTree(sessionID string) ([]string, bool) {
 		// The default reason is user; shutdown may already have claimed the
 		// execution, and a user stop must not relabel it.
 		r.cancelPending(id, permission.CancelInterrupted)
+		execution.userStop.Store(true)
 		execution.cancel()
 	}
 	r.mu.Unlock()
@@ -844,6 +901,7 @@ func (r *Runtime) InterruptExpected(sessionID, expectedExecutionID string) (bool
 	}
 	cutoff := time.Now()
 	r.cancelPending(sessionID, permission.CancelInterrupted)
+	target.userStop.Store(true)
 	target.cancel()
 	r.mu.Unlock()
 
@@ -872,6 +930,7 @@ func (r *Runtime) InterruptExpected(sessionID, expectedExecutionID string) (bool
 			continue
 		}
 		r.cancelPending(id, permission.CancelInterrupted)
+		execution.userStop.Store(true)
 		execution.cancel()
 		treeIDs = append(treeIDs, id)
 	}
@@ -1199,7 +1258,7 @@ func (r *Runtime) startActor(sessionID, workspaceID string) bool {
 // startActorMode is startActor with an explicit recovery flag. The runtime
 // mutex makes r.active the single owner of a session's actor: even concurrent
 // wakes and recovery sweeps can never start two actors for one session.
-func (r *Runtime) startActorMode(sessionID, workspaceID string, recovering bool) bool {
+func (r *Runtime) startActorMode(sessionID, workspaceID string, recovering bool, bypassItemID ...string) bool {
 	// A session that is already running must not get a second actor. The
 	// scheduler checks first; this guards the handoff. The wait-group count is
 	// taken under the same lock Shutdown uses, so Shutdown's Wait can never
@@ -1211,6 +1270,9 @@ func (r *Runtime) startActorMode(sessionID, workspaceID string, recovering bool)
 	}
 	execCtx, cancel := context.WithCancel(r.ctx)
 	execution := &activeExecution{workspaceID: workspaceID, cancel: cancel, recovering: recovering, startedAt: time.Now()}
+	if len(bypassItemID) > 0 {
+		execution.bypassItemID = bypassItemID[0]
+	}
 	execution.setReason(protocol.InterruptReasonUser)
 	r.active[sessionID] = execution
 	r.wg.Add(1)

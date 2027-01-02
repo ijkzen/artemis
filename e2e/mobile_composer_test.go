@@ -250,10 +250,11 @@ func TestMobileQueueItemPromoteRunsNow(t *testing.T) {
 	}
 }
 
-// TestMobileComposerStopInterruptsAndResumeDrains stops a held run from
-// the composer, checks the paused queue and interrupted prompt row, and
-// presses Continue to run the queue to completion.
-func TestMobileComposerStopInterruptsAndResumeDrains(t *testing.T) {
+// TestMobileComposerStopKeepsPromptAndStaysIdle stops a held run from the
+// composer and verifies ZCode's behavior: the prompt stays in the transcript,
+// Stopped shows, and no queue row or pause banner appears when no other items
+// were queued. A subsequent prompt then runs as a fresh turn.
+func TestMobileComposerStopKeepsPromptAndStaysIdle(t *testing.T) {
 	t.Parallel()
 
 	gate := make(chan struct{})
@@ -263,7 +264,7 @@ func TestMobileComposerStopInterruptsAndResumeDrains(t *testing.T) {
 	mf := startMobile(t, mobileOptions{
 		stub: []stubTurn{
 			{Text: []string{"working"}, Gate: gate},
-			{Text: []string{"resumed reply"}},
+			{Text: []string{"next reply"}},
 		},
 		workspaceFiles: map[string]string{"README.md": "# stop\n"},
 	})
@@ -279,16 +280,17 @@ func TestMobileComposerStopInterruptsAndResumeDrains(t *testing.T) {
 	mf.press("primary-stop")
 	releaseOnce.Do(func() { close(gate) })
 
-	mf.waitTree(15*time.Second, "the run to end and the queue to pause", func(s *treeSnapshot) bool {
-		return composerIdle(s) && s.hasText("The queue was paused")
+	mf.waitTree(15*time.Second, "the run to end with Stopped and no queue panel", func(s *treeSnapshot) bool {
+		return composerIdle(s) && s.hasText("Stopped") && s.hasText("hold this")
 	})
-	if mf.client.tree(mf.winID).byKeyPrefix("queue-row-") == nil {
-		t.Fatal("the interrupted message is not queued after the stop")
+	if mf.client.tree(mf.winID).byKeyPrefix("queue-row-") != nil ||
+		mf.client.tree(mf.winID).hasText("The queue was paused") {
+		t.Fatal("interrupted prompt re-entered the queue or pause banner showed")
 	}
 
-	mf.press("queue-resume")
-	mf.waitTree(20*time.Second, "the resumed queue to drain with its reply", func(s *treeSnapshot) bool {
-		return composerIdle(s) && s.hasText("resumed reply") && s.byKeyPrefix("queue-row-") == nil
+	mf.sendPrompt("next prompt")
+	mf.waitTree(20*time.Second, "next prompt to answer in a fresh turn", func(s *treeSnapshot) bool {
+		return composerIdle(s) && s.hasText("next reply") && s.byKeyPrefix("queue-row-") == nil
 	})
 }
 

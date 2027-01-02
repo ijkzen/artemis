@@ -123,9 +123,10 @@ func TestDelayedTargetedInterruptMatchingExecutionStopsOnlyA(t *testing.T) {
 		t.Fatalf("targeted match interrupt reason = %q, want user", stopped.Reason.Value)
 	}
 
-	// Contract: user-stopped A's item returns to inbox pending and pauses the
-	// queue. ResumeInbox (daemon also Wakes) must run that returned item to
-	// completion in a NEW execution without ever reviving A itself.
+	// Contract (ZCode, ADR-0045): user-stopped A's item is consumed (not
+	// returned to inbox) and A's user prompt stays in the transcript. With no
+	// other queue items the queue is not paused, so nothing auto-starts. A new
+	// prompt B then runs to success in a new execution without reviving A.
 	syncBefore, err := client.SessionSync(ctx, session.ID)
 	if err != nil {
 		t.Fatalf("SessionSync after targeted match: %v", err)
@@ -136,18 +137,38 @@ func TestDelayedTargetedInterruptMatchingExecutionStopsOnlyA(t *testing.T) {
 			pendingBefore++
 		}
 	}
-	if pendingBefore != 1 {
-		t.Fatalf("pending inbox items after user interrupt = %d, want 1 returned item (%+v)", pendingBefore, syncBefore.Inbox)
+	if pendingBefore != 0 || len(syncBefore.Inbox) != 0 {
+		t.Fatalf("inbox after user interrupt = %+v, want no unconsumed or pending items", syncBefore.Inbox)
 	}
-	if err := client.API().ResumeInbox(ctx, protocol.ResumeInboxParams{ID: session.ID}); err != nil {
-		t.Fatalf("ResumeInbox after targeted match: %v", err)
+	if paused, _ := syncBefore.Session.InboxPaused.Get(); paused {
+		t.Fatalf("inbox paused after stop with empty remaining queue; want false")
 	}
-	waitFor(t, "returned item executed to success after targeted match", func() bool {
+	promptB, err := client.Prompt(ctx, session.ID, sdk.PromptRequest{Text: "prompt B"})
+	if err != nil {
+		t.Fatalf("Prompt B after targeted match: %v", err)
+	}
+	waitFor(t, "new prompt B executed to success after targeted match", func() bool {
 		current, ok := latestExecution(t, client, session.ID)
 		return ok && current.ID != first.ID && current.Status == protocol.ExecutionStatusSucceeded
 	})
 	if calls := models.Calls(); calls != 2 {
-		t.Fatalf("provider calls = %d, want exactly 2 (A's interrupted stream + 1 resumed turn)", calls)
+		t.Fatalf("provider calls = %d, want exactly 2 (A's interrupted stream + B's turn, A never re-run)", calls)
+	}
+	syncAfter, err := client.SessionSync(ctx, session.ID)
+	if err != nil {
+		t.Fatalf("SessionSync after B: %v", err)
+	}
+	sawPromptA := false
+	for _, m := range syncAfter.Messages {
+		if m.ID == promptB.Message.ID {
+			continue
+		}
+		if m.Role == protocol.MessageRoleUser && m.Notice.Or("") == "" && m.Text == "run A" {
+			sawPromptA = true
+		}
+	}
+	if !sawPromptA {
+		t.Fatalf("stopped prompt A no longer present as a user bubble in SessionSync.Messages")
 	}
 
 	interruptedCount, succeededCount := 0, 0

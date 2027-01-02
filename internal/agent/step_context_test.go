@@ -663,7 +663,7 @@ func TestStepContextResolutionFailureClosesOnceWithoutOpeningStep(t *testing.T) 
 		}
 	})
 
-	t.Run("interrupt resets inbox once without consuming or duplicate terminal", func(t *testing.T) {
+	t.Run("interrupt consumes started inbox once without reset or duplicate terminal", func(t *testing.T) {
 		t.Parallel()
 		store, session := newCompactionSession(t)
 		providerImpl := &stepCtxProvider{reply: func(call int, _ provider.Request) stepCtxReply {
@@ -703,8 +703,8 @@ func TestStepContextResolutionFailureClosesOnceWithoutOpeningStep(t *testing.T) 
 			protocol.EventStepStarted:          1,
 			protocol.EventStepEnded:            1,
 			protocol.EventInboxDelivered:       1,
-			protocol.EventInboxConsumed:        0,
-			protocol.EventInboxReset:           1,
+			protocol.EventInboxConsumed:        1,
+			protocol.EventInboxReset:           0,
 			protocol.EventExecutionInterrupted: 1,
 			protocol.EventExecutionFailed:      0,
 			protocol.EventExecutionSucceeded:   0,
@@ -714,8 +714,8 @@ func TestStepContextResolutionFailureClosesOnceWithoutOpeningStep(t *testing.T) 
 			}
 		}
 		open, err := store.ListInbox(context.Background(), session.ID)
-		if err != nil || len(open) != 1 || open[0].State != protocol.InboxStatePending {
-			t.Errorf("open inbox = %+v, %v; want one pending reset item", open, err)
+		if err != nil || len(open) != 0 {
+			t.Errorf("open inbox = %+v, %v; want consumed item gone from non-consumed inbox", open, err)
 		}
 		if len(providerImpl.requests()) != 1 {
 			t.Errorf("provider requests = %d, want only step 1 ran", len(providerImpl.requests()))

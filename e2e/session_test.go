@@ -60,18 +60,19 @@ func TestDraftSendStreamsAndCompletes(t *testing.T) {
 	}
 }
 
-// TestComposerStopInterruptsTheRun protects the stop and resume path:
-// while the model request is held open, Stop interrupts the execution and
-// pauses the queue with the interrupted prompt still queued; pressing the
-// banner's Continue resumes the queue and runs that prompt to completion.
-func TestComposerStopInterruptsTheRun(t *testing.T) {
+// TestComposerStopKeepsPromptAndSendsNext protects ZCode's stop semantics:
+// while the model request is held open, Stop interrupts the execution and the
+// interrupted prompt stays in the transcript (never re-queued, no paused-queue
+// banner when nothing else is queued) under a Stopped header. The next prompt
+// then starts a fresh turn instead of re-running the stopped prompt.
+func TestComposerStopKeepsPromptAndSendsNext(t *testing.T) {
 	t.Parallel()
 
 	gate := make(chan struct{})
 	f := startApp(t, startOptions{
 		stub: []stubTurn{
 			{Text: []string{"working"}, Gate: gate},
-			{Text: []string{"resumed reply"}},
+			{Text: []string{"next reply"}},
 		},
 		workspaceFiles:    map[string]string{"README.md": "# e2e workspace\n"},
 		registerWorkspace: true,
@@ -89,20 +90,86 @@ func TestComposerStopInterruptsTheRun(t *testing.T) {
 	}
 	f.press("primary-stop")
 
-	f.waitTree(15*time.Second, "the run to end, Send to return and the queue to pause", func(s *treeSnapshot) bool {
-		return composerIdle(s) && s.hasText("The queue was paused")
+	f.waitTree(15*time.Second, "the run to end, Send to return and Stopped to show", func(s *treeSnapshot) bool {
+		return composerIdle(s) && s.hasText("Stopped") && s.hasText("hold this")
 	})
-	if row := f.client.tree(f.winID).byKeyPrefix("queue-row-"); row == nil {
-		t.Fatal("the interrupted message is not queued after the stop")
+	if row := f.client.tree(f.winID).byKeyPrefix("queue-row-"); row != nil {
+		t.Fatal("the interrupted message was put back into the queue after stop")
+	}
+	if f.client.tree(f.winID).hasText("The queue was paused") {
+		t.Fatal("a paused-queue banner showed when no other messages were queued")
 	}
 
-	f.press("queue-resume")
-	f.waitTree(20*time.Second, "the resumed queue to drain with its reply", func(s *treeSnapshot) bool {
-		return composerIdle(s) && s.hasText("resumed reply") && s.byKeyPrefix("queue-row-") == nil
+	f.typeComposer("next prompt")
+	f.press("primary-send")
+	f.waitTree(20*time.Second, "the next prompt to finish with its reply", func(s *treeSnapshot) bool {
+		return composerIdle(s) && s.hasText("next reply") && s.byKeyPrefix("queue-row-") == nil
 	})
 	if got := f.stub.completions(); got != 2 {
-		t.Errorf("stub completions = %d, want 2 (held attempt then resumed run)", got)
+		t.Errorf("stub completions = %d, want 2 (held attempt then new next prompt, no re-run of prompt 1)", got)
 	}
+}
+
+// TestStopWithQueuedRemainderAndHeldSendChoice protects ZCode's held-queue
+// behavior: other queued prompts stay queued and paused on Stop (the stopped
+// prompt stays in the transcript), and sending a new message while held opens
+// the clear/keep confirmation dialog. Keep sends the new prompt immediately
+// while the old queue stays paused, and Continue drains the old queue later.
+func TestStopWithQueuedRemainderAndHeldSendChoice(t *testing.T) {
+	t.Parallel()
+
+	gate := make(chan struct{})
+	f := startApp(t, startOptions{
+		stub: []stubTurn{
+			{Text: []string{"working"}, Gate: gate},
+			{Text: []string{"brand new reply"}},
+			{Text: []string{"queued after reply"}},
+		},
+		workspaceFiles:    map[string]string{"README.md": "# e2e workspace\n"},
+		registerWorkspace: true,
+	})
+	f.pressNode(f.waitProjectRow("workspace", 10*time.Second))
+	f.waitComposer()
+
+	f.typeComposer("alpha prompt")
+	f.press("primary-send")
+	f.waitTree(15*time.Second, "Stop to appear", func(s *treeSnapshot) bool {
+		return s.byKey("primary-stop") != nil
+	})
+	if !f.stub.waitScriptTurn(0, 10*time.Second) {
+		t.Fatal("the first model request never reached the held gate")
+	}
+	f.typeComposer("second queued")
+	f.press("primary-send")
+	f.waitTree(10*time.Second, "second prompt to sit in queue", func(s *treeSnapshot) bool {
+		return s.byKeyPrefix("queue-row-") != nil
+	})
+
+	f.press("primary-stop")
+	f.waitTree(15*time.Second, "remainder queue paused and alpha bubble kept", func(s *treeSnapshot) bool {
+		return composerIdle(s) && s.hasText("The queue was paused") && s.hasText("alpha prompt")
+	})
+	// Exactly one queue row remains (second queued), not the interrupted prompt.
+	snap := f.client.tree(f.winID)
+	if !snap.hasText("second queued") {
+		t.Fatal("the still-queued prompt did not stay in the queue")
+	}
+
+	f.typeComposer("brand new")
+	f.press("primary-send")
+	f.waitTree(10*time.Second, "held-queue send confirmation dialog", func(s *treeSnapshot) bool {
+		return s.byKey("held-queue-keep") != nil && s.hasText("Clear the 1 previously queued messages?")
+	})
+	f.press("held-queue-keep")
+	close(gate)
+	f.waitTree(20*time.Second, "new prompt answered while old queue stays held", func(s *treeSnapshot) bool {
+		return composerIdle(s) && s.hasText("brand new reply") && s.byKeyPrefix("queue-row-") != nil
+	})
+
+	f.press("queue-resume")
+	f.waitTree(20*time.Second, "remaining queued prompt drained after Continue", func(s *treeSnapshot) bool {
+		return composerIdle(s) && s.hasText("queued after reply") && s.byKeyPrefix("queue-row-") == nil
+	})
 }
 
 // TestQueuedWhileRunningThenRelease protects queue management: queued

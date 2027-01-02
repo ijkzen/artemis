@@ -534,7 +534,7 @@ func TestInterruptFlushesPartialOutputAndClosesTheExecution(t *testing.T) {
 	expectStream(t, out, "session.created:1")
 	expectStream(t, out, "log.synced:1")
 
-	prompt, err := client.Prompt(ctx, session.ID, sdk.PromptRequest{Text: "go"})
+	_, err := client.Prompt(ctx, session.ID, sdk.PromptRequest{Text: "go"})
 	if err != nil {
 		t.Fatalf("Prompt: %v", err)
 	}
@@ -569,8 +569,8 @@ func TestInterruptFlushesPartialOutputAndClosesTheExecution(t *testing.T) {
 	if synced.Session.Status != protocol.SessionStatusIdle {
 		t.Errorf("status = %q, want idle after the interrupt", synced.Session.Status)
 	}
-	if len(synced.Inbox) != 1 || synced.Inbox[0].ID != prompt.Inbox.ID || synced.Inbox[0].State != protocol.InboxStatePending {
-		t.Errorf("inbox = %+v, want the interrupted prompt back as pending", synced.Inbox)
+	if len(synced.Inbox) != 0 {
+		t.Errorf("inbox = %+v, want empty inbox (interrupted prompt consumed, kept in transcript, never re-queued)", synced.Inbox)
 	}
 	execution, ok := synced.Execution.Get()
 	if !ok || execution.Status != protocol.ExecutionStatusInterrupted || execution.Reason.Value != protocol.InterruptReasonUser {
@@ -898,8 +898,8 @@ func TestUserInterruptedStateSurvivesARestartWithoutAutoResume(t *testing.T) {
 	if len(synced.Messages) != 2 || synced.Messages[1].Text != "kept" || synced.Messages[1].Status != protocol.MessageStatusComplete {
 		t.Errorf("messages after restart = %+v, want only the prompt and the flushed partial output", synced.Messages)
 	}
-	if len(synced.Inbox) != 1 || synced.Inbox[0].State != protocol.InboxStatePending {
-		t.Errorf("inbox after restart = %+v, want the prompt back as pending", synced.Inbox)
+	if len(synced.Inbox) != 0 {
+		t.Errorf("inbox after restart = %+v, want empty inbox (consumed prompt never re-queued or auto-resumed)", synced.Inbox)
 	}
 	execution, ok := synced.Execution.Get()
 	if !ok || execution.Status != protocol.ExecutionStatusInterrupted || execution.Reason.Value != protocol.InterruptReasonUser {

@@ -1254,9 +1254,20 @@ paths:
         Command errors: `400 command_invalid`, `403 command_denied`,
         `409 command_cancelled`, `502 command_failed`.
 
+        When a queue stopped by the user is held (`inbox.paused` with reason
+        `stopped`) and the session is idle with pending queue items, ZCode's
+        `choice` semantics apply to a `queue` prompt (`heldQueueInputRequiresChoice`).
+        Interactive clients show the clear/keep confirmation and resend with
+        `heldQueueDisposition`. A request without `heldQueueDisposition` (and
+        any prompt on an `error`-paused queue) keeps ordinary admission: it
+        joins the paused queue and waits for resume, so admission never
+        fails on a held queue and never jumps it by surprise. With an explicit
+        disposition, `expectedHeldQueueItemIds` pins the confirmed item set:
+        a mismatch returns `409 held_queue_changed` so the client re-confirms.
+
         Errors: `404 session_not_found`, `409 id_conflict`,
-        `429 inbox_full`, `503 shutting_down`, `400 empty_prompt`,
-        `400 too_many_attachments`, `400 invalid_attachment`,
+        `409 held_queue_changed`, `429 inbox_full`, `503 shutting_down`,
+        `400 empty_prompt`, `400 too_many_attachments`, `400 invalid_attachment`,
         `413 payload_too_large`.
       requestBody:
         required: true
@@ -5759,6 +5770,16 @@ components:
             `400 invalid_attachment`.
           items:
             $ref: "#/components/schemas/AttachmentRef"
+        heldQueueDisposition:
+          $ref: "#/components/schemas/HeldQueueDisposition"
+        expectedHeldQueueItemIds:
+          type: array
+          description: |
+            Queue item IDs frozen when the user confirmed the held-queue send
+            dialog. Checked only when `heldQueueDisposition` is present and the
+            held-queue `choice` condition still applies.
+          items:
+            $ref: "#/components/schemas/ID"
     GenerateRequest:
       type: object
       additionalProperties: true
@@ -5878,6 +5899,16 @@ components:
       enum:
         - steer
         - queue
+    HeldQueueDisposition:
+      type: string
+      description: |
+        ZCode `heldQueueDisposition` for a held queue's `choice` routing:
+        `clearQueueAndSend` discards the pending queue items and sends the new
+        prompt now; `keepQueueAndSend` keeps the old queue items held (still
+        paused) and runs the new prompt immediately.
+      enum:
+        - clearQueueAndSend
+        - keepQueueAndSend
     InboxState:
       type: string
       enum:
@@ -6027,9 +6058,10 @@ components:
           type: string
           description: |
             Server-authored notice kind for a non-prompt user message
-            (`synthetic`, `restart`, `location`, `job_notification` for a
-            background shell completion, or `subagent_notification` for a
-            background subagent completion). Clients keep job and subagent
+            (`synthetic`, `restart`, `location`, `interrupt` for the hidden
+            model-only user-stop marker, `job_notification` for a background
+            shell completion, or `subagent_notification` for a background
+            subagent completion). Clients keep interrupt, job and subagent
             notifications out of user bubbles; shell notifications fold onto
             the originating tool call and subagent notifications render only
             a subtle header. Absent for an ordinary prompt.
@@ -6070,11 +6102,12 @@ components:
             timing, as for messages written before the field existed.
     ToolCallStatus:
       type: string
-      description: The terminal state of one tool call; a call without one is running.
+      description: The terminal state of one tool call; a call without one is running. `stopped` marks a cancelled call (`aborted` or user-stopped boundary close).
       enum:
         - running
         - success
         - failed
+        - stopped
     ToolCall:
       type: object
       additionalProperties: true

@@ -248,6 +248,58 @@ func (h *Handler) CreatePrompt(ctx context.Context, req *protocol.PromptRequest,
 			}
 		}
 	}
+	// ZCode heldQueueInputRequiresChoice: while a queue paused by a user stop
+	// (`stopped` reason, ZCode completedInterrupted) still holds pending queue
+	// items and the session is idle, interactive UI resolves the held queue
+	// via an explicit disposition. Requests without a disposition (or an
+	// error-paused queue) keep ordinary admission semantics — the item joins
+	// the queue and stays paused — so admission never wedges or surprises a
+	// non-interactive caller into jumping the queue.
+	runItemNow := false
+	if delivery == protocol.InboxDeliveryQueue {
+		if sessNow, getErr := h.store.GetSession(ctx, sessionID); getErr == nil && sessNow.InboxPaused {
+			if items, listErr := h.store.ListPendingItems(ctx, sessionID); listErr == nil {
+				currentIDs := pendingHeldQueueIDs(items)
+				if len(currentIDs) == 0 {
+					// An empty queue has nothing left to protect: clear a
+					// leftover pause (e.g. last item withdrawn) before
+					// admitting so the new prompt never wedges invisibly.
+					if resumeErr := h.store.ResumeInbox(ctx, sessionID); resumeErr != nil {
+						return nil, resumeErr
+					}
+				} else if string(sessNow.InboxPauseReason) == string(protocol.InboxPauseStopped) {
+					running := h.runtime != nil && h.runtime.Active(sessionID)
+					if exec, execErr := h.store.LatestExecution(ctx, sessionID); execErr == nil &&
+						exec.Status == protocol.ExecutionStatusRunning {
+						running = true
+					}
+					if !running {
+						disp, _ := req.HeldQueueDisposition.Get()
+						if disp != "" {
+							if req.ExpectedHeldQueueItemIds != nil && !sameHeldQueueSet(currentIDs, req.ExpectedHeldQueueItemIds) {
+								return nil, apierr.New(http.StatusConflict, apierr.TypeConflict,
+									"held_queue_changed", "the queue changed; confirm again")
+							}
+							if disp == protocol.HeldQueueDispositionClearQueueAndSend {
+								removed, clearErr := h.store.ClearPendingQueueItemsAndResume(ctx, sessionID)
+								if clearErr != nil {
+									return nil, clearErr
+								}
+								if h.inboxLocks != nil {
+									for _, id := range removed {
+										h.inboxLocks.Release(sessionID, id)
+									}
+								}
+							} else {
+								runItemNow = true
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
 	message, item, err := h.store.AdmitPrompt(ctx, sessionID, state.Prompt{
 		ClientID:      clientID,
 		Text:          text,
@@ -284,9 +336,48 @@ func (h *Handler) CreatePrompt(ctx context.Context, req *protocol.PromptRequest,
 	}
 
 	if h.runtime != nil {
-		h.runtime.Wake(ctx, sessionID, session.WorkspaceID)
+		if runItemNow {
+			h.runtime.WakeItem(ctx, sessionID, session.WorkspaceID, item.ID)
+		} else {
+			h.runtime.Wake(ctx, sessionID, session.WorkspaceID)
+		}
 	}
 	return &protocol.Prompt{Message: *toMessage(message, nil), Inbox: *toInboxItem(item, "")}, nil
+}
+
+// pendingHeldQueueIDs returns the IDs of pending queue-delivery items in order.
+func pendingHeldQueueIDs(items []state.InboxItem) []string {
+	ids := make([]string, 0, len(items))
+	for _, item := range items {
+		if item.Delivery == protocol.InboxDeliveryQueue {
+			ids = append(ids, item.ID)
+		}
+	}
+	return ids
+}
+
+// sameHeldQueueSet reports that expected names exactly the current pending
+// queue IDs (duplicates in expected are rejected like ZCode's sameItems check).
+func sameHeldQueueSet(current []string, expected []protocol.ID) bool {
+	if len(current) != len(expected) {
+		return false
+	}
+	set := make(map[string]struct{}, len(current))
+	for _, id := range current {
+		set[id] = struct{}{}
+	}
+	seen := make(map[string]struct{}, len(expected))
+	for _, id := range expected {
+		s := string(id)
+		if _, ok := set[s]; !ok {
+			return false
+		}
+		if _, dup := seen[s]; dup {
+			return false
+		}
+		seen[s] = struct{}{}
+	}
+	return true
 }
 
 // hookDelivery maps the protocol delivery to the hook schema's union.
@@ -559,7 +650,7 @@ func (h *Handler) GetSessionSync(ctx context.Context, params protocol.GetSession
 	sync := &protocol.SessionSync{
 		Session:         *toSession(current.Session),
 		Watermark:       current.Watermark,
-		Messages:        make([]protocol.Message, len(current.Messages)),
+		Messages:        make([]protocol.Message, 0, len(current.Messages)),
 		Inbox:           make([]protocol.InboxItem, len(current.Inbox)),
 		Todos:           make([]protocol.TodoItem, len(current.Todos)),
 		Compactions:     make([]protocol.Compaction, len(current.Compactions)),
@@ -570,7 +661,11 @@ func (h *Handler) GetSessionSync(ctx context.Context, params protocol.GetSession
 		sync.WorktreeMarkers = append(sync.WorktreeMarkers, toWorktreeMarker(&current.WorktreeMarkers[i]))
 	}
 	for i := range current.Messages {
-		sync.Messages[i] = *toMessage(&current.Messages[i], calls[current.Messages[i].ID])
+		if current.Messages[i].Notice == protocol.MessageNoticeInterrupt {
+			// Model-only interrupt marker: never part of visible client messages.
+			continue
+		}
+		sync.Messages = append(sync.Messages, *toMessage(&current.Messages[i], calls[current.Messages[i].ID]))
 	}
 	for i := range current.Inbox {
 		editor := ""
@@ -846,7 +941,7 @@ func toolCallsByMessage(exchanges []state.ToolExchange) map[string][]protocol.To
 		call := protocol.ToolCall{
 			ToolCallID: exchange.ToolCallID,
 			Tool:       exchange.Tool,
-			Status:     wireToolCallStatus(exchange.Status),
+			Status:     wireToolCallStatus(exchange),
 		}
 		if exchange.Title != "" {
 			call.Title = protocol.NewOptString(exchange.Title)
@@ -878,12 +973,15 @@ func toolCallsByMessage(exchanges []state.ToolExchange) map[string][]protocol.To
 }
 
 // wireToolCallStatus maps the log's terminal fact to the wire's status; an
-// open call reads as running.
-func wireToolCallStatus(status string) protocol.ToolCallStatus {
-	switch status {
+// open call reads as running, and cancelled/user-stopped calls read as stopped.
+func wireToolCallStatus(exchange state.ToolExchange) protocol.ToolCallStatus {
+	switch exchange.Status {
 	case "completed":
 		return protocol.ToolCallStatusSuccess
 	case "error":
+		if exchange.Error != nil && protocol.ToolStoppedByCancel(exchange.Error.Type, exchange.Error.Metadata) {
+			return protocol.ToolCallStatusStopped
+		}
 		return protocol.ToolCallStatusFailed
 	}
 	return protocol.ToolCallStatusRunning

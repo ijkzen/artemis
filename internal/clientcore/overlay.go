@@ -79,6 +79,12 @@ type PromptInput struct {
 	Delivery protocol.InboxDelivery
 	// Attachments are the attachment references, in part order.
 	Attachments []protocol.AttachmentRef
+	// HeldQueueDisposition resolves a held queue (`choice` routing) after
+	// user confirmation; empty lets the server apply its keep-and-send default.
+	HeldQueueDisposition protocol.HeldQueueDisposition
+	// ExpectedHeldQueueItemIDs pins the queue items frozen in the confirmation
+	// dialog; nil leaves the set unpinned, non-nil is sent as given.
+	ExpectedHeldQueueItemIDs []protocol.ID
 }
 
 // SendPrompt admits a prompt through the optimistic overlay: the pending
@@ -111,10 +117,12 @@ func (s *ServerCore) SendPrompt(ctx context.Context, session protocol.ID, in Pro
 		// deliveries.
 		accepted := s.enqueue(func() {
 			_, err := s.conn.SendPrompt(ctx, session, &protocol.PromptRequest{
-				ID:          protocol.NewOptID(in.ID),
-				Text:        protocol.NewOptString(in.Text),
-				Delivery:    deliveryOrQueue(in.Delivery),
-				Attachments: in.Attachments,
+				ID:                       protocol.NewOptID(in.ID),
+				Text:                     protocol.NewOptString(in.Text),
+				Delivery:                 deliveryOrQueue(in.Delivery),
+				Attachments:              in.Attachments,
+				HeldQueueDisposition:     optHeldQueueDisposition(in.HeldQueueDisposition),
+				ExpectedHeldQueueItemIds: copyNonNilIDs(in.ExpectedHeldQueueItemIDs),
 			})
 			s.mu.Lock()
 			delete(s.promptFlight, in.ID)
@@ -147,6 +155,20 @@ func deliveryOrQueue(delivery protocol.InboxDelivery) protocol.OptInboxDelivery 
 		delivery = protocol.InboxDeliveryQueue
 	}
 	return protocol.NewOptInboxDelivery(delivery)
+}
+
+func optHeldQueueDisposition(d protocol.HeldQueueDisposition) protocol.OptHeldQueueDisposition {
+	if d == "" {
+		return protocol.OptHeldQueueDisposition{}
+	}
+	return protocol.NewOptHeldQueueDisposition(d)
+}
+
+func copyNonNilIDs(ids []protocol.ID) []protocol.ID {
+	if ids == nil {
+		return nil
+	}
+	return append([]protocol.ID{}, ids...)
 }
 
 // runSendPrompt applies the optimistic overlay, posts, and reconciles.
@@ -185,10 +207,12 @@ func (s *ServerCore) runSendPrompt(ctx context.Context, session protocol.ID, in 
 	s.core.changed()
 
 	prompt, err := s.conn.SendPrompt(ctx, session, &protocol.PromptRequest{
-		ID:          protocol.NewOptID(in.ID),
-		Text:        protocol.NewOptString(in.Text),
-		Delivery:    deliveryOrQueue(in.Delivery),
-		Attachments: in.Attachments,
+		ID:                       protocol.NewOptID(in.ID),
+		Text:                     protocol.NewOptString(in.Text),
+		Delivery:                 deliveryOrQueue(in.Delivery),
+		Attachments:              in.Attachments,
+		HeldQueueDisposition:     optHeldQueueDisposition(in.HeldQueueDisposition),
+		ExpectedHeldQueueItemIds: copyNonNilIDs(in.ExpectedHeldQueueItemIDs),
 	})
 	if err != nil {
 		s.rollbackPrompt(session, in.ID)

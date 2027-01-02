@@ -521,12 +521,12 @@ func TestInterruptCancelsTargetBeforeDescendantTreeSQL(t *testing.T) {
 	}
 }
 
-// TestInterruptHoldsQueueUntilResume protects the durable stop-and-pause queue
-// contract: user interrupt resets the interrupted item back to pending and, when
-// work still remains, pauses the inbox durably (EventInboxPaused). Neither
-// doneCmd auto-start nor a bare Wake may bypass that pause; ResumeInbox plus Wake
-// (the daemon ResumeInbox endpoint sequence) drains the remaining items.
-// Passes on baseline and post-change builds.
+// TestInterruptHoldsQueueUntilResume protects the ZCode stop-and-hold queue
+// contract (ADR-0045): user interrupt consumes the started item (kept in the
+// transcript, never re-run) and pauses the inbox durably (EventInboxPaused)
+// while other pending queue items remain. Neither doneCmd auto-start nor a bare
+// Wake may bypass that pause; ResumeInbox plus Wake (the daemon ResumeInbox
+// endpoint sequence) drains only the remaining items.
 func TestInterruptHoldsQueueUntilResume(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -579,11 +579,9 @@ func TestInterruptHoldsQueueUntilResume(t *testing.T) {
 	for i, it := range pending {
 		gotPendingIDs[i] = it.ID
 	}
-	pairOK := len(pending) == 2 && ((pending[0].ID == firstItem.ID && pending[1].ID == secondItem.ID) ||
-		(pending[0].ID == secondItem.ID && pending[1].ID == firstItem.ID))
-	if !pairOK {
-		t.Fatalf("pending items after interrupt = %v, want reset first item %s and queued second item %s",
-			gotPendingIDs, firstItem.ID, secondItem.ID)
+	if len(pending) != 1 || pending[0].ID != secondItem.ID {
+		t.Fatalf("pending items after interrupt = %v, want only second item %s (first %s consumed)",
+			gotPendingIDs, secondItem.ID, firstItem.ID)
 	}
 	model.drainNotify()
 	select {
@@ -628,8 +626,8 @@ func TestInterruptHoldsQueueUntilResume(t *testing.T) {
 		}
 		drained = len(rem) == 0
 	}
-	if got := model.callCount(s.ID); got < 3 {
-		t.Fatalf("total model calls after resume = %d, want >= 3 (interrupted turn + >=2 remaining items)", got)
+	if got := model.callCount(s.ID); got != 2 {
+		t.Fatalf("total model calls after resume = %d, want 2 (interrupted turn + only the second item; first never re-run)", got)
 	}
 }
 

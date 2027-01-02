@@ -12116,6 +12116,46 @@ func (s *HealthStatus) UnmarshalJSON(data []byte) error {
 	return s.Decode(d)
 }
 
+// Encode encodes HeldQueueDisposition as json.
+func (s HeldQueueDisposition) Encode(e *jx.Encoder) {
+	e.Str(string(s))
+}
+
+// Decode decodes HeldQueueDisposition from json.
+func (s *HeldQueueDisposition) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode HeldQueueDisposition to nil")
+	}
+	v, err := d.StrBytes()
+	if err != nil {
+		return err
+	}
+	// Try to use constant string.
+	switch HeldQueueDisposition(v) {
+	case HeldQueueDispositionClearQueueAndSend:
+		*s = HeldQueueDispositionClearQueueAndSend
+	case HeldQueueDispositionKeepQueueAndSend:
+		*s = HeldQueueDispositionKeepQueueAndSend
+	default:
+		*s = HeldQueueDisposition(v)
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s HeldQueueDisposition) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *HeldQueueDisposition) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
 // Encode encodes ID as json.
 func (s ID) Encode(e *jx.Encoder) {
 	unwrapped := string(s)
@@ -22860,6 +22900,46 @@ func (s *OptFloat64) UnmarshalJSON(data []byte) error {
 	return s.Decode(d)
 }
 
+// Encode encodes HeldQueueDisposition as json.
+func (o OptHeldQueueDisposition) Encode(e *jx.Encoder) {
+	if !o.Set {
+		return
+	}
+	e.Str(string(o.Value))
+}
+
+// Decode decodes HeldQueueDisposition from json.
+func (o *OptHeldQueueDisposition) Decode(d *jx.Decoder) error {
+	if o == nil {
+		return errors.New("invalid: unable to decode OptHeldQueueDisposition to nil")
+	}
+	o.Set = true
+	if err := o.Value.Decode(d); err != nil {
+		return err
+	}
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s OptHeldQueueDisposition) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *OptHeldQueueDisposition) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptHeldQueueDisposition{}
+		return nil
+	}
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
 // Encode encodes ID as json.
 func (o OptID) Encode(e *jx.Encoder) {
 	if !o.Set {
@@ -29104,13 +29184,31 @@ func (s *PromptRequest) encodeFields(e *jx.Encoder) {
 			e.ArrEnd()
 		}
 	}
+	{
+		if s.HeldQueueDisposition.Set {
+			e.FieldStart("heldQueueDisposition")
+			s.HeldQueueDisposition.Encode(e)
+		}
+	}
+	{
+		if s.ExpectedHeldQueueItemIds != nil {
+			e.FieldStart("expectedHeldQueueItemIds")
+			e.ArrStart()
+			for _, elem := range s.ExpectedHeldQueueItemIds {
+				elem.Encode(e)
+			}
+			e.ArrEnd()
+		}
+	}
 }
 
-var jsonFieldsNameOfPromptRequest = [4]string{
+var jsonFieldsNameOfPromptRequest = [6]string{
 	0: "id",
 	1: "text",
 	2: "delivery",
 	3: "attachments",
+	4: "heldQueueDisposition",
+	5: "expectedHeldQueueItemIds",
 }
 
 // Decode decodes PromptRequest from json.
@@ -29167,6 +29265,33 @@ func (s *PromptRequest) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"attachments\"")
+			}
+		case "heldQueueDisposition":
+			if err := func() error {
+				s.HeldQueueDisposition.Reset()
+				if err := s.HeldQueueDisposition.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"heldQueueDisposition\"")
+			}
+		case "expectedHeldQueueItemIds":
+			if err := func() error {
+				s.ExpectedHeldQueueItemIds = make([]ID, 0)
+				if err := d.Arr(func(d *jx.Decoder) error {
+					var elem ID
+					if err := elem.Decode(d); err != nil {
+						return err
+					}
+					s.ExpectedHeldQueueItemIds = append(s.ExpectedHeldQueueItemIds, elem)
+					return nil
+				}); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"expectedHeldQueueItemIds\"")
 			}
 		default:
 			return d.Skip()
@@ -40138,6 +40263,8 @@ func (s *ToolCallStatus) Decode(d *jx.Decoder) error {
 		*s = ToolCallStatusSuccess
 	case ToolCallStatusFailed:
 		*s = ToolCallStatusFailed
+	case ToolCallStatusStopped:
+		*s = ToolCallStatusStopped
 	default:
 		*s = ToolCallStatus(v)
 	}

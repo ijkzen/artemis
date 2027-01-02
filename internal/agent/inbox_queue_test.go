@@ -159,8 +159,8 @@ func TestAUserStopPausesTheQueueWithWorkQueued(t *testing.T) {
 	}
 	close(release)
 
-	// The stop held the queue: the interrupted item and the queued prompt
-	// wait until the queue resumes.
+	// The stop held the remaining queue: only the queued prompt waits pending;
+	// the interrupted item was consumed and never returns to the queue.
 	sessionNow, err := store.GetSession(context.Background(), session.ID)
 	if err != nil {
 		t.Fatalf("GetSession: %v", err)
@@ -172,28 +172,57 @@ func TestAUserStopPausesTheQueueWithWorkQueued(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListPendingItems: %v", err)
 	}
-	if len(items) != 2 {
-		t.Fatalf("pending items = %d, want the interrupted one and the queued one", len(items))
+	if len(items) != 1 {
+		t.Fatalf("pending items = %d, want only the one queued prompt", len(items))
+	}
+	firstMsg, err := store.GetMessage(context.Background(), items[0].MessageID)
+	if err != nil {
+		t.Fatalf("GetMessage remaining prompt: %v", err)
+	}
+	if firstMsg.Text != "queued" {
+		t.Fatalf("remaining pending item text = %q, want queued prompt", firstMsg.Text)
 	}
 
 	if err := store.ResumeInbox(context.Background(), session.ID); err != nil {
 		t.Fatalf("ResumeInbox: %v", err)
 	}
 	runtime.Wake(context.Background(), session.ID, session.WorkspaceID)
-	waitTerminalExecution(t, store, session.ID)
-	// Both items delivered across the resumed runs.
+	// Wait for the queued item's own consumption rather than the previous
+	// interrupted execution's terminal record.
+	deadline = time.Now().Add(15 * time.Second)
+	for {
+		if countDurableEvents(t, store, session.ID, protocol.EventInboxConsumed) >= 2 {
+			pending, listErr := store.ListPendingItems(context.Background(), session.ID)
+			if listErr == nil && len(pending) == 0 {
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for queued prompt to be consumed after resume")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	// The original prompt is never delivered a second time: two deliveries
+	// total (original once, queued once) and two real user messages.
+	if got := countDurableEvents(t, store, session.ID, protocol.EventInboxDelivered); got != 2 {
+		t.Fatalf("inbox.delivered count = %d, want 2", got)
+	}
 	messages, err := store.ListMessages(context.Background(), session.ID)
 	if err != nil {
 		t.Fatalf("ListMessages: %v", err)
 	}
+	notices, err := store.MessageNotices(context.Background(), session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	user := 0
 	for _, message := range messages {
-		if message.Role == protocol.MessageRoleUser {
+		if message.Role == protocol.MessageRoleUser && notices[message.ID] != protocol.MessageNoticeInterrupt {
 			user++
 		}
 	}
 	if user != 2 {
-		t.Errorf("delivered user messages = %d, want both prompts", user)
+		t.Errorf("real user messages = %d, want 2 (interrupted prompt kept once + queued prompt)", user)
 	}
 }
 
@@ -264,8 +293,9 @@ func TestPromoteRunsTheQueuedItemAheadOfTheQueue(t *testing.T) {
 	third := admitQueuedPrompt(t, store, session, "third")
 	_ = second
 
-	// Run now: the running turn yields as superseded and the promoted item
-	// delivers next, ahead of the queue.
+	// Run now: the running turn yields as superseded (its prompt stays in the
+	// transcript, consumed, never re-run) and the promoted item delivers next,
+	// ahead of the remaining queue.
 	if err := store.PromoteItem(context.Background(), session.ID, third.ID); err != nil {
 		t.Fatalf("PromoteItem: %v", err)
 	}
@@ -273,25 +303,22 @@ func TestPromoteRunsTheQueuedItemAheadOfTheQueue(t *testing.T) {
 	runtime.Wake(context.Background(), session.ID, session.WorkspaceID)
 	close(release)
 
-	// The queue continues on its own: the promoted turn, the superseded
-	// item's re-run, and the queued item follow. Wait for all four
-	// deliveries — an intermediate terminal fact may be the superseded one —
-	// then check the order the log recorded.
-	// Four deliveries take four scheduler round-trips, so under a loaded gate
-	// the chain needs the same budget waitTerminalExecution uses.
+	// Three deliveries total: first once, then promoted third, then second.
+	// Four take four scheduler round-trips on the old requeue contract; here
+	// supersede never re-runs first.
 	deadline := time.Now().Add(30 * time.Second)
 	for {
 		mu.Lock()
 		seen := len(delivered)
 		mu.Unlock()
-		if seen >= 4 {
+		if seen >= 3 {
 			break
 		}
 		if time.Now().After(deadline) {
 			items, listErr := store.ListPendingItems(context.Background(), session.ID)
 			inbox, inboxErr := store.ListInbox(context.Background(), session.ID)
 			latest, latestErr := store.LatestExecution(context.Background(), session.ID)
-			t.Fatalf("deliveries = %d (%v), want four turns' worth; pending=%v (err %v) inbox=%v (err %v) latest=%+v (err %v)",
+			t.Fatalf("deliveries = %d (%v), want three turns' worth; pending=%v (err %v) inbox=%v (err %v) latest=%+v (err %v)",
 				seen, delivered, items, listErr, inbox, inboxErr, latest, latestErr)
 		}
 		time.Sleep(5 * time.Millisecond)
@@ -302,14 +329,11 @@ func TestPromoteRunsTheQueuedItemAheadOfTheQueue(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	// Turn one delivered the first prompt; the superseded turn's item went
-	// back to pending, so its delivery repeats later. The promoted item
-	// rides between them, before the queued second.
-	if len(delivered) < 4 {
-		t.Fatalf("deliveries = %v, want four", delivered)
+	if len(delivered) != 3 {
+		t.Fatalf("deliveries = %v, want exactly three (first, third, second — first never re-run)", delivered)
 	}
 	if delivered[1] != third.ID {
-		t.Errorf("delivery order = %v, want the promoted item %s right after the stop", delivered, third.ID[:12])
+		t.Errorf("delivery order = %v, want the promoted item %s right after the supersede", delivered, third.ID[:12])
 	}
 	if indexOf(delivered, third.ID) > indexOf(delivered, second.ID) {
 		t.Errorf("delivery order = %v, want the promoted item before the queued one", delivered)

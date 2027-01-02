@@ -57,10 +57,11 @@ func createDaemonSession(t *testing.T, srv *daemon.Server) string {
 	return session.ID
 }
 
-// waitQueuePaused waits for the first prompt's execution to fail against
-// the placeholder provider, which pauses the queue: items admitted to a
-// paused queue stay pending no matter how slowly the test process runs, so
-// the management endpoints race nothing.
+// waitQueuePaused waits for the warm-up prompt's execution to fail against
+// the placeholder provider, which pauses the queue while another warm-up
+// prompt is still pending (ZCode-aligned pauseOnError only holds a queue that
+// actually has other work). Items admitted to a paused queue stay pending no
+// matter how slowly the test process runs, so the management endpoints race nothing.
 func waitQueuePaused(t *testing.T, srv *daemon.Server, sessionID string) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
@@ -87,7 +88,8 @@ func TestRemoveInboxItemWithdrawsThePrompt(t *testing.T) {
 
 	srv := startTestServer(t, daemon.Options{StateDir: t.TempDir(), Listen: "127.0.0.1:0"})
 	sessionID := createDaemonSession(t, srv)
-	admitInboxPrompt(t, srv, sessionID, "runs and pauses the queue")
+	admitInboxPrompt(t, srv, sessionID, "runs and fails")
+	admitInboxPrompt(t, srv, sessionID, "warm-up remainder that holds the pause")
 	waitQueuePaused(t, srv, sessionID)
 	first := admitInboxPrompt(t, srv, sessionID, "keep")
 	second := admitInboxPrompt(t, srv, sessionID, "drop me")
@@ -108,8 +110,20 @@ func TestRemoveInboxItemWithdrawsThePrompt(t *testing.T) {
 	if err := json.Unmarshal(raw, &sync); err != nil {
 		t.Fatalf("decode sync: %v", err)
 	}
-	if len(sync.Inbox) != 1 || string(sync.Inbox[0].ID) != string(first.Inbox.ID) {
-		t.Errorf("inbox = %+v, want only the first item", sync.Inbox)
+	if len(sync.Inbox) != 2 {
+		t.Errorf("inbox length = %d, want the warm-up holder plus first (second removed)", len(sync.Inbox))
+	}
+	foundFirst := false
+	for _, item := range sync.Inbox {
+		if string(item.ID) == string(first.Inbox.ID) {
+			foundFirst = true
+		}
+		if string(item.ID) == string(second.Inbox.ID) {
+			t.Error("the withdrawn item is still in sync.Inbox")
+		}
+	}
+	if !foundFirst {
+		t.Error("first prompt missing from inbox after withdrawing second")
 	}
 	for _, message := range sync.Messages {
 		if string(message.ID) == string(second.Inbox.ID) {
@@ -129,9 +143,10 @@ func TestInboxEditLockGuardsTheEdit(t *testing.T) {
 
 	srv := startTestServer(t, daemon.Options{StateDir: t.TempDir(), Listen: "127.0.0.1:0"})
 	sessionID := createDaemonSession(t, srv)
-	// The queue pauses on the warm-up prompt's failure, so the item the
-	// test edits stays pending however slowly the calls arrive.
-	admitInboxPrompt(t, srv, sessionID, "runs and pauses the queue")
+	// The queue pauses on a warm-up failure while its sibling warm-up item is
+	// still pending, so the item the test edits stays pending.
+	admitInboxPrompt(t, srv, sessionID, "warm-up failure")
+	admitInboxPrompt(t, srv, sessionID, "warm-up holder")
 	waitQueuePaused(t, srv, sessionID)
 	prompt := admitInboxPrompt(t, srv, sessionID, "first draft")
 	itemURL := srv.Endpoint() + "/api/v1/sessions/" + sessionID + "/inbox/" + string(prompt.Inbox.ID)
@@ -192,9 +207,10 @@ func TestInboxPromoteReorderAndResume(t *testing.T) {
 
 	srv := startTestServer(t, daemon.Options{StateDir: t.TempDir(), Listen: "127.0.0.1:0"})
 	sessionID := createDaemonSession(t, srv)
-	// The queue pauses on the warm-up prompt's failure, so the two items
-	// the test manages stay pending however slowly the calls arrive.
-	admitInboxPrompt(t, srv, sessionID, "runs and pauses the queue")
+	// The queue pauses on a warm-up failure while its sibling warm-up item is
+	// still pending, so the two items the test manages stay pending.
+	admitInboxPrompt(t, srv, sessionID, "warm-up failure")
+	holder := admitInboxPrompt(t, srv, sessionID, "warm-up holder")
 	waitQueuePaused(t, srv, sessionID)
 	first := admitInboxPrompt(t, srv, sessionID, "one")
 	second := admitInboxPrompt(t, srv, sessionID, "two")
@@ -207,10 +223,10 @@ func TestInboxPromoteReorderAndResume(t *testing.T) {
 		t.Fatalf("promote status = %d, want 202", resp.StatusCode)
 	}
 
-	// Reorder back to the admitted order.
+	// Reorder back to the admitted order (all pending items named).
 	resp, _ = doJSONBody(t, testClient(t), http.MethodPost,
 		srv.Endpoint()+"/api/v1/sessions/"+sessionID+"/inbox/reorder", srv.LocalToken(),
-		map[string]any{"items": []string{string(first.Inbox.ID), string(second.Inbox.ID)}})
+		map[string]any{"items": []string{string(first.Inbox.ID), string(second.Inbox.ID), string(holder.Inbox.ID)}})
 	if resp.StatusCode != http.StatusNoContent {
 		t.Fatalf("reorder status = %d, want 204", resp.StatusCode)
 	}

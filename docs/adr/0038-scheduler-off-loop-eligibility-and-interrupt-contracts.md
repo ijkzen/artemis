@@ -1,6 +1,6 @@
 # ADR-0038: SQL-free scheduler loop, bounded per-session eligibility probes, and explicit interrupt contracts
 
-- Status: Accepted
+- Status: Accepted (stop-and-pause durable detail amended 2027-01-02 by [ADR-0045](0045-user-stop-queue-and-transcript-zcode-alignment.md): user stop consumes the started item instead of `inbox.reset` and pauses only while other pending queue items remain; the non-`bypass` scheduler `InboxPaused` gating, cancel-dispatch and claim-release contracts below stand)
 - Date: 2026-12-29
 - Scope: Phase 3 sub-item 3 (report item P2-1, `docs/research/agent-runtime-review.md` §P2-1, acceptance §5). Zero OpenAPI/`protocol/`, wire, migration, or `internal/config` key changes; `go.mod` unchanged.
 

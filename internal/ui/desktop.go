@@ -307,6 +307,7 @@ type Desktop struct {
 	wsMenuOpen         map[string]*bool
 	wsDelete           clientcore.Workspace
 	wsDeleteOpen       bool
+	heldQueueSend      heldQueueSendState
 	sessionRename      string
 	sessionRenameDraft string
 	sessionDelete      groupSession
@@ -2122,6 +2123,9 @@ func (d *Desktop) syncModels() {
 // the composer when the send settles. A draft has no session yet: its first
 // prompt creates the session and then sends.
 func (d *Desktop) sendPrompt(text string, delivery clientcore.InboxDelivery, files []AttachedFile) {
+	if d.maybeConfirmHeldQueue(text, delivery, files) {
+		return
+	}
 	// The prompt joins its workspace's history the moment it leaves the
 	// composer, wherever the prompt lands.
 	if workspace := d.composerWorkspace(); workspace != "" {

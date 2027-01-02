@@ -492,6 +492,9 @@ func (m *Mobile) refreshModels() {
 // the composer when the send settles. A draft has no session yet: its first
 // prompt creates the session and then sends.
 func (m *Mobile) sendPrompt(text string, delivery clientcore.InboxDelivery, files []AttachedFile) {
+	if m.maybeConfirmHeldQueue(text, delivery, files) {
+		return
+	}
 	m.recordPrompt(m.composerWorkspace(), text)
 	server, session, ok := m.activeSession()
 	if ok {

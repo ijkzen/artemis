@@ -82,6 +82,7 @@ func (m *Mobile) view(c *ui.Context) {
 	m.pasteSheet(c)
 	m.renameSessionSheet(c)
 	m.removeSessionSheet(c)
+	m.heldQueueDialogView(c)
 	m.serverScannerView(c)
 	m.switcherSheet(c)
 	m.workspaceActionSheet(c)
