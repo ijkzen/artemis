@@ -21,32 +21,34 @@ const recentModelsLimit = 5
 // composerActions wires the composer to the shell's calls.
 func (m *Mobile) composerActions() ComposerActions {
 	return ComposerActions{
-		Send:            m.sendPrompt,
-		Stop:            m.interrupt,
-		Attach:          m.attachFiles,
-		Commands:        m.commandsSource,
-		ActionCommands:  m.slashActions,
-		CommandsLoading: m.commandsLoading,
-		Skills:          m.skillsSource,
-		SkillsLoading:   m.skillsLoading,
-		Models:          m.modelsSource,
-		ApplyModel:      m.applyModel,
-		Model:           m.liveModel,
-		CanSend:         m.canSend,
-		History:         m.composerHistory,
-		Paste:           m.pasteInto,
-		OpenAttachment:  m.openComposerAttachment,
-		ContextUsage:    m.contextUsage,
-		ProviderTitle:   m.providerTitle,
-		Project:         m.composerProject,
-		Projects:        m.composerProjects,
-		SelectProject:   m.selectDraftProject,
-		AddProject:      m.openMobileProjectEditorCreate,
-		EditProject:     m.editDraftProjectMobile,
-		Files:           m.composerFiles,
-		FilesLoading:    m.composerFilesLoading,
-		SearchFiles:     m.searchComposerFiles,
-		WorktreeDraft:   m.worktreeDraftOptionsForComposer,
+		Send:                  m.sendPrompt,
+		Stop:                  m.interrupt,
+		Attach:                m.attachFiles,
+		Commands:              m.commandsSource,
+		ActionCommands:        m.slashActions,
+		CommandsLoading:       m.commandsLoading,
+		Skills:                m.skillsSource,
+		SkillsLoading:         m.skillsLoading,
+		Models:                m.modelsSource,
+		ApplyModel:            m.applyModel,
+		Model:                 m.liveModel,
+		CanSend:               m.canSend,
+		History:               m.composerHistory,
+		Paste:                 m.pasteInto,
+		OpenAttachment:        m.openComposerAttachment,
+		ContextUsage:          m.contextUsage,
+		ProviderTitle:         m.providerTitle,
+		Project:               m.composerProject,
+		Projects:              m.composerProjects,
+		SelectProject:         m.selectDraftProject,
+		AddProject:            m.openMobileProjectEditorCreate,
+		EditProject:           m.editDraftProjectMobile,
+		Files:                 m.composerFiles,
+		FilesLoading:          m.composerFilesLoading,
+		SearchFiles:           m.searchComposerFiles,
+		WorktreeDraft:         m.worktreeDraftOptionsForComposer,
+		PromptSuggestionState: m.promptSuggestionState,
+		PromptSuggestionStart: m.startPromptSuggestion,
 		Activity: clientui.ActivityActions{
 			OnCancelJob:      m.cancelActivityJob,
 			OnOpenJob:        m.openActivityJob,
@@ -641,8 +643,9 @@ func (m *Mobile) invalidateSlashCatalog(workspace string) {
 // composerConfigDefaults holds one server's redacted defaults the draft
 // composer's resolution reads.
 type composerConfigDefaults struct {
-	defaultModel string
-	agentModels  map[string]string
+	defaultModel     string
+	promptPrediction *bool
+	agentModels      map[string]string
 	// revision is the config revision these values were stamped at — the
 	// one they were read at, or the one a failed or pre-write read
 	// attempted. The Agents page's defaults card refetches once the feed
@@ -714,6 +717,11 @@ func (m *Mobile) refreshConfigValues() {
 				if raw, ok := revision.Values["model"]; ok {
 					_ = json.Unmarshal(raw, &defaults.defaultModel)
 				}
+				promptPrediction := true
+				if raw, ok := revision.Values["promptPrediction"]; ok {
+					_ = json.Unmarshal(raw, &promptPrediction)
+				}
+				defaults.promptPrediction = &promptPrediction
 				if raw, ok := revision.Values["agents"]; ok {
 					var agents any
 					if err := json.Unmarshal(raw, &agents); err == nil {

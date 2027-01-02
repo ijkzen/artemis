@@ -1314,6 +1314,22 @@ func (UnimplementedHandler) PatchSkillDefinition(ctx context.Context, req *Skill
 	return r, ht.ErrNotImplemented
 }
 
+// PredictSessionPrompt implements predictSessionPrompt operation.
+//
+// Read-only prompt prediction for an idle root session. Given recent real user/assistant turns (never
+// tool outputs or synthetic notices) and the session's current model at its lowest reasoning variant,
+// runs one bounded out-of-band model call with no tools and returns up to three candidates, showing
+// only when top confidence meets the server threshold. `revision` is the client's applied durable
+// sequence (watermark); the server re-checks it before answering and drops stale or superseded
+// requests. Nothing is written to durable messages, the inbox, execution state, or the event log, and
+// nothing is broadcast over SSE. Failures, busy sessions, or a disabled `promptPrediction` setting
+// answer 200 with a non-`show` `decision`. Errors: `404 session_not_found`, `400 invalid_body`.
+//
+// POST /api/v1/sessions/{id}/prompt-prediction
+func (UnimplementedHandler) PredictSessionPrompt(ctx context.Context, req *PromptPredictionRequest, params PredictSessionPromptParams) (r *PromptPredictionResponse, _ error) {
+	return r, ht.ErrNotImplemented
+}
+
 // PrepareWorkspaceSession implements prepareWorkspaceSession operation.
 //
 // Resolves the directory a new session in this project starts in. An empty (0-root) project gets

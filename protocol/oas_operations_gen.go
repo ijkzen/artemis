@@ -108,6 +108,7 @@ const (
 	PatchCommandDefinitionOperation   OperationName = "PatchCommandDefinition"
 	PatchConfigOperation              OperationName = "PatchConfig"
 	PatchSkillDefinitionOperation     OperationName = "PatchSkillDefinition"
+	PredictSessionPromptOperation     OperationName = "PredictSessionPrompt"
 	PrepareWorkspaceSessionOperation  OperationName = "PrepareWorkspaceSession"
 	PromoteInboxItemOperation         OperationName = "PromoteInboxItem"
 	PutCredentialOperation            OperationName = "PutCredential"

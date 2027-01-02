@@ -789,6 +789,9 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 		}, nil
 	}
 	agentOpts.MemoryModelOptions = memoryModelOptionsFunc(catalogService)
+	agentOpts.PromptPredictionEnabled = func() bool {
+		return configManager.Global().Settings.PromptPrediction
+	}
 	agentOpts.CompactionSystemPrompt = func(ctx context.Context, workspaceID string) (string, error) {
 		set, err := turnContexts.Definitions(ctx, workspaceID)
 		if err != nil {

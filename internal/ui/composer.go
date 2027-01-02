@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -153,6 +154,13 @@ type ComposerActions struct {
 	Queue QueuePanel
 	// Activity wires the activity capsule's rows to the shell's effects.
 	Activity clientui.ActivityActions
+	// PromptSuggestionState returns the open session's id, applied durable
+	// revision, whether prompt prediction is enabled, and whether the session
+	// is idle and eligible. Nil disables suggestions.
+	PromptSuggestionState func() (sessionID string, revision int64, enabled, idle bool)
+	// PromptSuggestionStart runs one async prediction query and calls deliver
+	// on the UI thread. Nil disables suggestions.
+	PromptSuggestionStart func(ctx context.Context, sessionID string, revision int64, deliver func(text string, ok bool))
 }
 
 // AttachedFile is one file the composer attaches: the name its chip shows,
@@ -277,6 +285,9 @@ type composer struct {
 	activityOpen             bool
 	activityPendingJobs      map[string]bool
 	activityPendingSubagents map[string]bool
+
+	// suggestion is the session's ephemeral next-prompt suggestion; UI-thread only.
+	suggestion clientui.PromptSuggestionController
 }
 
 // newComposer returns a composer.
@@ -727,6 +738,7 @@ func (co *composer) view(c *ui.Context, inset float32) {
 				if len(co.attachments) > 0 {
 					co.attachmentChips(c)
 				}
+				co.syncPromptSuggestion()
 				editor = richtext.EditorBase(c, co.doc, richtext.EditorOptions{
 					Label:       msg(c, "composer.inputLabel", nil),
 					Placeholder: co.placeholder(c),
@@ -997,6 +1009,9 @@ func (co *composer) slashSections(entries []clientui.SlashEntry) []clientui.Slas
 // execution asks for queued follow-ups, a session with history asks for the
 // next change, and a fresh one introduces the composer.
 func (co *composer) placeholder(c *ui.Context) string {
+	if s := co.suggestion.Display(co.draftEmptyForSuggestion()); s != "" {
+		return s
+	}
 	switch {
 	case co.running:
 		return msg(c, "composer.placeholder.queueing", nil)
@@ -1005,6 +1020,39 @@ func (co *composer) placeholder(c *ui.Context) string {
 	default:
 		return msg(c, "composer.placeholder.full", nil)
 	}
+}
+
+// promptSuggestion helpers keep the draft acceptance read-only with respect to
+// the session: accepting fills the draft and never sends.
+
+func (co *composer) draftEmptyForSuggestion() bool {
+	return co.prompt() == "" && len(co.attachments) == 0 && co.queueEdit.item == ""
+}
+
+func (co *composer) syncPromptSuggestion() {
+	if co.actions.PromptSuggestionState == nil || co.actions.PromptSuggestionStart == nil {
+		co.suggestion.Start = nil
+		co.suggestion.Sync("", 0, false, false, false)
+		return
+	}
+	sessionID, revision, enabled, idle := co.actions.PromptSuggestionState()
+	co.suggestion.Start = co.actions.PromptSuggestionStart
+	co.suggestion.Sync(sessionID, revision, enabled, !co.running && idle, co.draftEmptyForSuggestion())
+}
+
+func (co *composer) acceptPromptSuggestion() bool {
+	if co.running || !co.draftEmptyForSuggestion() {
+		return false
+	}
+	text := co.suggestion.Accept()
+	if text == "" {
+		return false
+	}
+	co.setPrompt(text)
+	co.histIndex = -1
+	co.histSeen = ""
+	co.input.Focus()
+	return true
 }
 
 // draftProject reads the open draft's project through the actions.
@@ -1306,6 +1354,9 @@ func (co *composer) onKey(key ui.Key, mods ui.Modifiers) bool {
 	case key == ui.KeyTab && mods == 0:
 		if entries := co.slashEntries(); len(entries) > 0 {
 			co.chooseSlash(entries[co.slashSelection(entries)])
+			return true
+		}
+		if co.acceptPromptSuggestion() {
 			return true
 		}
 		return false

@@ -624,7 +624,7 @@ const projectMarker = "$project"
 // the values a project may contribute (ADR-0002). It mutates and returns tree.
 func applyProjectRules(tree, base map[string]any, ctx *diagnosticContext) map[string]any {
 	// Global-only sections.
-	for _, key := range []string{"shell", "harness", "updateChannel", "server", "relay", "catalog", "secrets", "credentials"} {
+	for _, key := range []string{"shell", "harness", "updateChannel", "promptPrediction", "server", "relay", "catalog", "secrets", "credentials"} {
 		if _, ok := tree[key]; ok {
 			delete(tree, key)
 			ctx.add(SeverityError, CodeScopeViolation, key, "this key is global-only")

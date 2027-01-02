@@ -645,6 +645,7 @@ type Desktop struct {
 	// a read that left with a write still out may predate it, so it stamps
 	// the revision without applying, and the write's own read applies.
 	configDefaultModel         string
+	configPromptPrediction     *bool
 	configAgents               map[string]string
 	configDefaultErr           string
 	configDefaultNote          string
@@ -1437,33 +1438,35 @@ func (d *Desktop) restoreNavigation() {
 // composerActions wires the composer to the shell's calls.
 func (d *Desktop) composerActions() ComposerActions {
 	return ComposerActions{
-		Send:            d.sendPrompt,
-		Stop:            d.interrupt,
-		Attach:          d.attachFiles,
-		Commands:        d.commandsSource,
-		ActionCommands:  d.slashActions,
-		Skills:          d.skillsSource,
-		Models:          d.modelsSource,
-		ApplyModel:      d.applyModel,
-		Model:           d.liveModel,
-		CanSend:         d.canSend,
-		History:         d.composerHistory,
-		CommandsLoading: d.commandsLoading,
-		SkillsLoading:   d.skillsLoading,
-		Paste:           d.pasteInto,
-		PasteText:       d.clipboardText,
-		OpenAttachment:  d.openComposerAttachment,
-		ContextUsage:    d.contextUsage,
-		ProviderTitle:   d.providerTitle,
-		Project:         d.composerProject,
-		Projects:        d.composerProjects,
-		SelectProject:   d.prepareProjectDraft,
-		AddProject:      d.quickAddWorkspace,
-		EditProject:     d.editDraftProject,
-		Files:           d.composerFiles,
-		FilesLoading:    d.composerFilesLoading,
-		SearchFiles:     d.searchComposerFiles,
-		WorktreeDraft:   d.worktreeDraftOptionsForComposer,
+		Send:                  d.sendPrompt,
+		Stop:                  d.interrupt,
+		Attach:                d.attachFiles,
+		Commands:              d.commandsSource,
+		ActionCommands:        d.slashActions,
+		Skills:                d.skillsSource,
+		Models:                d.modelsSource,
+		ApplyModel:            d.applyModel,
+		Model:                 d.liveModel,
+		CanSend:               d.canSend,
+		History:               d.composerHistory,
+		CommandsLoading:       d.commandsLoading,
+		SkillsLoading:         d.skillsLoading,
+		Paste:                 d.pasteInto,
+		PasteText:             d.clipboardText,
+		OpenAttachment:        d.openComposerAttachment,
+		ContextUsage:          d.contextUsage,
+		ProviderTitle:         d.providerTitle,
+		Project:               d.composerProject,
+		Projects:              d.composerProjects,
+		SelectProject:         d.prepareProjectDraft,
+		AddProject:            d.quickAddWorkspace,
+		EditProject:           d.editDraftProject,
+		Files:                 d.composerFiles,
+		FilesLoading:          d.composerFilesLoading,
+		SearchFiles:           d.searchComposerFiles,
+		WorktreeDraft:         d.worktreeDraftOptionsForComposer,
+		PromptSuggestionState: d.promptSuggestionState,
+		PromptSuggestionStart: d.startPromptSuggestion,
 		Activity: clientui.ActivityActions{
 			OnCancelJob:      d.cancelActivityJob,
 			OnOpenJob:        d.openActivityJob,
@@ -1961,6 +1964,11 @@ func (d *Desktop) refreshConfigValues() {
 					if raw, ok := revision.Values["model"]; ok {
 						_ = json.Unmarshal(raw, &d.configDefaultModel)
 					}
+					promptPrediction := true
+					if raw, ok := revision.Values["promptPrediction"]; ok {
+						_ = json.Unmarshal(raw, &promptPrediction)
+					}
+					d.configPromptPrediction = &promptPrediction
 					if raw, ok := revision.Values["agents"]; ok {
 						var agents any
 						if err := json.Unmarshal(raw, &agents); err == nil {

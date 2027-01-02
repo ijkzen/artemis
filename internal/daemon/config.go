@@ -62,6 +62,9 @@ func (h *Handler) PatchConfig(ctx context.Context, req *protocol.ConfigPatch) (*
 	if req.UpdateChannel.Set {
 		patch["updateChannel"] = string(req.UpdateChannel.Value)
 	}
+	if req.PromptPrediction.Set {
+		patch["promptPrediction"] = req.PromptPrediction.Value
+	}
 	if req.Shell.Set {
 		shell := map[string]any{}
 		if req.Shell.Value.Path.Set {

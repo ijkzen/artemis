@@ -46,6 +46,22 @@ func (m *Mobile) agentDefaultsCard(c *ui.Context) {
 				m.defaultModelField(c, defaults.defaultModel)
 			})
 		})
+		clientui.SettingsListRow(c, clientui.SettingsListRowOptions{}, func() {
+			ui.Row(c.Key("mobile-prompt-prediction-row")).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, msg(c, "settings.agents.promptPrediction", nil)).Grow(1).FontSize(15)
+				promptPrediction := true
+				if defaults.promptPrediction != nil {
+					promptPrediction = *defaults.promptPrediction
+				}
+				on := promptPrediction
+				clientui.Switch(c.Key("settings-prompt-prediction-switch"), &on).
+					Label(msg(c, "settings.agents.promptPrediction", nil))
+				if on != promptPrediction {
+					m.setConfigDefault(func(d *composerConfigDefaults) { v := on; d.promptPrediction = &v })
+					m.patchConfigDefaults(clientkit.ConfigPatchValues{PromptPrediction: &on})
+				}
+			})
+		})
 	})
 	if err != "" {
 		ui.Text(c, err).TextColor(t.Danger).Role(ui.RoleAlert).FontSize(13)

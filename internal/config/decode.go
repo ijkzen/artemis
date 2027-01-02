@@ -30,6 +30,11 @@ func decodeSettings(tree map[string]any, definitions []Definition, ctx *diagnost
 	} else if tree["updateChannel"] != nil {
 		ctx.add(SeverityError, CodeInvalidType, "updateChannel", "updateChannel must be a string")
 	}
+	if value, ok := asBool(tree["promptPrediction"]); ok {
+		settings.PromptPrediction = value
+	} else if tree["promptPrediction"] != nil {
+		ctx.add(SeverityError, CodeInvalidType, "promptPrediction", "promptPrediction must be a boolean")
+	}
 
 	if shell, ok := asMap(tree["shell"]); ok {
 		if value, ok := asString(shell["path"]); ok {

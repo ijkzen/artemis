@@ -68,10 +68,11 @@ func (e *InvalidPatchError) Error() string {
 // patchAllowlist is the narrow set of global settings PATCH /config accepts.
 // Permissions, policies, providers, and credentials are never here.
 var patchAllowlist = map[string]bool{
-	"model":         true,
-	"defaultAgent":  true,
-	"shell":         true,
-	"updateChannel": true,
+	"model":            true,
+	"defaultAgent":     true,
+	"shell":            true,
+	"updateChannel":    true,
+	"promptPrediction": true,
 }
 
 // mcpServerNamePattern is the accepted MCP server name shape. It matches the
@@ -810,6 +811,10 @@ func validatePatch(patch map[string]any) error {
 			channel, ok := asString(value)
 			if !ok || (channel != "stable" && channel != "beta") {
 				return &InvalidPatchError{Message: "updateChannel must be stable or beta"}
+			}
+		case "promptPrediction":
+			if _, ok := asBool(value); !ok {
+				return &InvalidPatchError{Message: "promptPrediction must be a boolean"}
 			}
 		case "shell":
 			shell, ok := asMap(value)

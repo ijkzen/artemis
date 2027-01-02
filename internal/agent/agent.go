@@ -111,6 +111,11 @@ type Options struct {
 	// model reference and capped extraction maxOutputTokens (min 5000, model
 	// limit). Wired by daemon through the model catalog; nil uses fallback.
 	MemoryModelOptions func(ctx context.Context, workspaceID, modelRef string) (string, int64)
+	// PromptPredictionEnabled reports whether next-prompt prediction is
+	// currently enabled. Nil treats it as enabled. Wired by daemon from
+	// global config `promptPrediction` on every request so a toggle off
+	// takes effect immediately before any model call.
+	PromptPredictionEnabled func() bool
 	// Logger receives lifecycle messages. Nil means slog.Default.
 	Logger *slog.Logger
 	// Model is the resolved model reference pinned for a run.
@@ -496,6 +501,10 @@ type Runtime struct {
 	// memoryExtraction holds per-session extraction scheduler states.
 	memoryExtractionOnce sync.Once
 	memoryExtraction     *memoryExtractionManager
+	// promptPrediction holds per-session in-flight prediction cancellations
+	// and the small terminal-result LRU cache. Memory-only (never persisted).
+	promptPredictionOnce sync.Once
+	promptPredictionMgr  *promptPredictionManager
 	// instructionMu guards instructionInFlight, the per-session set of AGENTS.md
 	// paths currently being loaded. The map is memory-only and claims are
 	// released once the load settles; durable message metadata is the lasting

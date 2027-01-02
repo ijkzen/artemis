@@ -224,9 +224,10 @@ func TestAgentsSettingsSeparatesPrimaryAndSubagents(t *testing.T) {
 
 	// Only the two user files toggle (archived is subagent-only, so its mode
 	// must not place a second switch in another group); labels are unique.
+	// The defaults card's global prompt-prediction switch is separate.
 	switches := 0
 	for _, info := range tt.AccessAll() {
-		if info.Role == ui.RoleSwitch {
+		if info.Role == ui.RoleSwitch && strings.HasPrefix(info.Name, "Enable ") {
 			switches++
 		}
 	}

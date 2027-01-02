@@ -1286,6 +1286,13 @@ type stubServer struct {
 	startedScript map[int]bool
 	usedScript    map[int]bool
 	requests      []stubRequest
+	// Out-of-band prompt prediction requests (never scripted turns): canned
+	// JSON reply controls and call counters for suggestion e2e.
+	predictionText       string
+	predictionConfidence float64
+	predictionGate       <-chan struct{}
+	predictionCalls      int
+	predictionAborted    int
 }
 
 // newStubServer builds the loopback model stub; with failAll set, every
@@ -1299,6 +1306,9 @@ func newStubServer(t *testing.T, title string, turns []stubTurn, failAll bool) *
 		t: t, turns: turns, title: title, failAll: failAll,
 		startedScript: map[int]bool{},
 		usedScript:    map[int]bool{},
+		// Default non-empty candidate; setPrediction("", 0) models silence.
+		predictionText:       "run the tests again",
+		predictionConfidence: 0.95,
 	}
 	s.server = httptest.NewServer(http.HandlerFunc(s.handle))
 	t.Cleanup(s.server.Close)
@@ -1431,11 +1441,15 @@ func (s *stubServer) handle(w http.ResponseWriter, r *http.Request) {
 	// off the turn loop; like title generation it must never consume a scripted
 	// user turn or bump completion counts.
 	isMemoryExtraction := strings.Contains(lastUser, "You are now acting as the memory extraction subagent.")
+	// Prompt prediction is an out-of-band auxiliary call too: it must never
+	// consume scripted user turns (its context contains user prompts!) or bump
+	// completion counts.
+	isPromptPrediction := strings.Contains(system, "You are an input predictor.")
 	s.mu.Lock()
 	failAll := s.failAll
 	scriptIndex := -1
 	var turn *stubTurn
-	if !isTitle && !isMemoryExtraction {
+	if !isTitle && !isMemoryExtraction && !isPromptPrediction {
 		// Content-matched turns win (concurrent runs do not arrive in
 		// script order); otherwise take the next unused scripted turn.
 		idx := -1
@@ -1465,10 +1479,13 @@ func (s *stubServer) handle(w http.ResponseWriter, r *http.Request) {
 	s.requests = append(s.requests, stubRequest{
 		Path: r.URL.Path, ScriptIndex: scriptIndex, Model: req.Model, System: system, ReasoningEffort: req.ReasoningEffort,
 		Messages: req.Messages, HasTools: len(req.Tools) > 0, ToolNames: toolNames,
-		ToolTexts: toolTexts, Maintenance: isTitle || isMemoryExtraction,
+		ToolTexts: toolTexts, Maintenance: isTitle || isMemoryExtraction || isPromptPrediction,
 	})
-	if !isTitle && !isMemoryExtraction {
+	if !isTitle && !isMemoryExtraction && !isPromptPrediction {
 		s.nonTitle++
+	}
+	if isPromptPrediction {
+		s.predictionCalls++
 	}
 	s.mu.Unlock()
 
@@ -1484,6 +1501,34 @@ func (s *stubServer) handle(w http.ResponseWriter, r *http.Request) {
 	}
 	if isMemoryExtraction {
 		s.writeChat(w, stubTurn{Text: []string{"Nothing to save."}})
+		return
+	}
+	if isPromptPrediction {
+		s.mu.Lock()
+		predText, predConf, gate := s.predictionText, s.predictionConfidence, s.predictionGate
+		s.mu.Unlock()
+		if gate != nil {
+			select {
+			case <-r.Context().Done():
+				s.mu.Lock()
+				s.predictionAborted++
+				s.mu.Unlock()
+				return
+			case <-gate:
+			}
+		}
+		type candidate struct {
+			Text       string  `json:"text"`
+			Confidence float64 `json:"confidence"`
+		}
+		candidates := make([]candidate, 0, 3)
+		if predText != "" {
+			second := predConf * 0.4
+			candidates = append(candidates, candidate{Text: predText, Confidence: predConf},
+				candidate{Text: "commit this", Confidence: second})
+		}
+		raw, _ := json.Marshal(map[string]any{"candidates": candidates})
+		s.writeChat(w, stubTurn{Text: []string{string(raw)}})
 		return
 	}
 	if turn == nil {
@@ -1818,4 +1863,50 @@ func TestLaunchFailureCleansUpProcess(t *testing.T) {
 	default:
 		t.Error("stopApp left a failed launch's process running")
 	}
+}
+
+// setPrediction configures the canned top candidate (empty text = silence)
+// and its confidence for prompt-prediction requests.
+func (s *stubServer) setPrediction(text string, confidence float64) {
+	s.mu.Lock()
+	s.predictionText = text
+	s.predictionConfidence = confidence
+	s.mu.Unlock()
+}
+
+// setPredictionGate parks prediction responses until the channel closes or
+// the request context is canceled (for in-flight invalidation tests).
+func (s *stubServer) setPredictionGate(gate <-chan struct{}) {
+	s.mu.Lock()
+	s.predictionGate = gate
+	s.mu.Unlock()
+}
+
+// predictionCallCount reports how many prompt-prediction model requests the
+// stub has received (never counting scripted turns).
+func (s *stubServer) predictionCallCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.predictionCalls
+}
+
+// predictionRequests returns the recorded prompt-prediction requests.
+func (s *stubServer) predictionRequests() []stubRequest {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []stubRequest
+	for _, r := range s.requests {
+		if strings.Contains(r.System, "You are an input predictor.") {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// predictionAbortedCount reports how many parked prediction requests saw
+// their HTTP request context canceled before release.
+func (s *stubServer) predictionAbortedCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.predictionAborted
 }

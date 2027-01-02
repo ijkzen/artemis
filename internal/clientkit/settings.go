@@ -293,8 +293,9 @@ func PairedServerName(payload PairingPayload, claim PairClaim) string {
 // the client's own shape: the session defaults the Agents page writes. Nil
 // leaves a field untouched.
 type ConfigPatchValues struct {
-	Model        *string
-	DefaultAgent *string
+	Model            *string
+	DefaultAgent     *string
+	PromptPrediction *bool
 }
 
 // PatchConfigValues applies the global allowlist patch:
@@ -306,6 +307,9 @@ func (c *Connection) PatchConfigValues(ctx context.Context, in ConfigPatchValues
 	}
 	if in.DefaultAgent != nil {
 		patch.DefaultAgent = protocol.NewOptString(*in.DefaultAgent)
+	}
+	if in.PromptPrediction != nil {
+		patch.PromptPrediction = protocol.NewOptBool(*in.PromptPrediction)
 	}
 	return c.PatchConfig(ctx, patch)
 }

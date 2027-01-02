@@ -80,6 +80,8 @@ const (
 	RequestKindGenerate   SessionRequestKind = "generate"
 	// RequestKindMemoryExtraction marks background persistent-memory extraction requests.
 	RequestKindMemoryExtraction SessionRequestKind = "memory_extraction"
+	// RequestKindPromptPrediction marks next-prompt suggestion requests.
+	RequestKindPromptPrediction SessionRequestKind = "prompt_prediction"
 )
 
 // SessionModelRequest is the session.model.request hook event.

@@ -1,6 +1,7 @@
 package mobileui
 
 import (
+	"context"
 	"strings"
 	"time"
 
@@ -121,6 +122,13 @@ type ComposerActions struct {
 	Queue QueuePanel
 	// Activity wires the activity capsule's rows to the shell's effects.
 	Activity clientui.ActivityActions
+	// PromptSuggestionState returns the open session's id, applied durable
+	// revision, whether prompt prediction is enabled, and whether the session
+	// is idle and eligible. Nil disables suggestions.
+	PromptSuggestionState func() (sessionID string, revision int64, enabled, idle bool)
+	// PromptSuggestionStart runs one async prediction query and calls deliver
+	// on the UI thread. Nil disables suggestions.
+	PromptSuggestionStart func(ctx context.Context, sessionID string, revision int64, deliver func(text string, ok bool))
 }
 
 // AttachedFile is one file the composer attaches: the name its chip shows,
@@ -292,6 +300,9 @@ type mobileComposer struct {
 	activityOpen             bool
 	activityPendingJobs      map[string]bool
 	activityPendingSubagents map[string]bool
+
+	// suggestion is the session's ephemeral next-prompt suggestion; UI-thread only.
+	suggestion clientui.PromptSuggestionController
 }
 
 // newMobileComposer returns a composer.
@@ -955,6 +966,10 @@ func (co *mobileComposer) cardView(c *ui.Context, queueEntries []QueueEntry, fol
 			if len(co.attachments) > 0 {
 				co.attachmentChips(c)
 			}
+			co.syncPromptSuggestion()
+			if s := co.suggestion.Display(co.draftEmptyForSuggestion()); s != "" {
+				co.promptSuggestionChip(c, s)
+			}
 			editor = richtext.EditorBase(c, co.doc, richtext.EditorOptions{
 				Label:       msg(c, "composer.inputLabel", nil),
 				Placeholder: co.placeholder(c),
@@ -1130,10 +1145,60 @@ func (co *mobileComposer) onCommand(name string) bool {
 // placeholder is the editor's hint on a compact surface: a running
 // execution asks for queued follow-ups, and the short form otherwise.
 func (co *mobileComposer) placeholder(c *ui.Context) string {
+	if s := co.suggestion.Display(co.draftEmptyForSuggestion()); s != "" {
+		return s
+	}
 	if co.running {
 		return msg(c, "composer.placeholder.queueing", nil)
 	}
 	return msg(c, "composer.placeholder.short", nil)
+}
+
+// promptSuggestion helpers fill the draft only; acceptance never sends.
+
+func (co *mobileComposer) draftEmptyForSuggestion() bool {
+	return co.prompt() == "" && len(co.attachments) == 0 && co.queueEdit.item == ""
+}
+
+func (co *mobileComposer) syncPromptSuggestion() {
+	if co.actions.PromptSuggestionState == nil || co.actions.PromptSuggestionStart == nil {
+		co.suggestion.Start = nil
+		co.suggestion.Sync("", 0, false, false, false)
+		return
+	}
+	sessionID, revision, enabled, idle := co.actions.PromptSuggestionState()
+	co.suggestion.Start = co.actions.PromptSuggestionStart
+	co.suggestion.Sync(sessionID, revision, enabled, !co.running && idle, co.draftEmptyForSuggestion())
+}
+
+func (co *mobileComposer) acceptPromptSuggestion() bool {
+	if co.running || !co.draftEmptyForSuggestion() {
+		return false
+	}
+	text := co.suggestion.Accept()
+	if text == "" {
+		return false
+	}
+	co.setPrompt(text)
+	co.histIndex = -1
+	co.histSeen = ""
+	co.input.Focus()
+	return true
+}
+
+// promptSuggestionChip is the tappable touch twin of desktop's Tab acceptance:
+// it carries only the suggestion text itself (no explanatory caption).
+func (co *mobileComposer) promptSuggestionChip(c *ui.Context, text string) {
+	t := c.Theme()
+	btn := ui.ButtonBase(c.Key("prompt-suggestion-chip")).Height(44).FillWidth().
+		Padding(0, 12).Radius(8).AlignItems(ui.Center).
+		BorderWidth(0.5).BorderColor(t.Border).Background(t.Surface).Label(text)
+	btn.Children(func() {
+		ui.Text(c, text).FontSize(13).TextColor(t.TextMuted).SingleLine()
+	})
+	if btn.Clicked() {
+		co.acceptPromptSuggestion()
+	}
 }
 
 // currentModel is the selection the model picker shows: its own choice while

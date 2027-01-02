@@ -382,6 +382,9 @@ type Settings struct {
 	Worktree      map[string]any           `json:"worktree,omitempty"`
 	Disabled      []string                 `json:"disabled,omitempty"`
 	Definitions   []Definition             `json:"definitions,omitempty"`
+	// PromptPrediction enables next-prompt suggestions when a root session is
+	// idle and the composer draft is empty. Global-only; default true.
+	PromptPrediction bool `json:"promptPrediction"`
 }
 
 // DefaultSettings returns the built-in layer. Every later layer overwrites or
@@ -391,8 +394,9 @@ func DefaultSettings() Settings {
 	compactionAuto := true
 	compactionKeep := int64(15_000)
 	return Settings{
-		DefaultAgent:  "build",
-		UpdateChannel: "stable",
+		DefaultAgent:     "build",
+		UpdateChannel:    "stable",
+		PromptPrediction: true,
 		Compaction: CompactionSettings{
 			Auto: &compactionAuto,
 			Keep: CompactionKeepSettings{Tokens: &compactionKeep},

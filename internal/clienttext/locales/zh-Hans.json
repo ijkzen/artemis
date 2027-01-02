@@ -1427,5 +1427,6 @@
   "kanban.deleteBoardConfirmBody": "其中的所有卡片将被永久删除，无法恢复。",
   "kanban.deleteCardConfirmTitle": "删除卡片“{title}”？",
   "kanban.deleteCardConfirmBody": "此操作无法撤销。",
-  "kanban.loadFailed": "加载失败"
+  "kanban.loadFailed": "加载失败",
+  "settings.agents.promptPrediction": "提示词预测"
 }

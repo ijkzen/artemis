@@ -1427,5 +1427,6 @@
   "kanban.deleteBoardConfirmBody": "All of its cards will be permanently deleted and cannot be recovered.",
   "kanban.deleteCardConfirmTitle": "Delete card “{title}”?",
   "kanban.deleteCardConfirmBody": "This cannot be undone.",
-  "kanban.loadFailed": "Could not load"
+  "kanban.loadFailed": "Could not load",
+  "settings.agents.promptPrediction": "Prompt prediction"
 }

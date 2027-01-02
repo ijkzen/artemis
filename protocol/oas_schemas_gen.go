@@ -3152,11 +3152,12 @@ func (s *ConfigDiagnosticSeverity) UnmarshalText(data []byte) error {
 // permissions, policies, providers, and credentials.
 // Ref: #/components/schemas/ConfigPatch
 type ConfigPatch struct {
-	Model           OptString                   `json:"model"`
-	DefaultAgent    OptString                   `json:"defaultAgent"`
-	UpdateChannel   OptConfigPatchUpdateChannel `json:"updateChannel"`
-	Shell           OptConfigPatchShell         `json:"shell"`
-	AdditionalProps ConfigPatchAdditional
+	Model            OptString                   `json:"model"`
+	DefaultAgent     OptString                   `json:"defaultAgent"`
+	UpdateChannel    OptConfigPatchUpdateChannel `json:"updateChannel"`
+	PromptPrediction OptBool                     `json:"promptPrediction"`
+	Shell            OptConfigPatchShell         `json:"shell"`
+	AdditionalProps  ConfigPatchAdditional
 }
 
 // GetModel returns the value of Model.
@@ -3172,6 +3173,11 @@ func (s *ConfigPatch) GetDefaultAgent() OptString {
 // GetUpdateChannel returns the value of UpdateChannel.
 func (s *ConfigPatch) GetUpdateChannel() OptConfigPatchUpdateChannel {
 	return s.UpdateChannel
+}
+
+// GetPromptPrediction returns the value of PromptPrediction.
+func (s *ConfigPatch) GetPromptPrediction() OptBool {
+	return s.PromptPrediction
 }
 
 // GetShell returns the value of Shell.
@@ -3197,6 +3203,11 @@ func (s *ConfigPatch) SetDefaultAgent(val OptString) {
 // SetUpdateChannel sets the value of UpdateChannel.
 func (s *ConfigPatch) SetUpdateChannel(val OptConfigPatchUpdateChannel) {
 	s.UpdateChannel = val
+}
+
+// SetPromptPrediction sets the value of PromptPrediction.
+func (s *ConfigPatch) SetPromptPrediction(val OptBool) {
+	s.PromptPrediction = val
 }
 
 // SetShell sets the value of Shell.
@@ -14776,6 +14787,239 @@ func (s *PromptAdditional) init() PromptAdditional {
 		*s = m
 	}
 	return m
+}
+
+// Ref: #/components/schemas/PromptPredictionCandidate
+type PromptPredictionCandidate struct {
+	// The complete predicted next user input, single line, never trimmed to empty and never containing
+	// newlines. Shown or filled as-is.
+	Text            string  `json:"text"`
+	Confidence      float64 `json:"confidence"`
+	AdditionalProps PromptPredictionCandidateAdditional
+}
+
+// GetText returns the value of Text.
+func (s *PromptPredictionCandidate) GetText() string {
+	return s.Text
+}
+
+// GetConfidence returns the value of Confidence.
+func (s *PromptPredictionCandidate) GetConfidence() float64 {
+	return s.Confidence
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *PromptPredictionCandidate) GetAdditionalProps() PromptPredictionCandidateAdditional {
+	return s.AdditionalProps
+}
+
+// SetText sets the value of Text.
+func (s *PromptPredictionCandidate) SetText(val string) {
+	s.Text = val
+}
+
+// SetConfidence sets the value of Confidence.
+func (s *PromptPredictionCandidate) SetConfidence(val float64) {
+	s.Confidence = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *PromptPredictionCandidate) SetAdditionalProps(val PromptPredictionCandidateAdditional) {
+	s.AdditionalProps = val
+}
+
+type PromptPredictionCandidateAdditional map[string]jx.Raw
+
+func (s *PromptPredictionCandidateAdditional) init() PromptPredictionCandidateAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/PromptPredictionRequest
+type PromptPredictionRequest struct {
+	// Client's current applied durable sequence for the session. The prediction is only valid for this
+	// revision and only cached under it.
+	Revision int64 `json:"revision"`
+	// Opaque client request identifier echoed back verbatim.
+	RequestID       OptString `json:"requestID"`
+	AdditionalProps PromptPredictionRequestAdditional
+}
+
+// GetRevision returns the value of Revision.
+func (s *PromptPredictionRequest) GetRevision() int64 {
+	return s.Revision
+}
+
+// GetRequestID returns the value of RequestID.
+func (s *PromptPredictionRequest) GetRequestID() OptString {
+	return s.RequestID
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *PromptPredictionRequest) GetAdditionalProps() PromptPredictionRequestAdditional {
+	return s.AdditionalProps
+}
+
+// SetRevision sets the value of Revision.
+func (s *PromptPredictionRequest) SetRevision(val int64) {
+	s.Revision = val
+}
+
+// SetRequestID sets the value of RequestID.
+func (s *PromptPredictionRequest) SetRequestID(val OptString) {
+	s.RequestID = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *PromptPredictionRequest) SetAdditionalProps(val PromptPredictionRequestAdditional) {
+	s.AdditionalProps = val
+}
+
+type PromptPredictionRequestAdditional map[string]jx.Raw
+
+func (s *PromptPredictionRequestAdditional) init() PromptPredictionRequestAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Ref: #/components/schemas/PromptPredictionResponse
+type PromptPredictionResponse struct {
+	Decision        PromptPredictionResponseDecision `json:"decision"`
+	Candidates      []PromptPredictionCandidate      `json:"candidates"`
+	TopConfidence   float64                          `json:"topConfidence"`
+	RequestID       OptString                        `json:"requestID"`
+	AdditionalProps PromptPredictionResponseAdditional
+}
+
+// GetDecision returns the value of Decision.
+func (s *PromptPredictionResponse) GetDecision() PromptPredictionResponseDecision {
+	return s.Decision
+}
+
+// GetCandidates returns the value of Candidates.
+func (s *PromptPredictionResponse) GetCandidates() []PromptPredictionCandidate {
+	return s.Candidates
+}
+
+// GetTopConfidence returns the value of TopConfidence.
+func (s *PromptPredictionResponse) GetTopConfidence() float64 {
+	return s.TopConfidence
+}
+
+// GetRequestID returns the value of RequestID.
+func (s *PromptPredictionResponse) GetRequestID() OptString {
+	return s.RequestID
+}
+
+// GetAdditionalProps returns the value of AdditionalProps.
+func (s *PromptPredictionResponse) GetAdditionalProps() PromptPredictionResponseAdditional {
+	return s.AdditionalProps
+}
+
+// SetDecision sets the value of Decision.
+func (s *PromptPredictionResponse) SetDecision(val PromptPredictionResponseDecision) {
+	s.Decision = val
+}
+
+// SetCandidates sets the value of Candidates.
+func (s *PromptPredictionResponse) SetCandidates(val []PromptPredictionCandidate) {
+	s.Candidates = val
+}
+
+// SetTopConfidence sets the value of TopConfidence.
+func (s *PromptPredictionResponse) SetTopConfidence(val float64) {
+	s.TopConfidence = val
+}
+
+// SetRequestID sets the value of RequestID.
+func (s *PromptPredictionResponse) SetRequestID(val OptString) {
+	s.RequestID = val
+}
+
+// SetAdditionalProps sets the value of AdditionalProps.
+func (s *PromptPredictionResponse) SetAdditionalProps(val PromptPredictionResponseAdditional) {
+	s.AdditionalProps = val
+}
+
+type PromptPredictionResponseAdditional map[string]jx.Raw
+
+func (s *PromptPredictionResponseAdditional) init() PromptPredictionResponseAdditional {
+	m := *s
+	if m == nil {
+		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+type PromptPredictionResponseDecision string
+
+const (
+	PromptPredictionResponseDecisionShow                   PromptPredictionResponseDecision = "show"
+	PromptPredictionResponseDecisionSuppressBelowThreshold PromptPredictionResponseDecision = "suppress_below_threshold"
+	PromptPredictionResponseDecisionSuppressNoContext      PromptPredictionResponseDecision = "suppress_no_context"
+	PromptPredictionResponseDecisionUnavailable            PromptPredictionResponseDecision = "unavailable"
+	PromptPredictionResponseDecisionCancelled              PromptPredictionResponseDecision = "cancelled"
+)
+
+// AllValues returns all PromptPredictionResponseDecision values.
+func (PromptPredictionResponseDecision) AllValues() []PromptPredictionResponseDecision {
+	return []PromptPredictionResponseDecision{
+		PromptPredictionResponseDecisionShow,
+		PromptPredictionResponseDecisionSuppressBelowThreshold,
+		PromptPredictionResponseDecisionSuppressNoContext,
+		PromptPredictionResponseDecisionUnavailable,
+		PromptPredictionResponseDecisionCancelled,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s PromptPredictionResponseDecision) MarshalText() ([]byte, error) {
+	switch s {
+	case PromptPredictionResponseDecisionShow:
+		return []byte(s), nil
+	case PromptPredictionResponseDecisionSuppressBelowThreshold:
+		return []byte(s), nil
+	case PromptPredictionResponseDecisionSuppressNoContext:
+		return []byte(s), nil
+	case PromptPredictionResponseDecisionUnavailable:
+		return []byte(s), nil
+	case PromptPredictionResponseDecisionCancelled:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *PromptPredictionResponseDecision) UnmarshalText(data []byte) error {
+	switch PromptPredictionResponseDecision(data) {
+	case PromptPredictionResponseDecisionShow:
+		*s = PromptPredictionResponseDecisionShow
+		return nil
+	case PromptPredictionResponseDecisionSuppressBelowThreshold:
+		*s = PromptPredictionResponseDecisionSuppressBelowThreshold
+		return nil
+	case PromptPredictionResponseDecisionSuppressNoContext:
+		*s = PromptPredictionResponseDecisionSuppressNoContext
+		return nil
+	case PromptPredictionResponseDecisionUnavailable:
+		*s = PromptPredictionResponseDecisionUnavailable
+		return nil
+	case PromptPredictionResponseDecisionCancelled:
+		*s = PromptPredictionResponseDecisionCancelled
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
 }
 
 // Ref: #/components/schemas/PromptRequest

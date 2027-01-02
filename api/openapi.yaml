@@ -1590,6 +1590,40 @@ paths:
                 $ref: "#/components/schemas/GenerateResponse"
         default:
           $ref: "#/components/responses/Error"
+  /api/v1/sessions/{id}/prompt-prediction:
+    parameters:
+      - $ref: "#/components/parameters/SessionID"
+    post:
+      operationId: predictSessionPrompt
+      summary: Predict the user's next prompt suggestion
+      description: |
+        Read-only prompt prediction for an idle root session. Given recent
+        real user/assistant turns (never tool outputs or synthetic notices)
+        and the session's current model at its lowest reasoning variant, runs
+        one bounded out-of-band model call with no tools and returns up to three
+        candidates, showing only when top confidence meets the server threshold.
+        `revision` is the client's applied durable sequence (watermark); the
+        server re-checks it before answering and drops stale or superseded
+        requests. Nothing is written to durable messages, the inbox, execution
+        state, or the event log, and nothing is broadcast over SSE. Failures,
+        busy sessions, or a disabled `promptPrediction` setting answer 200
+        with a non-`show` `decision`. Errors: `404 session_not_found`,
+        `400 invalid_body`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PromptPredictionRequest"
+      responses:
+        "200":
+          description: The prediction decision and ranked candidates.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PromptPredictionResponse"
+        default:
+          $ref: "#/components/responses/Error"
   /api/v1/sessions/{id}/changes:
     parameters:
       - $ref: "#/components/parameters/SessionID"
@@ -4487,6 +4521,8 @@ components:
           enum:
             - stable
             - beta
+        promptPrediction:
+          type: boolean
         shell:
           type: object
           additionalProperties: false
@@ -5748,6 +5784,71 @@ components:
             hook `result` short-circuit). Never persisted as a message.
         usage:
           $ref: "#/components/schemas/Usage"
+    PromptPredictionRequest:
+      type: object
+      additionalProperties: true
+      required:
+        - revision
+      properties:
+        revision:
+          type: integer
+          format: int64
+          minimum: 0
+          description: |
+            Client's current applied durable sequence for the session. The
+            prediction is only valid for this revision and only cached under it.
+        requestID:
+          type: string
+          maxLength: 128
+          description: Opaque client request identifier echoed back verbatim.
+    PromptPredictionCandidate:
+      type: object
+      additionalProperties: true
+      required:
+        - text
+        - confidence
+      properties:
+        text:
+          type: string
+          minLength: 1
+          maxLength: 40
+          description: |
+            The complete predicted next user input, single line, never trimmed
+            to empty and never containing newlines. Shown or filled as-is.
+        confidence:
+          type: number
+          format: double
+          minimum: 0
+          maximum: 1
+    PromptPredictionResponse:
+      type: object
+      additionalProperties: true
+      required:
+        - decision
+        - candidates
+        - topConfidence
+      properties:
+        decision:
+          type: string
+          enum:
+            - show
+            - suppress_below_threshold
+            - suppress_no_context
+            - unavailable
+            - cancelled
+        candidates:
+          type: array
+          maxItems: 3
+          items:
+            $ref: "#/components/schemas/PromptPredictionCandidate"
+        topConfidence:
+          type: number
+          format: double
+          minimum: 0
+          maximum: 1
+        requestID:
+          type: string
+          maxLength: 128
     Prompt:
       type: object
       additionalProperties: true

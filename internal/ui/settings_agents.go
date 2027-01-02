@@ -317,6 +317,22 @@ func (d *Desktop) agentDefaultsCard(c *ui.Context) {
 			},
 		})
 		d.jumpScroll(modelRow, "agents.defaultModel")
+		promptPrediction := true
+		if d.configPromptPrediction != nil {
+			promptPrediction = *d.configPromptPrediction
+		}
+		clientui.SettingsRow(c, msg(c, "settings.agents.promptPrediction", nil), clientui.SettingsRowOptions{
+			Control: func() {
+				on := promptPrediction
+				clientui.Switch(c.Key("settings-prompt-prediction-switch"), &on).
+					Label(msg(c, "settings.agents.promptPrediction", nil))
+				if on != promptPrediction {
+					v := on
+					d.configPromptPrediction = &v
+					d.patchConfigDefaults(server, clientkit.ConfigPatchValues{PromptPrediction: &v})
+				}
+			},
+		})
 	})
 	// A fixed-height status slot: the write's result arrives off-thread, and
 	// its line must never move the controls under the pointer.
