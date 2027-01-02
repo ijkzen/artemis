@@ -155,16 +155,22 @@ func TranscriptTurnView(c *ui.Context, turn *TranscriptTurn, o TranscriptOptions
 	return root
 }
 
-// transcriptBackgroundResultRow renders a background shell completion turn's
-// quiet inline header (ZCode's backgroundResult title) in place of a user bubble.
+// transcriptBackgroundResultRow renders a background shell or subagent
+// completion turn's quiet inline header (ZCode's backgroundResult title) in
+// place of a user bubble.
 func transcriptBackgroundResultRow(c *ui.Context, turn *TranscriptTurn, o TranscriptOptions) {
 	t := c.Theme()
 	scale := textScale(c)
 	label := msg(c, "transcript.backgroundResultLabel", nil)
+	icon := icons.Terminal
+	if turn.Background.Subagent {
+		label = msg(c, "transcript.subagentResultLabel", nil)
+		icon = icons.Bot
+	}
 	title := strings.TrimSpace(turn.Background.Title)
 	ui.Row(c.Key("bg-result-"+turn.ID)).FillWidth().AlignItems(ui.Center).Gap(Space8).
 		Padding(Space4, 0).Role(ui.RoleGroup).Label(label).Children(func() {
-		ui.Icon(c, icons.Terminal).FontSize(14 * scale).TextColor(t.TextMuted).Shrink(0)
+		ui.Icon(c, icon).FontSize(14 * scale).TextColor(t.TextMuted).Shrink(0)
 		if title != "" {
 			ui.Text(c, title).FontSize(13 * scale).TextColor(t.TextMuted).SingleLine().Shrink(1)
 		}

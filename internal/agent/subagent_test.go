@@ -344,21 +344,33 @@ func TestBackgroundSubagentDeliversAnInboxNote(t *testing.T) {
 		t.Fatalf("ReadEvents: %v", err)
 	}
 	found := false
+	noticeMarked := false
 	for _, event := range events {
-		if event.Type != protocol.EventInboxEnqueued {
+		if event.Type != protocol.EventInboxEnqueued && event.Type != protocol.EventMessageCreated {
 			continue
 		}
 		data, err := protocol.DecodeEventData(event.Type, event.Version, event.Data)
 		if err != nil {
-			t.Fatalf("decode inbox.enqueued: %v", err)
+			t.Fatalf("decode %s: %v", event.Type, err)
 		}
-		enqueued := data.(*protocol.InboxEnqueuedData)
-		if enqueued.SourceType == "subagent" && enqueued.SourceID == outcome.SessionID {
-			found = true
+		if event.Type == protocol.EventInboxEnqueued {
+			enqueued := data.(*protocol.InboxEnqueuedData)
+			if enqueued.SourceType == "subagent" && enqueued.SourceID == outcome.SessionID {
+				found = true
+			}
+			continue
+		}
+		created := data.(*protocol.MessageCreatedData)
+		if created.MessageID == note.ID && created.Notice == protocol.MessageNoticeSubagentNotification &&
+			created.Description == "slow task" && strings.Contains(string(created.Metadata), outcome.SessionID) {
+			noticeMarked = true
 		}
 	}
 	if !found {
 		t.Error("no inbox.enqueued event names the subagent as its source")
+	}
+	if !noticeMarked {
+		t.Error("subagent completion message.created is missing subagent_notification notice metadata")
 	}
 	if execution := waitTerminalExecution(t, store, session.ID); execution.Status != protocol.ExecutionStatusSucceeded {
 		t.Errorf("parent execution = %+v, want the note to run a turn", execution)

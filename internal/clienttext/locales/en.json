@@ -1429,5 +1429,6 @@
   "kanban.deleteCardConfirmBody": "This cannot be undone.",
   "kanban.loadFailed": "Could not load",
   "settings.agents.promptPrediction": "Prompt prediction",
-  "transcript.backgroundResultLabel": "Background task result"
+  "transcript.backgroundResultLabel": "Background task result",
+  "transcript.subagentResultLabel": "Subagent result"
 }

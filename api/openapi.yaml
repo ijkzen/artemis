@@ -6027,10 +6027,12 @@ components:
           type: string
           description: |
             Server-authored notice kind for a non-prompt user message
-            (`synthetic`, `restart`, `location`, or `job_notification` for a
-            background shell completion). Clients keep job notifications out of
-            user bubbles and fold them onto the originating tool call. Absent
-            for an ordinary prompt.
+            (`synthetic`, `restart`, `location`, `job_notification` for a
+            background shell completion, or `subagent_notification` for a
+            background subagent completion). Clients keep job and subagent
+            notifications out of user bubbles; shell notifications fold onto
+            the originating tool call and subagent notifications render only
+            a subtle header. Absent for an ordinary prompt.
         description:
           type: string
           description: Short human-facing summary of a notice message.
@@ -6047,7 +6049,9 @@ components:
       description: |
         Opaque string metadata attached to a notice message. For
         `job_notification` notices it carries `jobID`, optional `toolCallID`,
-        and terminal `status` (`completed`, `error`, or `cancelled`).
+        and terminal `status` (`completed`, `error`, or `cancelled`). For
+        `subagent_notification` notices it carries `sessionID` (child session
+        ID) and `status` (`completed`, `error`, or `cancelled`).
     MessageReasoning:
       type: object
       required:

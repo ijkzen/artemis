@@ -333,6 +333,10 @@ const (
 	// delivered to the model as a user message. Clients hide it from user bubbles,
 	// update the originating bash tool card, and render a subtle result row.
 	MessageNoticeJobNotification = "job_notification"
+	// MessageNoticeSubagentNotification marks a background subagent completion
+	// note delivered to the model as a user message. Clients never render it
+	// as a user bubble or expose the <subagent> body in the main transcript.
+	MessageNoticeSubagentNotification = "subagent_notification"
 )
 
 // BackgroundJobNoticeMetadata is the JSON payload of a shell job notification
@@ -342,6 +346,14 @@ type BackgroundJobNoticeMetadata struct {
 	JobID      string `json:"jobID"`
 	ToolCallID string `json:"toolCallID,omitempty"`
 	Status     string `json:"status"`
+}
+
+// SubagentNoticeMetadata is the JSON payload of a subagent notification
+// message's Metadata. SessionID is the child session ID and Status uses
+// state.BackgroundStatus values ("completed", "error", "cancelled").
+type SubagentNoticeMetadata struct {
+	SessionID string `json:"sessionID"`
+	Status    string `json:"status"`
 }
 
 // MessageCreatedData is the payload of message.created. Attachments,
@@ -357,10 +369,11 @@ type MessageCreatedData struct {
 	// command badge.
 	Source string `json:"source,omitempty"`
 	// Notice marks a server-authored notice message ("restart" is the
-	// recovery continuation prompt, "synthetic" is synthetic guidance, and
-	// "location" is a directory-move notice) rather than a prompt a person
-	// typed. It is additive; Source stays empty so clients never render a
-	// command badge for it.
+	// recovery continuation prompt, "synthetic" is synthetic guidance,
+	// "location" is a directory-move notice, and "job_notification" or
+	// "subagent_notification" are background completion notes) rather than
+	// a prompt a person typed. It is additive; Source stays empty so clients
+	// never render a command badge for it.
 	Notice string `json:"notice,omitempty"`
 	// Description is a short human-facing summary of a synthetic message,
 	// such as "Loaded packages/api/AGENTS.md" for lazy instructions.

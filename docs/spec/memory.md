@@ -341,9 +341,10 @@ reconcile) without changing tool `Output` JSON:
 ### 6.1 Why transient tail messages (hard security/UI constraint)
 
 In Artemis, `message.created` events with `Notice=synthetic` still produce `protocol.Message`
-rows with full `Text` and `clientui` renders every non-queued, non-`job_notification` user
-message as a visible user bubble and turn boundary (only `job_notification` shell completions
-are folded onto their originating bash tool card). Therefore
+rows with full `Text` and `clientui` renders every non-queued user message without a
+background-completion notice as a visible user bubble and turn boundary (`job_notification`
+shell completions fold onto their bash tool card, and `subagent_notification` completion notes
+render only a promptless subtle header, never a bubble or child body). Therefore
 memory indexes must **never** be persisted as `message.created` rows. They travel as
 request-only tail messages, using the same mechanism as `todoReminder`.
 

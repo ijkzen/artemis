@@ -939,8 +939,14 @@ Exited with code 1
     (`completed` / `error` / `cancelled`), bounded `output` (child final assistant text), and
     `error`, then delivers `<subagent id="child" state="…" description="…">…</subagent>` and
     clears the marker atomically, waking the parent after commit unless the child was
-    interrupted by a user stop (or the parent is in the startup suspended set). During server
-    shutdown the watcher does not persist a fake cancellation or deliver: the marker stays
+    interrupted by a user stop (or the parent is in the startup suspended set). Its
+    `message.created` carries `notice: "subagent_notification"`, `description` (the task
+    label), and `metadata: {"sessionID": childID, "status": "completed"|"error"|"cancelled"}`:
+    the model still receives the `<subagent>` text as a user-role message, while
+    `clientui.BuildTranscript` never renders it as a user bubble or exposes its body in the
+    main transcript — it renders only a promptless background-result turn with a subtle
+    subagent header (and treats legacy unmarked `<subagent …>` user notes the same way).
+    During server shutdown the watcher does not persist a fake cancellation or deliver: the marker stays
     `running` and the child's shutdown interrupt preserves its execution claim.
   - Subagent restart recovery: a marker whose parent or child session is missing, or whose
     `parent_id` does not equal the child's actual parent, is deleted (and an unowned child claim

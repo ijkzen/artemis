@@ -2,6 +2,7 @@ package clientui
 
 import (
 	"encoding/json"
+	"encoding/xml"
 	"fmt"
 	"strconv"
 	"strings"
@@ -213,18 +214,21 @@ type TranscriptTurn struct {
 	// map, whitespace collapsed.
 	UserPreview      string
 	AssistantPreview string
-	// Background is set when the turn was triggered by a background shell
-	// job completion notice rather than a typed user prompt.
+	// Background is set when the turn was triggered by a background shell or
+	// subagent completion notice rather than a typed user prompt.
 	Background *TranscriptBackgroundResult
 }
 
 // TranscriptBackgroundResult is the compact header of a turn started by a
-// background shell completion. The raw <shell> user message is not rendered;
-// the original bash card carries the final status and output.
+// background shell or subagent completion. The raw <shell> or <subagent> user
+// message is never rendered; a shell's original bash card carries the final
+// status and output, while a subagent's output stays in its own child session.
 type TranscriptBackgroundResult struct {
-	JobID  string
-	Title  string
-	Status string
+	JobID     string
+	SessionID string
+	Subagent  bool
+	Title     string
+	Status    string
 }
 
 // TranscriptNotice is a system marker between turns, such as compaction.
@@ -309,6 +313,13 @@ func BuildTranscript(proj *clientcore.SessionProjection) []TranscriptEntry {
 						Status: meta["status"],
 					},
 				}
+				turns = append(turns, current)
+				entries = append(entries, TranscriptEntry{ID: id, Turn: current})
+				byMessage[id] = len(entries) - 1
+				continue
+			}
+			if subagentTurn := subagentNoticeTurn(message); subagentTurn != nil {
+				current = subagentTurn
 				turns = append(turns, current)
 				entries = append(entries, TranscriptEntry{ID: id, Turn: current})
 				byMessage[id] = len(entries) - 1
@@ -823,6 +834,81 @@ func shellNotificationBody(text string) string {
 		return ""
 	}
 	return strings.TrimSpace(trimmed[firstNewline+1 : len(trimmed)-len("</shell>")])
+}
+
+func subagentNoticeTurn(message protocol.Message) *TranscriptTurn {
+	id := string(message.ID)
+	if message.Notice.Or("") == protocol.MessageNoticeSubagentNotification {
+		meta := message.Metadata.Or(nil)
+		childID := meta["sessionID"]
+		title := message.Description.Or("")
+		if title == "" {
+			title = childID
+		}
+		return &TranscriptTurn{
+			ID: id,
+			Background: &TranscriptBackgroundResult{
+				SessionID: childID,
+				Subagent:  true,
+				Title:     title,
+				Status:    meta["status"],
+			},
+		}
+	}
+	if message.Notice.Or("") != "" {
+		return nil
+	}
+	childID, state, desc, ok := legacySubagentNotice(message.Text)
+	if !ok {
+		return nil
+	}
+	title := desc
+	if title == "" {
+		title = childID
+	}
+	return &TranscriptTurn{
+		ID: id,
+		Background: &TranscriptBackgroundResult{
+			SessionID: childID,
+			Subagent:  true,
+			Title:     title,
+			Status:    state,
+		},
+	}
+}
+
+// legacySubagentNotice recognizes a background subagent completion note
+// persisted before subagent_notification notices carried a notice field, so
+// old sessions also stop rendering child output as a user bubble.
+func legacySubagentNotice(text string) (id, state, desc string, ok bool) {
+	trimmed := strings.TrimSpace(text)
+	if !strings.HasPrefix(trimmed, "<subagent ") || !strings.HasSuffix(trimmed, "</subagent>") {
+		return "", "", "", false
+	}
+	tok, err := xml.NewDecoder(strings.NewReader(trimmed)).Token()
+	if err != nil {
+		return "", "", "", false
+	}
+	start, isStart := tok.(xml.StartElement)
+	if !isStart || start.Name.Local != "subagent" {
+		return "", "", "", false
+	}
+	hasState := false
+	for _, attr := range start.Attr {
+		switch attr.Name.Local {
+		case "id":
+			id = attr.Value
+		case "state":
+			state = attr.Value
+			hasState = true
+		case "description":
+			desc = attr.Value
+		}
+	}
+	if id == "" || !hasState {
+		return "", "", "", false
+	}
+	return id, state, desc, true
 }
 
 func buildToolCard(call clientcore.ToolCall) *ToolCard {

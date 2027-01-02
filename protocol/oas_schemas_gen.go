@@ -9284,9 +9284,11 @@ type Message struct {
 	// or scheduled-task badge reads it. Absent for an ordinary prompt and for a child subagent that only
 	// inherits the automation mutation restriction.
 	Source OptString `json:"source"`
-	// Server-authored notice kind for a non-prompt user message (`synthetic`, `restart`, `location`, or
-	// `job_notification` for a background shell completion). Clients keep job notifications out of user
-	// bubbles and fold them onto the originating tool call. Absent for an ordinary prompt.
+	// Server-authored notice kind for a non-prompt user message (`synthetic`, `restart`, `location`,
+	// `job_notification` for a background shell completion, or `subagent_notification` for a background
+	// subagent completion). Clients keep job and subagent notifications out of user bubbles; shell
+	// notifications fold onto the originating tool call and subagent notifications render only a subtle
+	// header. Absent for an ordinary prompt.
 	Notice OptString `json:"notice"`
 	// Short human-facing summary of a notice message.
 	Description OptString          `json:"description"`
@@ -9458,7 +9460,9 @@ func (s *MessageAdditional) init() MessageAdditional {
 }
 
 // Opaque string metadata attached to a notice message. For `job_notification` notices it carries
-// `jobID`, optional `toolCallID`, and terminal `status` (`completed`, `error`, or `cancelled`).
+// `jobID`, optional `toolCallID`, and terminal `status` (`completed`, `error`, or `cancelled`). For
+// `subagent_notification` notices it carries `sessionID` (child session ID) and `status` (`completed`,
+// `error`, or `cancelled`).
 // Ref: #/components/schemas/MessageMetadata
 type MessageMetadata map[string]string
 

@@ -357,7 +357,9 @@ func (r *Runtime) awaitBackgroundChild(child *state.Session, rec state.Backgroun
 func (r *Runtime) deliverSubagentNotification(ctx context.Context, rec state.BackgroundNotification, status state.BackgroundStatus, output, errText string, wake bool) error {
 	text := subagentNotificationText(rec, status, output, errText)
 	_, _, err := r.store.AdmitBackgroundNotification(ctx, rec.ParentID, rec.NotificationID, text,
-		protocol.InboxDeliverySteer, state.InboxSource{Type: "subagent", ID: rec.ChildID}, r.opts.InboxLimit)
+		protocol.InboxDeliverySteer, state.InboxSource{Type: "subagent", ID: rec.ChildID}, r.opts.InboxLimit,
+		state.WithMessageNotice(protocol.MessageNoticeSubagentNotification, rec.Description,
+			protocol.SubagentNoticeMetadata{SessionID: rec.ChildID, Status: string(status)}))
 	if err != nil {
 		if errors.Is(err, state.ErrNotFound) {
 			r.dropBackgroundMarker(rec.NotificationID)
