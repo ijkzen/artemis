@@ -153,9 +153,9 @@ func (d *Desktop) openProjectEditorPageEdit(workspace clientcore.Workspace) {
 }
 
 func (d *Desktop) closeProjectEditor() {
+	d.mu.Lock()
 	d.workspaceDialog = false
 	d.workspaceFormOpen = false
-	d.mu.Lock()
 	d.projectEditor = nil
 	d.projectEditorGen++
 	d.workspaceErr = ""
@@ -286,11 +286,11 @@ func (d *Desktop) finishProjectEditorSave(server *clientcore.ServerCore, draft *
 		return
 	}
 	draft.Busy = false
+	if err != nil {
+		draft.ErrText = projectEditorServerErrorText(err)
+	}
 	d.mu.Unlock()
 	if err != nil {
-		d.mu.Lock()
-		draft.ErrText = projectEditorServerErrorText(err)
-		d.mu.Unlock()
 		if apiErr, ok := workspaceAPIError(err); ok && apiErr.Code == "workspace_conflict" {
 			go func() { _ = server.RefreshLists(context.Background()) }()
 		}

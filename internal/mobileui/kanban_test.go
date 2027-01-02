@@ -1363,6 +1363,28 @@ func containsExact(list []string, want string) bool {
 
 // --- 3. Card create/edit/status/move step/delete, 44 touch, Escape back ---
 
+// openCardFormUntilReady clicks the named card on the board until its edit form
+// opens. A single ClickAt can miss when PointerDown's settle step advances a
+// still-moving sheet or list under CI load, so the idempotent open tap is
+// retried against fresh bounds within a bounded window.
+func openCardFormUntilReady(t *testing.T, h *mobileHarness, cardTitle, describe string) {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		h.tt.Frame()
+		if _, ok := h.tt.AccessByRole(ui.RoleTextField, "Title"); ok {
+			overlaySettle(h.tt)
+			return
+		}
+		clickMobileRole(t, h.tt, ui.RoleListItem, cardTitle)
+		h.tt.Advance(100 * time.Millisecond)
+		time.Sleep(5 * time.Millisecond)
+	}
+	if _, ok := h.tt.AccessByRole(ui.RoleTextField, "Title"); !ok {
+		t.Fatalf("never %s: %q", describe, h.tt.Texts())
+	}
+}
+
 func TestMobileKanbanCardCRUDReorderAndDraftPreservingDelete(t *testing.T) {
 	h, fx := newKanbanMobileHarness(t, []string{"worktrees", "kanban"})
 	bid := fx.addBoard("Alpha Board", false)
@@ -1545,8 +1567,7 @@ func TestMobileKanbanCardCRUDReorderAndDraftPreservingDelete(t *testing.T) {
 		return ok
 	}, "board view after reopen")
 	// Card title on server is still "New touch card" (unsaved draft discarded on Escape).
-	clickMobileRole(t, h.tt, ui.RoleButton, "New touch card")
-	awaitApproval(t, h, func(tt *ui.Tester) bool { _, ok := tt.AccessByRole(ui.RoleTextField, "Title"); return ok }, "card form for delete")
+	openCardFormUntilReady(t, h, "New touch card", "card form for delete")
 	clickMobileRole(t, h.tt, ui.RoleButton, "Delete card")
 	awaitApproval(t, h, func(tt *ui.Tester) bool { return tt.HasText("This cannot be undone.") }, "confirm shown again")
 	clickMobileRole(t, h.tt, ui.RoleButton, "Delete card")

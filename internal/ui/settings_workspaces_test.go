@@ -132,7 +132,11 @@ func TestProjectsAddPageLeavesWithoutWriting(t *testing.T) {
 	}
 	tt.Frame()
 	clickButton(t, tt, "Choose folder")
-	awaitSettings(t, tt, func() bool { return h.d.projectEditor != nil && len(h.d.projectEditor.Roots) == 1 }, "draft root appended")
+	awaitSettings(t, tt, func() bool {
+		h.d.mu.Lock()
+		defer h.d.mu.Unlock()
+		return h.d.projectEditor != nil && len(h.d.projectEditor.Roots) == 1
+	}, "draft root appended")
 	clickButton(t, tt, "Cancel")
 	awaitSettings(t, tt, func() bool { return textsContain(tt.Texts(), "Import sessions") }, "the listing behind Cancel")
 	if got := h.fake.postHits("/workspaces"); got != 0 {
@@ -156,16 +160,22 @@ func TestProjectsRelocatePicksTheNewFolderOnItsOwnPage(t *testing.T) {
 	clickButton(t, tt, "Edit project")
 	awaitSettings(t, tt, func() bool {
 		_, ok := tt.AccessByRole(ui.RoleHeading, "Edit project")
+		h.d.mu.Lock()
+		defer h.d.mu.Unlock()
 		return ok && h.d.projectEditor != nil && h.d.projectEditor.Editing
 	}, "the edit project page")
 	clickButton(t, tt, "Save")
 	awaitSettings(t, tt, func() bool {
+		h.d.mu.Lock()
+		defer h.d.mu.Unlock()
 		return h.fake.requestOrder(update) >= 0 && h.d.projectEditor != nil && h.d.projectEditor.ErrText != ""
 	}, "the refused save to keep the editor open with an error")
 	body := h.fake.lastPost("/" + wireWorkspace)
 	if !strings.Contains(body, `"roots":["/repo"]`) || strings.Contains(body, `"root":`) {
 		t.Errorf("edit PATCH body = %s, want roots array and no legacy root relocation", body)
 	}
+	h.d.mu.Lock()
+	defer h.d.mu.Unlock()
 	if h.d.projectEditor == nil || h.d.projectEditor.Roots == nil || len(h.d.projectEditor.Roots) != 1 {
 		t.Error("refused save lost the draft roots")
 	}

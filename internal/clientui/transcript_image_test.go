@@ -6,6 +6,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -243,7 +244,7 @@ func TestParseImageSourceClassifiesDestinations(t *testing.T) {
 	if im, ok := clientui.ParseImageSource("assets/my%20pic.png", ""); !ok || im.Path != "assets/my pic.png" || im.Name != "my pic.png" {
 		t.Fatalf("relative path = %+v ok=%v", im, ok)
 	}
-	if im, ok := clientui.ParseImageSource("file:///tmp/pic%201.png", ""); !ok || im.Path != "/tmp/pic 1.png" {
+	if im, ok := clientui.ParseImageSource("file:///tmp/pic%201.png", ""); !ok || im.Path != filepath.FromSlash("/tmp/pic 1.png") {
 		t.Fatalf("file URL = %+v ok=%v", im, ok)
 	}
 	if _, ok := clientui.ParseImageSource("javascript:alert(1)", ""); ok {

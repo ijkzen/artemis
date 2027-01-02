@@ -92,7 +92,10 @@ func TestShellSidebarProjectMenuRenamesAndCopies(t *testing.T) {
 		return strings.Contains(body, `"name":"Renamed repo"`) && strings.Contains(body, `"baseRevision":1`)
 	}, "the project name update to reach the server")
 	h.tt.Frame()
-	if h.d.projectEditor != nil || h.d.workspaceDialog {
+	h.d.mu.Lock()
+	stillOpen := h.d.projectEditor != nil || h.d.workspaceDialog
+	h.d.mu.Unlock()
+	if stillOpen {
 		t.Errorf("the project editor stayed open after Save")
 	}
 

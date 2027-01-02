@@ -109,7 +109,10 @@ func TestProjectEditorCreatesMultiRootProjectFromBrowser(t *testing.T) {
 			strings.Contains(body, `"primaryRoot":"/home/server/project-beta"`)
 	}, "the multi-root workspace create to reach the server")
 	h.tt.Frame()
-	if h.d.workspaceDialog || h.d.projectEditor != nil {
+	h.d.mu.Lock()
+	openAfterCreate := h.d.workspaceDialog || h.d.projectEditor != nil
+	h.d.mu.Unlock()
+	if openAfterCreate {
 		t.Error("the editor stayed open after Create")
 	}
 	body := h.fake.lastPost("/workspaces")

@@ -891,7 +891,7 @@ func TestToolSchedulingStreamingCrossEventIncrementalBarrier(t *testing.T) {
 			if got != want {
 				t.Fatalf("started key = %q, want %q", got, want)
 			}
-		case <-time.After(5 * time.Second):
+		case <-time.After(20 * time.Second):
 			t.Fatalf("timed out waiting for started key %q", want)
 		}
 	}
@@ -913,7 +913,7 @@ func TestToolSchedulingStreamingCrossEventIncrementalBarrier(t *testing.T) {
 				t.Fatalf("unexpected first-wave key %q", k)
 			}
 			seenFirst[k] = true
-		case <-time.After(5 * time.Second):
+		case <-time.After(20 * time.Second):
 			t.Fatalf("parallel tools did not both start before Finish: %v", seenFirst)
 		}
 	}

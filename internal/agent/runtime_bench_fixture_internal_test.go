@@ -3,6 +3,8 @@ package agent
 import (
 	"context"
 	"fmt"
+	"log/slog"
+	"os"
 	"testing"
 	"time"
 
@@ -170,6 +172,9 @@ func TestSchedulingBenchmarkFixtureNoDuplicateActors(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			fx := buildIntSchedFixture(t, 8, nil, nil)
+			// Surface WARN/ERROR logs (including recovered panics and store
+			// errors) so a CI-only failure is diagnosable from job output.
+			fx.runtime.log = slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
 			calls0 := fx.provider.calls.Load()
 			for round := 0; round < 2; round++ {
 				st, err := runIntSchedRound(t, fx, storm, ctx)

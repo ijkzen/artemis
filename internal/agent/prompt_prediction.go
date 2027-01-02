@@ -425,7 +425,11 @@ func (r *Runtime) PredictPrompt(ctx context.Context, sessionID string, revision 
 	if session.ParentID != "" || session.Depth != 0 {
 		return simplePromptPredictionOutcome(PromptPredictionSuppressNoContext), nil
 	}
-	if r.Active(sessionID) {
+	// Gate on the durable session status, which flips busy/idle in the same
+	// transaction as execution start/terminal events. r.Active lags terminal
+	// persistence by the actor's teardown tail, which would wrongly report
+	// unavailable when a client predicts right as the turn finishes.
+	if session.Status == state.StatusBusy {
 		return simplePromptPredictionOutcome(PromptPredictionUnavailable), nil
 	}
 	key := promptPredictionCacheKey(sessionID, revision)

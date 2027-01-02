@@ -748,6 +748,11 @@ func runIntSchedRound(tb testing.TB, fx *intSchedFixture, storm bool, ctx contex
 			case protocol.EventExecutionSucceeded:
 				goto sessionDone
 			case protocol.EventExecutionFailed, protocol.EventExecutionInterrupted:
+				if d, err := protocol.DecodeEventData(ev.Type, ev.Version, ev.Data); err == nil {
+					if f, ok := d.(*protocol.ExecutionFailedData); ok {
+						return stats, fmt.Errorf("session %d execution ended %s: code=%s message=%s", i, ev.Type, f.Code, f.Message)
+					}
+				}
 				return stats, fmt.Errorf("session %d execution ended %s", i, ev.Type)
 			}
 		}
