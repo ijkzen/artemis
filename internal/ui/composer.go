@@ -814,7 +814,7 @@ func (co *composer) view(c *ui.Context, inset float32) {
 // no viewer covers stays the still row the reference leaves a zip.
 func (co *composer) attachmentChips(c *ui.Context) {
 	t := c.Theme()
-	ui.Row(c).Gap(8).Children(func() {
+	ui.Row(c).Gap(8).Wrap().Children(func() {
 		for i, item := range co.attachments {
 			i, item := i, item
 			remove := func() {
@@ -849,20 +849,20 @@ func (co *composer) attachmentChips(c *ui.Context) {
 					var chip ui.Element
 					if view {
 						chip = ui.ButtonBase(c.Key("chip-"+key)).Label(chipLabel).
-							Size(48, 48).Radius(8).
-							Background(t.Surface).Border(1, t.Border).Fill()
+							Size(48, 48).Padding(0).Radius(8).
+							Background(t.Surface).Border(1, t.Border).Fill().Clip()
 						if chip.Hovered() {
 							// The openable chip's hover steps the hairline
 							// up, the reference's border-hover.
 							chip.BorderColor(clientui.BorderHoverColor(t))
 						}
 					} else {
-						chip = ui.Box(c.Key("chip-"+key)).Size(48, 48).Radius(8).
-							Background(t.Surface).Border(1, t.Border)
+						chip = ui.Box(c.Key("chip-"+key)).Size(48, 48).Padding(0).Radius(8).
+							Background(t.Surface).Border(1, t.Border).Clip()
 						chip.Label(label)
 					}
 					chip.Children(func() {
-						ui.Image(c, item.Thumb).Size(48, 48)
+						ui.Image(c, item.Thumb).Fit(ui.Cover).Fill()
 					})
 					if view && chip.Clicked() {
 						co.actions.OpenAttachment(item, i)

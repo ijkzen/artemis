@@ -1004,36 +1004,39 @@ func (co *mobileComposer) cardView(c *ui.Context, queueEntries []QueueEntry, fol
 // attachmentChips renders each attachment as a removable touch row: an
 // inline open action where the viewer supports one, then a sibling 44×44
 // remove button carrying the localized composer.remove label. The chip
-// row wraps on narrow screens rather than overflowing horizontally.
+// row wraps on narrow screens rather than overflowing horizontally, and a
+// chip caps at the well's inner width with its filename truncating so the
+// 44×44 remove button always stays on-screen.
 func (co *mobileComposer) attachmentChips(c *ui.Context) {
 	t := c.Theme()
-	ui.Row(c).Gap(8).Wrap().Children(func() {
+	ui.Row(c).Gap(8).Wrap().FillWidth().Children(func() {
 		for i, item := range co.attachments {
 			i, item := i, item
 			kind := clientui.AttachmentViewOf(item.Name, item.Mime)
 			openable := co.actions.OpenAttachment != nil &&
 				kind != clientui.AttachmentViewNone
 			holder := ui.Row(c.Key("att-" + itoa(i))).AlignItems(ui.Center).Gap(4).
-				Background(t.Surface).Radius(6).BorderWidth(1).BorderColor(t.Border)
+				MaxWidthPercent(100).Background(t.Surface).Radius(6).BorderWidth(1).BorderColor(t.Border)
 			holder.Children(func() {
 				if openable {
 					openLabel := msg(c, "attachment.openText", nil)
 					if kind == clientui.AttachmentViewImage {
 						openLabel = msg(c, "attachment.openImage", nil)
 					}
-					openBtn := ui.ButtonBase(c.Key("chip-att-"+itoa(i))).Height(44).Shrink(0).
+					openBtn := ui.ButtonBase(c.Key("chip-att-"+itoa(i))).Height(44).Shrink(1).MinWidth(0).
 						Padding(0, 12).Radius(6).AlignItems(ui.Center).Gap(4).Label(openLabel)
 					openBtn.Children(func() {
-						ui.Icon(c, icons.Paperclip).FontSize(14).TextColor(t.TextMuted)
-						ui.Text(c, item.Name).FontSize(13).TextColor(t.Text).SingleLine()
+						ui.Icon(c, icons.Paperclip).FontSize(14).TextColor(t.TextMuted).Shrink(0)
+						ui.Text(c, item.Name).FontSize(13).TextColor(t.Text).SingleLine().Shrink(1).MinWidth(0)
 					})
 					if openBtn.Clicked() {
 						co.actions.OpenAttachment(item, i)
 					}
 				} else {
-					ui.Row(c).Height(44).AlignItems(ui.Center).Gap(4).Padding(0, 12).Children(func() {
-						ui.Icon(c, icons.Paperclip).FontSize(14).TextColor(t.TextMuted)
-						ui.Text(c, item.Name).FontSize(13).TextColor(t.Text).SingleLine()
+					ui.Row(c).Height(44).AlignItems(ui.Center).Gap(4).Padding(0, 12).
+						Shrink(1).MinWidth(0).Children(func() {
+						ui.Icon(c, icons.Paperclip).FontSize(14).TextColor(t.TextMuted).Shrink(0)
+						ui.Text(c, item.Name).FontSize(13).TextColor(t.Text).SingleLine().Shrink(1).MinWidth(0)
 					})
 				}
 				removeLabel := msg(c, "composer.remove", map[string]any{"name": item.Name})
