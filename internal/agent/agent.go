@@ -72,10 +72,6 @@ type HarnessOptions struct {
 	// RepeatGuard (default true) warns on consecutive identical tool calls
 	// (threshold 3) and same call + same result repeats in 10 batches (>=2).
 	RepeatGuard *bool
-	// NoActionGuard (default true) nudges after 4 consecutive steps with no
-	// file mutation and no non-read shell command (max 2 per turn, mutating
-	// profiles only).
-	NoActionGuard *bool
 	// AnomalyWarningBudget caps injected anomaly reminders per turn (<=0 uses 3).
 	AnomalyWarningBudget int
 	// StreamLoopGuard (default false) aborts and resends degenerate repetitive

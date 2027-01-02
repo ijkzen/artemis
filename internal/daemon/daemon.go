@@ -1483,9 +1483,6 @@ func applyHarnessAgentSettings(opts agent.Options, h config.HarnessSettings) age
 	if dst.RepeatGuard == nil {
 		dst.RepeatGuard = h.RepeatGuard
 	}
-	if dst.NoActionGuard == nil {
-		dst.NoActionGuard = h.NoActionGuard
-	}
 	if dst.VerifyEditGuard == nil {
 		dst.VerifyEditGuard = h.VerifyEditGuard
 	}

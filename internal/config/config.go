@@ -185,11 +185,10 @@ type StopHookSetting struct {
 
 // HarnessSettings configures the P1 agent-loop guardrails and edit matching
 // policies. Nil boolean pointers keep their documented runtime defaults
-// (repeatGuard/noActionGuard/verifyEditGuard/editPrefixStrip default true;
+// (repeatGuard/verifyEditGuard/editPrefixStrip default true;
 // streamLoopGuard/editLineTrimmed default false). Global-only section.
 type HarnessSettings struct {
 	RepeatGuard              *bool             `json:"repeatGuard,omitempty"`
-	NoActionGuard            *bool             `json:"noActionGuard,omitempty"`
 	AnomalyWarningBudget     int               `json:"anomalyWarningBudget,omitempty"`
 	StreamLoopGuard          *bool             `json:"streamLoopGuard,omitempty"`
 	MaxSteps                 int               `json:"maxSteps,omitempty"`

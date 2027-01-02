@@ -561,7 +561,6 @@ func decodeHarness(value any, ctx *diagnosticContext) HarnessSettings {
 	}
 	const section = "harness"
 	h.RepeatGuard = optBoolField(object, "repeatGuard", section, ctx)
-	h.NoActionGuard = optBoolField(object, "noActionGuard", section, ctx)
 	h.StreamLoopGuard = optBoolField(object, "streamLoopGuard", section, ctx)
 	h.VerifyEditGuard = optBoolField(object, "verifyEditGuard", section, ctx)
 	h.EditPrefixStrip = optBoolField(object, "editPrefixStrip", section, ctx)

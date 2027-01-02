@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"path/filepath"
 	"strings"
 
 	"github.com/ijkzen/artemis/internal/memory"
@@ -19,9 +18,6 @@ const (
 	repeatedResultThreshold     = 2
 	repeatedResultWindowBatches = 10
 	defaultAnomalyWarnBudget    = 3
-
-	noActionStepThreshold    = 4
-	maxNoActionNudgesPerTurn = 2
 
 	defaultMaxVerifyNudges          = 1
 	defaultMaxStopHookContinuations = 3
@@ -46,8 +42,6 @@ Response must include:
 Any attempt to use tools is a critical violation. Respond with text ONLY.`
 
 	verifyAfterEditPrompt = "You edited files but have not run any command/check since your last edit. Before finishing, run the narrowest relevant verification (build, test, script, or syntax check) or explicitly state what you could not verify and why."
-
-	noActionNudgePrompt = "You have done several read/planning steps without writing or running anything new. Take the smallest concrete action now: apply a minimal change or run one discriminating check, or state what external blocker prevents action."
 )
 
 // optBool resolves a *bool setting where nil selects def.
@@ -73,11 +67,10 @@ func maxStopHookContinuations(h HarnessOptions) int {
 }
 
 // turnHarnessGuard accumulates per-turn tool batch outcomes to detect
-// repeated calls, unchanged results, and no-action streaks. It is used only
-// by the execution goroutine (no internal locking).
+// repeated calls and unchanged results. It is used only by the execution
+// goroutine (no internal locking).
 type turnHarnessGuard struct {
 	repeatEnabled   bool
-	noActionEnabled bool
 	anomalyBudget   int
 	anomalyInjected int
 
@@ -86,9 +79,6 @@ type turnHarnessGuard struct {
 
 	batchHistory     [][]string
 	warnedResultKeys map[string]bool
-
-	noActionStreak int
-	noActionNudges int
 
 	stopHookContinuations int
 }
@@ -100,7 +90,6 @@ func newTurnHarnessGuard(h HarnessOptions) *turnHarnessGuard {
 	}
 	return &turnHarnessGuard{
 		repeatEnabled:    optBool(h.RepeatGuard, true),
-		noActionEnabled:  optBool(h.NoActionGuard, true),
 		anomalyBudget:    budget,
 		warnedResultKeys: make(map[string]bool),
 	}
@@ -111,31 +100,22 @@ func newTurnHarnessGuard(h HarnessOptions) *turnHarnessGuard {
 // reminder text to inject at the tail ("" when no reminder is warranted).
 func (g *turnHarnessGuard) observeStep(execution *activeExecution, outcomes []toolCallOutcome) string {
 	if len(outcomes) == 0 {
-		// A step that produced no tool calls (text-only) is a no-action step
-		// unless it is handled as a final answer below; count it for streaks
-		// only when it actually continued the loop (runTurn filters).
 		return ""
 	}
 
 	var bodies []string
 	// Track file edits vs shell commands for the verify-after-edit gate in
 	// execution order within the batch.
-	mutatedFile := false
-	actedShell := false
 	for _, out := range outcomes {
 		if isFileMutationTool(out.name) && out.succeeded {
 			// Persistent memory Markdown notes live outside the workspace and
 			// are not code changes needing build/test verification.
 			if !outcomeIsMemoryOnlyEdit(out.name, out.input, execution.memoryRoots) {
 				execution.editedUnverified = true
-				mutatedFile = true
 			}
 		}
 		if out.name == "bash" && out.ran {
 			execution.editedUnverified = false
-			if !isPureReadShellCommand(out.input) {
-				actedShell = true
-			}
 		}
 	}
 
@@ -199,19 +179,6 @@ func (g *turnHarnessGuard) observeStep(execution *activeExecution, outcomes []to
 						"Repeating it will not change the outcome. If you are deliberately waiting for something to change, that is fine; otherwise, use the existing result and take a different next step.",
 					toolName))
 			}
-		}
-	}
-
-	if g.noActionEnabled && canProfileMutateFiles(execution) {
-		if mutatedFile || actedShell {
-			g.noActionStreak = 0
-		} else {
-			g.noActionStreak++
-		}
-		if g.noActionStreak >= noActionStepThreshold && g.noActionNudges < maxNoActionNudgesPerTurn {
-			g.noActionStreak = 0
-			g.noActionNudges++
-			bodies = append(bodies, noActionNudgePrompt)
 		}
 	}
 
@@ -289,122 +256,6 @@ func exemptRepeatedResultTool(name string) bool {
 	lower := strings.ToLower(name)
 	return strings.Contains(lower, "job_output") || strings.Contains(lower, "task_output") ||
 		strings.Contains(lower, "job_status") || strings.Contains(lower, "task_status")
-}
-
-// isPureReadShellCommand conservatively classifies a shell input JSON as pure
-// read-only inspection. Unknown commands, redirects to files, in-place edits,
-// and find -delete/-exec all count as non-pure-read (action-taking).
-func isPureReadShellCommand(inputJSON string) bool {
-	var in struct {
-		Command string `json:"command"`
-	}
-	if err := json.Unmarshal([]byte(inputJSON), &in); err != nil || strings.TrimSpace(in.Command) == "" {
-		return false
-	}
-	cmd := strings.ReplaceAll(in.Command, "2>&1", "")
-	// Output file redirection or command substitution writing is not pure read.
-	if strings.Contains(cmd, ">") {
-		return false
-	}
-	segments := splitShellSegments(cmd)
-	if len(segments) == 0 {
-		return false
-	}
-	for _, seg := range segments {
-		fields := strings.Fields(seg)
-		i := 0
-		for i < len(fields) && strings.Contains(fields[i], "=") && !strings.HasPrefix(fields[i], "=") {
-			i++
-		}
-		if i >= len(fields) {
-			return false
-		}
-		base := filepath.Base(fields[i])
-		args := fields[i+1:]
-		switch base {
-		case "ls", "dir", "pwd", "cat", "head", "tail", "grep", "rg", "wc", "stat",
-			"file", "du", "df", "which", "whereis", "type", "printenv", "uname",
-			"whoami", "id", "date", "basename", "dirname", "realpath", "readlink",
-			"echo", "printf", "true", ":", "awk":
-			continue
-		case "find":
-			hasWriteAction := false
-			for _, a := range args {
-				if a == "-delete" || a == "-exec" || a == "-execdir" || strings.HasPrefix(a, "-fprint") {
-					hasWriteAction = true
-					break
-				}
-			}
-			if hasWriteAction {
-				return false
-			}
-			continue
-		case "sed":
-			inPlace := false
-			for _, a := range args {
-				if strings.HasPrefix(a, "-i") {
-					inPlace = true
-					break
-				}
-			}
-			if inPlace {
-				return false
-			}
-			continue
-		case "git":
-			if len(args) == 0 {
-				return false
-			}
-			sub := args[0]
-			switch sub {
-			case "status", "diff", "log", "show", "rev-parse", "ls-files", "grep":
-				continue
-			default:
-				return false
-			}
-		default:
-			return false
-		}
-	}
-	return true
-}
-
-// splitShellSegments splits a simple command list on shell control operators
-// outside quotes (conservative: unbalanced quotes yield one segment whose
-// first token is still checked; any non-allowlisted construct returns false).
-func splitShellSegments(cmd string) []string {
-	var parts []string
-	start := 0
-	var quote byte
-	for i := 0; i < len(cmd); i++ {
-		c := cmd[i]
-		if quote != 0 {
-			if c == quote {
-				quote = 0
-			}
-			continue
-		}
-		if c == '\'' || c == '"' {
-			quote = c
-			continue
-		}
-		switch c {
-		case ';', '|':
-			parts = append(parts, cmd[start:i])
-			start = i + 1
-		case '&':
-			if i+1 < len(cmd) && cmd[i+1] == '&' {
-				parts = append(parts, cmd[start:i])
-				i++
-				start = i + 1
-			} else {
-				// Background & detaches a process — not pure read-only sequencing.
-				return nil
-			}
-		}
-	}
-	parts = append(parts, cmd[start:])
-	return parts
 }
 
 func outcomeIsMemoryOnlyEdit(name, input string, memoryRoots []string) bool {

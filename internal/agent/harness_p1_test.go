@@ -2,6 +2,7 @@ package agent_test
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -83,7 +84,6 @@ func TestRepeatedToolCallAnomalyRemindersEndToEnd(t *testing.T) {
 	)
 	runtime2 := startRuntime(t, store2, models2, func(opts *agent.Options) {
 		opts.Harness.RepeatGuard = boolPtr(false)
-		opts.Harness.NoActionGuard = boolPtr(false)
 	})
 	if ex := promptAndWait(t, store2, runtime2, session2, "inspect a.txt"); ex.Status != protocol.ExecutionStatusSucceeded {
 		t.Fatalf("opt-out execution = %+v", ex)
@@ -104,10 +104,8 @@ func messagesJoined(req provider.Request) string {
 	return b.String()
 }
 
-// Invariant: 4 consecutive steps with no file mutation and no non-pure-read
-// shell command trigger the no-action nudge (cap 2/turn); a non-read shell
-// command resets the streak (P1-1).
-func TestNoActionGuardNudgesAfterFourIdleStepsAndResetsOnShell(t *testing.T) {
+// Invariant: extended read-only investigation never injects a no-action nudge.
+func TestIdleReadStepsDoNotInjectNoActionNudge(t *testing.T) {
 	t.Parallel()
 
 	store, session := newCompactionSession(t)
@@ -115,22 +113,10 @@ func TestNoActionGuardNudgesAfterFourIdleStepsAndResetsOnShell(t *testing.T) {
 		t.Fatal(err)
 	}
 	var steps []fake.Step
-	// 4 idle read steps -> nudge before step 5.
-	for i := 1; i <= 4; i++ {
-		steps = append(steps, toolCallStep("r_idle_a"+strings.Repeat("x", i), "read", `{"path":"a.txt","offset":1}`))
+	for i := 1; i <= 10; i++ {
+		steps = append(steps, toolCallStep(fmt.Sprintf("r_%d", i), "read", `{"path":"a.txt"}`))
 	}
-	// Step 5 takes a real action (shell touch mutates workspace -> non-pure-read).
-	steps = append(steps, toolCallStep("sh_act", "bash", `{"command":"touch action-marker.txt"}`))
-	// Only 3 idle reads after action -> must NOT nudge yet.
-	for i := 1; i <= 3; i++ {
-		steps = append(steps, toolCallStep("r_after_a"+strings.Repeat("y", i), "read", `{"path":"a.txt"}`))
-	}
-	steps = append(steps, sayStep("Reached final answer after resetting streak."))
-	// Pad remaining steps so if nudge logic misbehaves loop still terminates cleanly.
-	for i := 0; i < 4; i++ {
-		steps = append(steps, toolCallStep("r_pad_"+strings.Repeat("z", i+1), "read", `{"path":"a.txt"}`))
-	}
-	steps = append(steps, sayStep("fallback finish"))
+	steps = append(steps, sayStep("Finished read-only investigation."))
 	models := fake.New(steps...)
 	runtime := startRuntime(t, store, models, func(opts *agent.Options) {
 		opts.Harness.RepeatGuard = boolPtr(false) // isolate no-action reminders
@@ -140,18 +126,10 @@ func TestNoActionGuardNudgesAfterFourIdleStepsAndResetsOnShell(t *testing.T) {
 		t.Fatalf("execution = %+v, want succeeded", execution)
 	}
 	reqs := models.Requests()
-	if len(reqs) < 8 {
-		t.Fatalf("model requests = %d, want >=8", len(reqs))
-	}
-	// Request 5 (index 4) is sent right after 4 idle steps -> must contain nudge.
-	if !strings.Contains(messagesJoined(reqs[4]), "without writing or running anything new") {
-		t.Errorf("request after 4 idle steps lacks no-action nudge: %q", tailOfMessages(reqs[4]))
-	}
-	// Request 8 (index 7) is sent after shell action + only 3 idle steps -> must NOT contain a NEW nudge beyond the earlier one.
-	early := strings.Count(messagesJoined(reqs[4]), "without writing or running anything new")
-	late := strings.Count(messagesJoined(reqs[7]), "without writing or running anything new")
-	if early != 1 || late != early {
-		t.Errorf("no-action nudge count at req5=%d req8=%d, want 1 and unchanged (streak reset by shell)", early, late)
+	for i, req := range reqs {
+		if strings.Contains(messagesJoined(req), "without writing or running anything new") {
+			t.Errorf("request %d contains removed no-action nudge", i+1)
+		}
 	}
 }
 

@@ -563,6 +563,7 @@
 - `94ef8a4`：P1-5（`DefaultMaxRetries=10`、2s/10s 退避与 Retry-After 正向抖动、`Retry-After-Ms`、429 配额与 rate-limit/context-overflow 消歧、inactivity 重试与瞬态 `session.retry` SSE、断流续跑持久化并重排于下一 `MessageStarted` 之前、`compaction.auto=false` 下 overflow 自救解耦）+ compaction `<recent-context>` 保留段不截断。
 - `93b6d89`：P1-4（`line_number_prefix_stripped` 默认开、可选 `line_trimmed` 默认关且唯一非 replaceAll、`old_string_not_found` 近似行定位提示、`edit` 成功变更窗口）。
 - `44cce5b`：P1-1（连续重复与同果提醒、no-action 护栏、默认关流式退化检测与 `maxSteps` + 三协议 `tool_choice: "none"`）+ P1-2（改后未验证单次提醒、`hook.Registry` `session.stop` 与外部命令 Stop Hooks 及续跑预算）。
+- 后续移除（v0.1.21）：no-action 护栏（含 `harness.noActionGuard` 开关与只读调查提醒文案）已整体移除；只保留防重复调用、流式退化检测、`maxSteps` 与改后未验证提醒。
 - `1c2e221`：`config.harness`（global-only）解码/规范化/校验与 `daemon` 接线（含 `maxRetries: 0` 显式禁用重试映射）。
 
 测试与门禁验证（遵循测试先行、行为断言与变异前红验证）：

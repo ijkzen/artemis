@@ -16,7 +16,6 @@ func TestHarnessSettingsDecodeFromGlobalConfig(t *testing.T) {
 	writeFile(t, filepath.Join(f.configHome, "artemis.jsonc"), `{
 		"harness": {
 			"repeatGuard": false,
-			"noActionGuard": false,
 			"anomalyWarningBudget": 5,
 			"streamLoopGuard": true,
 			"maxSteps": 150,
@@ -34,9 +33,6 @@ func TestHarnessSettingsDecodeFromGlobalConfig(t *testing.T) {
 
 	if h.RepeatGuard == nil || *h.RepeatGuard {
 		t.Errorf("repeatGuard = %v, want explicit false", h.RepeatGuard)
-	}
-	if h.NoActionGuard == nil || *h.NoActionGuard {
-		t.Errorf("noActionGuard = %v, want explicit false", h.NoActionGuard)
 	}
 	if h.AnomalyWarningBudget != 5 {
 		t.Errorf("anomalyWarningBudget = %d, want 5", h.AnomalyWarningBudget)
