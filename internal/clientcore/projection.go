@@ -145,7 +145,7 @@ func (p *SessionProjection) QueuedInbox(id protocol.ID) (protocol.InboxItem, boo
 // while the generated title has not arrived.
 func (p *SessionProjection) FirstUserText() string {
 	for _, message := range p.Messages {
-		if message.Role == protocol.MessageRoleUser && message.Text != "" {
+		if message.Role == protocol.MessageRoleUser && message.Text != "" && message.Notice.Or("") == "" {
 			return message.Text
 		}
 	}

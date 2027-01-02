@@ -601,7 +601,8 @@ func (r *Runtime) splitConversation(snapshot *conversationSnapshot, items []comp
 			itemIndex: i, message: item.message, text: text,
 			user: item.message.Role == protocol.MessageRoleUser &&
 				item.message.Status == protocol.MessageStatusComplete &&
-				snapshot.notices[item.message.ID] != string(protocol.MessageNoticeSynthetic),
+				snapshot.notices[item.message.ID] != string(protocol.MessageNoticeSynthetic) &&
+				snapshot.notices[item.message.ID] != string(protocol.MessageNoticeJobNotification),
 		})
 	}
 	if len(entries) == 0 {
@@ -728,6 +729,9 @@ func (r *Runtime) messageToTextWithCap(message *state.Message, byMessage map[str
 	}
 	switch message.Role {
 	case protocol.MessageRoleUser:
+		if notices[message.ID] == string(protocol.MessageNoticeJobNotification) {
+			return "[Background task notification]: " + message.Text
+		}
 		if notices[message.ID] == string(protocol.MessageNoticeSynthetic) {
 			return "[Synthetic context]: " + message.Text
 		}

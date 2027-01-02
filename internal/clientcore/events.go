@@ -109,6 +109,18 @@ func (s *ServerCore) applyEventLocked(state *sessionState, envelope protocol.Eve
 			Attachments: wireAttachments(payload.Attachments),
 			Created:     envelope.Created,
 		}
+		if payload.Notice != "" {
+			message.Notice = protocol.NewOptString(payload.Notice)
+		}
+		if payload.Description != "" {
+			message.Description = protocol.NewOptString(payload.Description)
+		}
+		if len(payload.Metadata) > 0 {
+			var metadata protocol.MessageMetadata
+			if err := json.Unmarshal(payload.Metadata, &metadata); err == nil && metadata != nil {
+				message.Metadata = protocol.NewOptMessageMetadata(metadata)
+			}
+		}
 		if payload.Source != "" {
 			// The command the server expanded the prompt from: the
 			// transcript's authority for the message's command badge.

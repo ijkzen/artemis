@@ -151,7 +151,9 @@ func (r *Runtime) recoverShellNotification(ctx context.Context, rec state.Backgr
 	}
 	text := jobs.NotificationText(rec.JobID, rec.Command, status, output, errText)
 	_, _, err := r.store.AdmitBackgroundNotification(ctx, rec.SessionID, rec.NotificationID, text,
-		protocol.InboxDeliverySteer, state.InboxSource{Type: "job", ID: rec.JobID}, r.opts.InboxLimit)
+		protocol.InboxDeliverySteer, state.InboxSource{Type: "job", ID: rec.JobID}, r.opts.InboxLimit,
+		state.WithMessageNotice(protocol.MessageNoticeJobNotification, rec.Command,
+			protocol.BackgroundJobNoticeMetadata{JobID: rec.JobID, Status: string(status)}))
 	switch {
 	case err == nil:
 		r.log.Info("agent: delivered recovered shell notification", "job", rec.JobID, "session", rec.SessionID)

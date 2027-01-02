@@ -9284,6 +9284,13 @@ type Message struct {
 	// or scheduled-task badge reads it. Absent for an ordinary prompt and for a child subagent that only
 	// inherits the automation mutation restriction.
 	Source OptString `json:"source"`
+	// Server-authored notice kind for a non-prompt user message (`synthetic`, `restart`, `location`, or
+	// `job_notification` for a background shell completion). Clients keep job notifications out of user
+	// bubbles and fold them onto the originating tool call. Absent for an ordinary prompt.
+	Notice OptString `json:"notice"`
+	// Short human-facing summary of a notice message.
+	Description OptString          `json:"description"`
+	Metadata    OptMessageMetadata `json:"metadata"`
 	// Unix milliseconds.
 	Created         int64 `json:"created"`
 	AdditionalProps MessageAdditional
@@ -9337,6 +9344,21 @@ func (s *Message) GetAttachments() []Attachment {
 // GetSource returns the value of Source.
 func (s *Message) GetSource() OptString {
 	return s.Source
+}
+
+// GetNotice returns the value of Notice.
+func (s *Message) GetNotice() OptString {
+	return s.Notice
+}
+
+// GetDescription returns the value of Description.
+func (s *Message) GetDescription() OptString {
+	return s.Description
+}
+
+// GetMetadata returns the value of Metadata.
+func (s *Message) GetMetadata() OptMessageMetadata {
+	return s.Metadata
 }
 
 // GetCreated returns the value of Created.
@@ -9399,6 +9421,21 @@ func (s *Message) SetSource(val OptString) {
 	s.Source = val
 }
 
+// SetNotice sets the value of Notice.
+func (s *Message) SetNotice(val OptString) {
+	s.Notice = val
+}
+
+// SetDescription sets the value of Description.
+func (s *Message) SetDescription(val OptString) {
+	s.Description = val
+}
+
+// SetMetadata sets the value of Metadata.
+func (s *Message) SetMetadata(val OptMessageMetadata) {
+	s.Metadata = val
+}
+
 // SetCreated sets the value of Created.
 func (s *Message) SetCreated(val int64) {
 	s.Created = val
@@ -9415,6 +9452,20 @@ func (s *MessageAdditional) init() MessageAdditional {
 	m := *s
 	if m == nil {
 		m = map[string]jx.Raw{}
+		*s = m
+	}
+	return m
+}
+
+// Opaque string metadata attached to a notice message. For `job_notification` notices it carries
+// `jobID`, optional `toolCallID`, and terminal `status` (`completed`, `error`, or `cancelled`).
+// Ref: #/components/schemas/MessageMetadata
+type MessageMetadata map[string]string
+
+func (s *MessageMetadata) init() MessageMetadata {
+	m := *s
+	if m == nil {
+		m = map[string]string{}
 		*s = m
 	}
 	return m
@@ -12296,6 +12347,52 @@ func (o OptMCPServerWriteRequestProtocolVersion) Get() (v MCPServerWriteRequestP
 
 // Or returns value if set, or given parameter if does not.
 func (o OptMCPServerWriteRequestProtocolVersion) Or(d MCPServerWriteRequestProtocolVersion) MCPServerWriteRequestProtocolVersion {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptMessageMetadata returns new OptMessageMetadata with value set to v.
+func NewOptMessageMetadata(v MessageMetadata) OptMessageMetadata {
+	return OptMessageMetadata{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptMessageMetadata is optional MessageMetadata.
+type OptMessageMetadata struct {
+	Value MessageMetadata
+	Set   bool
+}
+
+// IsSet returns true if OptMessageMetadata was set.
+func (o OptMessageMetadata) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptMessageMetadata) Reset() {
+	var v MessageMetadata
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptMessageMetadata) SetTo(v MessageMetadata) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptMessageMetadata) Get() (v MessageMetadata, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptMessageMetadata) Or(d MessageMetadata) MessageMetadata {
 	if v, ok := o.Get(); ok {
 		return v
 	}

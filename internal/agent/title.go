@@ -155,7 +155,8 @@ func (r *Runtime) titleInput(ctx context.Context, sessionID string) (string, err
 	}
 	for _, message := range messages {
 		if message.Role != protocol.MessageRoleUser || message.Status != protocol.MessageStatusComplete ||
-			notices[message.ID] == string(protocol.MessageNoticeSynthetic) {
+			notices[message.ID] == string(protocol.MessageNoticeSynthetic) ||
+			notices[message.ID] == string(protocol.MessageNoticeJobNotification) {
 			continue
 		}
 		text := strings.Join(strings.Fields(message.Text), " ")

@@ -329,7 +329,20 @@ const (
 	// MessageNoticeLocation marks a server-authored location notice added when
 	// a durable session move control changes the session directory.
 	MessageNoticeLocation = "location"
+	// MessageNoticeJobNotification marks a background shell job completion note
+	// delivered to the model as a user message. Clients hide it from user bubbles,
+	// update the originating bash tool card, and render a subtle result row.
+	MessageNoticeJobNotification = "job_notification"
 )
+
+// BackgroundJobNoticeMetadata is the JSON payload of a shell job notification
+// message's Metadata. Status uses state.BackgroundStatus values ("completed",
+// "error", "cancelled").
+type BackgroundJobNoticeMetadata struct {
+	JobID      string `json:"jobID"`
+	ToolCallID string `json:"toolCallID,omitempty"`
+	Status     string `json:"status"`
+}
 
 // MessageCreatedData is the payload of message.created. Attachments,
 // Description, and Metadata are additive optional fields: a reader that

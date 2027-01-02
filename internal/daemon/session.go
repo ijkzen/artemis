@@ -769,6 +769,18 @@ func toMessage(m *state.Message, calls []protocol.ToolCall) *protocol.Message {
 	if m.Source != "" {
 		message.Source = protocol.NewOptString(m.Source)
 	}
+	if m.Notice != "" {
+		message.Notice = protocol.NewOptString(m.Notice)
+	}
+	if m.Description != "" {
+		message.Description = protocol.NewOptString(m.Description)
+	}
+	if len(m.Metadata) > 0 {
+		var metadata protocol.MessageMetadata
+		if err := json.Unmarshal(m.Metadata, &metadata); err == nil && metadata != nil {
+			message.Metadata = protocol.NewOptMessageMetadata(metadata)
+		}
+	}
 	if len(m.Reasoning) > 0 {
 		// Display data only: the provider-owned replay artifacts stay
 		// durable server-side and never reach the wire.

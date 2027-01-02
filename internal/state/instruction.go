@@ -198,3 +198,42 @@ func messageNotices(ctx context.Context, q queryContexter, sessionID string, aft
 	}
 	return out, rows.Err()
 }
+
+// attachMessageNotices fills Notice, Description, and Metadata on the loaded
+// sync window's messages from their durable creation events up to watermark.
+func attachMessageNotices(ctx context.Context, q queryContexter, sessionID string, watermark int64, messages []Message) error {
+	if len(messages) == 0 {
+		return nil
+	}
+	rows, err := q.QueryContext(ctx, `
+		SELECT json_extract(data_json, '$.messageID'),
+		       COALESCE(json_extract(data_json, '$.notice'), ''),
+		       COALESCE(json_extract(data_json, '$.description'), ''),
+		       COALESCE(json_extract(data_json, '$.metadata'), '')
+		FROM events
+		WHERE session_id = ? AND type = ? AND seq <= ?
+		  AND COALESCE(json_extract(data_json, '$.notice'), '') != ''`,
+		sessionID, protocol.EventMessageCreated, watermark)
+	if err != nil {
+		return fmt.Errorf("state: read sync message notices: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	byID := make(map[string]*Message, len(messages))
+	for i := range messages {
+		byID[messages[i].ID] = &messages[i]
+	}
+	for rows.Next() {
+		var id, notice, description, metadata string
+		if err := rows.Scan(&id, &notice, &description, &metadata); err != nil {
+			return err
+		}
+		if m, ok := byID[id]; ok {
+			m.Notice = notice
+			m.Description = description
+			if metadata != "" {
+				m.Metadata = json.RawMessage(metadata)
+			}
+		}
+	}
+	return rows.Err()
+}

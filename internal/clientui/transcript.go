@@ -151,6 +151,8 @@ type ToolCard struct {
 	// QuestionAnswers are the prompts' index-aligned answers, from the
 	// result's metadata or its text.
 	QuestionAnswers [][]string
+	// JobID identifies a background shell job started by a bash call.
+	JobID string
 }
 
 // QuestionPromptCard is one prompt of a question tool call: the header
@@ -211,6 +213,18 @@ type TranscriptTurn struct {
 	// map, whitespace collapsed.
 	UserPreview      string
 	AssistantPreview string
+	// Background is set when the turn was triggered by a background shell
+	// job completion notice rather than a typed user prompt.
+	Background *TranscriptBackgroundResult
+}
+
+// TranscriptBackgroundResult is the compact header of a turn started by a
+// background shell completion. The raw <shell> user message is not rendered;
+// the original bash card carries the final status and output.
+type TranscriptBackgroundResult struct {
+	JobID  string
+	Title  string
+	Status string
 }
 
 // TranscriptNotice is a system marker between turns, such as compaction.
@@ -268,6 +282,7 @@ func BuildTranscript(proj *clientcore.SessionProjection) []TranscriptEntry {
 	for _, request := range proj.Permissions {
 		pendingTools[string(request.ToolCallID)] = true
 	}
+	jobResults := collectShellJobResults(proj.Messages)
 	var current *TranscriptTurn
 	for _, message := range proj.Messages {
 		id := string(message.ID)
@@ -277,6 +292,26 @@ func BuildTranscript(proj *clientcore.SessionProjection) []TranscriptEntry {
 				// A prompt still waiting in the queue shows in the composer's
 				// queue panel, not the conversation: it appears here only
 				// once its delivery begins.
+				continue
+			}
+			if message.Notice.Or("") == protocol.MessageNoticeJobNotification {
+				meta := message.Metadata.Or(nil)
+				jobID := meta["jobID"]
+				title := message.Description.Or("")
+				if title == "" {
+					title = jobID
+				}
+				current = &TranscriptTurn{
+					ID: id,
+					Background: &TranscriptBackgroundResult{
+						JobID:  jobID,
+						Title:  title,
+						Status: meta["status"],
+					},
+				}
+				turns = append(turns, current)
+				entries = append(entries, TranscriptEntry{ID: id, Turn: current})
+				byMessage[id] = len(entries) - 1
 				continue
 			}
 			current = &TranscriptTurn{ID: id}
@@ -389,6 +424,17 @@ func BuildTranscript(proj *clientcore.SessionProjection) []TranscriptEntry {
 		for _, call := range message.ToolCalls {
 			card := buildToolCard(call)
 			card.PendingApproval = pendingTools[call.ToolCallID]
+			if card.Family == ToolShell && card.JobID != "" {
+				if result, ok := jobResults[card.JobID]; ok {
+					card.Output = result.output
+					switch result.status {
+					case "error":
+						card.Status = string(protocol.ToolCallStatusFailed)
+					case "completed":
+						card.Status = string(protocol.ToolCallStatusSuccess)
+					}
+				}
+			}
 			// The todo tool's capsule above the composer is its only
 			// surface: the reference hides the stream's todo cards behind
 			// its messageStreamShowTodos setting, which this client does
@@ -425,7 +471,7 @@ func BuildTranscript(proj *clientcore.SessionProjection) []TranscriptEntry {
 	for i, turn := range turns {
 		var timing protocol.TurnTiming
 		hasTiming := false
-		if turn.User != nil {
+		if turn.User != nil || turn.Background != nil {
 			timing, hasTiming = proj.TurnTimings[turn.ID]
 		}
 		if hasTiming {
@@ -738,6 +784,47 @@ func transcriptPreview(text string) string {
 
 // buildToolCard derives one call's summary and detail fields. The wire
 // carries no display title, so the fields come from the model's own input.
+type shellJobResult struct {
+	status string
+	output string
+}
+
+// collectShellJobResults indexes shell job completion notices by job ID so
+// the original bash tool cards can display the terminal result in place.
+func collectShellJobResults(messages []protocol.Message) map[string]shellJobResult {
+	out := map[string]shellJobResult{}
+	for _, message := range messages {
+		if message.Notice.Or("") != protocol.MessageNoticeJobNotification {
+			continue
+		}
+		meta := message.Metadata.Or(nil)
+		jobID := meta["jobID"]
+		if jobID == "" {
+			continue
+		}
+		body := shellNotificationBody(message.Text)
+		if body == "" {
+			body = message.Text
+		}
+		out[jobID] = shellJobResult{status: meta["status"], output: body}
+	}
+	return out
+}
+
+// shellNotificationBody extracts the inner text of a `<shell ...>\n...\n</shell>`
+// note without exposing its XML envelope to the tool card.
+func shellNotificationBody(text string) string {
+	trimmed := strings.TrimSpace(text)
+	if !strings.HasPrefix(trimmed, "<shell ") {
+		return ""
+	}
+	firstNewline := strings.IndexByte(trimmed, '\n')
+	if firstNewline < 0 || !strings.HasSuffix(trimmed, "</shell>") {
+		return ""
+	}
+	return strings.TrimSpace(trimmed[firstNewline+1 : len(trimmed)-len("</shell>")])
+}
+
 func buildToolCard(call clientcore.ToolCall) *ToolCard {
 	card := &ToolCard{
 		Family:     toolFamily(call.Tool),
@@ -755,6 +842,11 @@ func buildToolCard(call clientcore.ToolCall) *ToolCard {
 		}
 		if raw, err := json.Marshal(input); err == nil {
 			_ = json.Unmarshal(raw, &fields)
+		}
+	}
+	if metadata, ok := call.Metadata.Get(); ok {
+		if raw, present := metadata["jobID"]; present {
+			_ = json.Unmarshal(raw, &card.JobID)
 		}
 	}
 	card.Command = stringField(fields, "command")

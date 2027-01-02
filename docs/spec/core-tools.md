@@ -840,6 +840,16 @@ Exited with code 1
 
   If the session is idle the item starts an execution; if a turn is running it is delivered at
   the next safe step boundary (#9 §1). The model is told in the background result not to poll.
+  The `message.created` payload for a shell completion (live admission, legacy `AdmitNote`,
+  and restart recovery) also carries `notice: "job_notification"`, `description` (the command),
+  and `metadata: {"jobID", "toolCallID"?, "status": "completed"|"error"|"cancelled"}`. The model
+  still receives the `<shell>` text as a user-role message (provider role alternation), while
+  `SessionSync.Messages` and `clientcore` preserve `notice`/`description`/`metadata` on
+  `protocol.Message` so clients never render it as a user bubble: `clientui.BuildTranscript`
+  starts a promptless background-result turn headed by a subtle inline command title row, and
+  folds the terminal status (`completed` → success, `error` → failed) and body into the original
+  `bash` tool card matched by `metadata.jobID` (job completion itself never mutates the earlier
+  tool success fact for the model).
   A job killed by its timeout settles with job status `completed` and `timedOut: true`, and its
   completion note/marker uses `state="completed"` (`BackgroundStatusCompleted`, body = bounded
   tail + `Timed out.`) rather than `error` (#18). Timeout `0` still disables the timer.

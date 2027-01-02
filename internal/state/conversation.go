@@ -56,6 +56,11 @@ type Message struct {
 	// ordinary prompt and for a child that only inherits the automation
 	// mutation restriction.
 	Source string
+	// Notice, Description, and Metadata are server-authored notice fields
+	// read from the creation event for session sync; they are not columns.
+	Notice      string
+	Description string
+	Metadata    json.RawMessage
 }
 
 // InboxItem is one admitted prompt, projected from the log. ID and MessageID
@@ -323,14 +328,49 @@ func (s *Store) AdmitPrompt(ctx context.Context, sessionID string, prompt Prompt
 	return &message, &item, nil
 }
 
+// AdmitNoteOption customizes the message.created payload written by AdmitNote
+// and AdmitBackgroundNotification.
+type AdmitNoteOption func(*admitNoteConfig)
+
+type admitNoteConfig struct {
+	notice      string
+	description string
+	metadata    json.RawMessage
+}
+
+// WithMessageNotice marks the admitted message as a server-authored notice
+// with a short display summary and optional JSON-marshaled metadata.
+func WithMessageNotice(notice, description string, metadata any) AdmitNoteOption {
+	return func(cfg *admitNoteConfig) {
+		cfg.notice = notice
+		cfg.description = description
+		if metadata != nil {
+			if raw, err := json.Marshal(metadata); err == nil {
+				cfg.metadata = raw
+			}
+		}
+	}
+}
+
+func admitNoticeFields(opts []AdmitNoteOption) (notice, description string, metadata json.RawMessage) {
+	var cfg admitNoteConfig
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+	return cfg.notice, cfg.description, cfg.metadata
+}
+
 // AdmitNote appends a server-authored user message and admits it with the
 // given delivery. It is how a background job completion reaches the session
 // inbox: the text is durable, the job itself is memory-only. A non-positive
 // inboxLimit disables the cap.
-func (s *Store) AdmitNote(ctx context.Context, sessionID, text string, delivery protocol.InboxDelivery, source InboxSource, inboxLimit int) (*Message, *InboxItem, error) {
+func (s *Store) AdmitNote(ctx context.Context, sessionID, text string, delivery protocol.InboxDelivery, source InboxSource, inboxLimit int, opts ...AdmitNoteOption) (*Message, *InboxItem, error) {
 	if delivery != protocol.InboxDeliverySteer && delivery != protocol.InboxDeliveryQueue {
 		return nil, nil, fmt.Errorf("state: admit note: unknown delivery %q", delivery)
 	}
+	notice, description, metadata := admitNoticeFields(opts)
 	var message Message
 	var item InboxItem
 	err := s.write(ctx, func(ctx context.Context, w *writeTx) error {
@@ -349,9 +389,12 @@ func (s *Store) AdmitNote(ctx context.Context, sessionID, text string, delivery 
 
 		id := protocol.NewID(protocol.PrefixMessage)
 		created, err := json.Marshal(protocol.MessageCreatedData{
-			MessageID: id,
-			Role:      protocol.MessageRoleUser,
-			Text:      text,
+			MessageID:   id,
+			Role:        protocol.MessageRoleUser,
+			Text:        text,
+			Notice:      notice,
+			Description: description,
+			Metadata:    metadata,
 		})
 		if err != nil {
 			return fmt.Errorf("state: encode message.created: %w", err)
@@ -538,6 +581,9 @@ func (s *Store) SessionState(ctx context.Context, sessionID string) (*SessionSta
 		return nil, err
 	}
 	attachMessages(out.Messages, attachments)
+	if err := attachMessageNotices(ctx, tx, sessionID, out.Watermark, out.Messages); err != nil {
+		return nil, err
+	}
 
 	inboxRows, err := tx.QueryContext(ctx, inboxSelect+`
 		WHERE session_id = ? AND state != 'consumed'

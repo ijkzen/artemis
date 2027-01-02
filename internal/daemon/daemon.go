@@ -514,17 +514,19 @@ func Start(ctx context.Context, opts Options) (_ *Server, retErr error) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			var err error
+			bgStatus, output, errText := jobs.BackgroundResult(job.Snapshot, job.Tail)
+			noticeOpt := state.WithMessageNotice(protocol.MessageNoticeJobNotification, job.Command,
+				protocol.BackgroundJobNoticeMetadata{JobID: job.ID, ToolCallID: job.ToolCallID, Status: string(bgStatus)})
 			if job.NotificationID != "" {
 				// Persisted background job: admit the note and delete its durable
 				// marker in one transaction. If admission fails (for example a
 				// full inbox), the terminal marker remains for restart recovery.
-				bgStatus, output, errText := jobs.BackgroundResult(job.Snapshot, job.Tail)
 				text := jobs.NotificationText(job.ID, job.Command, bgStatus, output, errText)
 				_, _, err = store.AdmitBackgroundNotification(ctx, job.SessionID, job.NotificationID, text,
-					protocol.InboxDeliverySteer, state.InboxSource{Type: "job", ID: job.ID}, state.DefaultInboxLimit)
+					protocol.InboxDeliverySteer, state.InboxSource{Type: "job", ID: job.ID}, state.DefaultInboxLimit, noticeOpt)
 			} else {
 				text := jobCompletionText(job)
-				_, _, err = store.AdmitNote(ctx, job.SessionID, text, protocol.InboxDeliverySteer, state.InboxSource{Type: "job", ID: job.ID}, state.DefaultInboxLimit)
+				_, _, err = store.AdmitNote(ctx, job.SessionID, text, protocol.InboxDeliverySteer, state.InboxSource{Type: "job", ID: job.ID}, state.DefaultInboxLimit, noticeOpt)
 			}
 			if err != nil {
 				logger.Warn("daemon: deliver job completion", "job", job.ID, "error", err)

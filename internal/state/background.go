@@ -294,7 +294,7 @@ func (s *Store) DeleteBackgroundNotification(ctx context.Context, notificationID
 // On any failure — session deleted, inbox full, or a failed marker delete —
 // the transaction rolls back: no message or inbox row is stored and the marker
 // remains for a later retry or restart.
-func (s *Store) AdmitBackgroundNotification(ctx context.Context, sessionID, notificationID, text string, delivery protocol.InboxDelivery, source InboxSource, inboxLimit int) (*Message, *InboxItem, error) {
+func (s *Store) AdmitBackgroundNotification(ctx context.Context, sessionID, notificationID, text string, delivery protocol.InboxDelivery, source InboxSource, inboxLimit int, opts ...AdmitNoteOption) (*Message, *InboxItem, error) {
 	if delivery != protocol.InboxDeliverySteer && delivery != protocol.InboxDeliveryQueue {
 		return nil, nil, fmt.Errorf("state: admit background notification: unknown delivery %q", delivery)
 	}
@@ -302,7 +302,7 @@ func (s *Store) AdmitBackgroundNotification(ctx context.Context, sessionID, noti
 		return nil, nil, fmt.Errorf("%w: %q is not a msg_ ID", ErrIDConflict, notificationID)
 	}
 	if s.SchemaVersion < backgroundSchemaVersion {
-		return s.AdmitNote(ctx, sessionID, text, delivery, source, inboxLimit)
+		return s.AdmitNote(ctx, sessionID, text, delivery, source, inboxLimit, opts...)
 	}
 
 	var message Message
@@ -342,10 +342,14 @@ func (s *Store) AdmitBackgroundNotification(ctx context.Context, sessionID, noti
 			return fmt.Errorf("%w: %d open items, limit %d", ErrInboxFull, open, inboxLimit)
 		}
 
+		notice, description, metadata := admitNoticeFields(opts)
 		created, err := json.Marshal(protocol.MessageCreatedData{
-			MessageID: notificationID,
-			Role:      protocol.MessageRoleUser,
-			Text:      text,
+			MessageID:   notificationID,
+			Role:        protocol.MessageRoleUser,
+			Text:        text,
+			Notice:      notice,
+			Description: description,
+			Metadata:    metadata,
 		})
 		if err != nil {
 			return fmt.Errorf("state: encode message.created: %w", err)

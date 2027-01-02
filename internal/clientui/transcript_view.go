@@ -141,6 +141,8 @@ func TranscriptTurnView(c *ui.Context, turn *TranscriptTurn, o TranscriptOptions
 	root.Children(func() {
 		if turn.User != nil {
 			transcriptPromptRow(c, turn.User, o)
+		} else if turn.Background != nil {
+			transcriptBackgroundResultRow(c, turn, o)
 		}
 		transcriptWorkHistory(c, turn, hovered, o)
 		if !turn.Running && turn.Text != nil && (turn.Text.Text != "" || len(turn.Text.Attachments) > 0) {
@@ -151,6 +153,22 @@ func TranscriptTurnView(c *ui.Context, turn *TranscriptTurn, o TranscriptOptions
 		}
 	})
 	return root
+}
+
+// transcriptBackgroundResultRow renders a background shell completion turn's
+// quiet inline header (ZCode's backgroundResult title) in place of a user bubble.
+func transcriptBackgroundResultRow(c *ui.Context, turn *TranscriptTurn, o TranscriptOptions) {
+	t := c.Theme()
+	scale := textScale(c)
+	label := msg(c, "transcript.backgroundResultLabel", nil)
+	title := strings.TrimSpace(turn.Background.Title)
+	ui.Row(c.Key("bg-result-"+turn.ID)).FillWidth().AlignItems(ui.Center).Gap(Space8).
+		Padding(Space4, 0).Role(ui.RoleGroup).Label(label).Children(func() {
+		ui.Icon(c, icons.Terminal).FontSize(14 * scale).TextColor(t.TextMuted).Shrink(0)
+		if title != "" {
+			ui.Text(c, title).FontSize(13 * scale).TextColor(t.TextMuted).SingleLine().Shrink(1)
+		}
+	})
 }
 
 // transcriptPromptRow is the user's prompt: attachments above a right-ended

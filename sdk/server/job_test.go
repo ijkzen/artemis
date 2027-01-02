@@ -166,6 +166,21 @@ func TestBackgroundShellCompletesIntoTheInbox(t *testing.T) {
 			}
 		}
 		if noteSeen && steerSeen {
+			if syncView, syncErr := client.SessionSync(ctx, session.ID); syncErr == nil {
+				foundSyncNotice := false
+				for _, m := range syncView.Messages {
+					if m.ID == protocol.ID(messageID) {
+						foundSyncNotice = m.Notice.Or("") == protocol.MessageNoticeJobNotification &&
+							m.Metadata.Or(nil)["jobID"] == jobID &&
+							m.Metadata.Or(nil)["status"] == "completed"
+					}
+				}
+				if !foundSyncNotice {
+					t.Fatalf("SessionSync message %s missing job_notification notice metadata: %+v", messageID, syncView.Messages)
+				}
+			} else {
+				t.Fatalf("SessionSync: %v", syncErr)
+			}
 			break
 		}
 		if time.Now().After(deadline) {
